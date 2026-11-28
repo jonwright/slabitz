@@ -1,6 +1,6 @@
 # T14: Python package `slabitz`
 
-Status: todo
+Status: review (sm_61 done; cupy/torch venv check pending)
 Executor: worker (DeepSeek), reviewed by Claude
 Depends on: T13
 Branch: `t14-python`

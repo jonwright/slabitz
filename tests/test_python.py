@@ -1,0 +1,380 @@
+#!/usr/bin/env python3
+"""T14: Python package `slabitz` test suite."""
+
+import ctypes
+import glob
+import hashlib
+import json
+import os
+import struct
+import sys
+import time
+
+import h5py
+import hdf5plugin  # noqa: F401
+import numpy as np
+import pytest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.join(ROOT, "tests"))
+
+import slabitz  # noqa: E402
+from slabitz import _backend_drv as drv  # noqa: E402
+from run_bshuf_chain import data_required, find_chunked  # noqa: E402
+
+PAC_DIR = os.path.join(ROOT, "data", "pac")
+_DTYPE_BY_ELEM = {1: np.uint8, 2: np.uint16, 4: np.uint32, 8: np.uint64}
+
+REAL_FILES = [
+    ("silicon_lz4.h5", slabitz.LZ4, 16),
+    ("ceo2_lz4.h5", slabitz.LZ4, 16),
+    ("silicon_u16_zstd2_256k.h5", slabitz.ZSTD, 16),
+    ("ceo2_u32_zstd2_256k.h5", slabitz.ZSTD, 16),
+]
+
+
+def _load_pac_fixtures():
+    cases = []
+    for jpath in sorted(glob.glob(os.path.join(PAC_DIR, "*.json"))):
+        with open(jpath) as fh:
+            meta = json.load(fh)
+        stem = jpath[:-5]
+        with open(stem + ".index") as fh:
+            idx = json.load(fh)
+        with open(stem + ".chunk.bin", "rb") as fh:
+            blob = fh.read()
+        chunks = [blob[e["offset"] : e["offset"] + e["length"]] for e in idx]
+        cases.append((meta, idx, blob, chunks))
+    assert len(cases) >= 7, "expected >= 7 pac fixtures in %s" % PAC_DIR
+    return cases
+
+
+def _read_real_chunks(fname, limit):
+    examples = os.environ.get("SLABITZ_EXAMPLES", "")
+    path = os.path.join(examples, fname) if examples else ""
+    if not path or not os.path.isfile(path):
+        if data_required():
+            pytest.fail("required example file missing: %s" % (path or fname))
+        print("skip %s: missing (set SLABITZ_EXAMPLES)" % fname)
+        pytest.skip("missing example data %s" % fname)
+
+    with h5py.File(path, "r") as f:
+        ds = find_chunked(f)
+        n = min(limit, ds.shape[0])
+        frame_shape = ds.shape[1:]
+        dtype = ds.dtype
+        ref = np.asarray(ds[:n])
+        raw_chunks = []
+        for i in range(n):
+            _, buf = ds.id.read_direct_chunk((i,) + (0,) * (ds.ndim - 1))
+            raw_chunks.append(bytes(buf))
+    return raw_chunks, dtype, frame_shape, ref
+
+
+def _pack_chunks(chunks):
+    lens = np.array([len(c) for c in chunks], dtype=np.uint64)
+    offs = np.zeros(len(chunks), dtype=np.uint64)
+    if len(chunks) > 1:
+        np.cumsum(lens[:-1], out=offs[1:])
+    buf = b"".join(chunks)
+    return buf, offs, lens
+
+
+def _make_zstd_dict_chunk(frame_bytes, block_bytes=8192):
+    """Build a bitshuffle-zstd chunk whose first block has Dictionary_ID_flag=1."""
+    # ZSTD magic + FHD (Single_Segment=1, FCS=1 -> 2 bytes, Dictionary_ID_flag=1 -> 1 byte DID)
+    # FHD byte: FCS_flag=1 (bits 6-7 = 0x40), Single_Segment=1 (0x20), DictID=1 (0x01) -> 0x61
+    # DID = 1 byte (0x01), FCS = 2 bytes (block_bytes - 256), raw block header (3 bytes)
+    zframe = b"\x28\xb5\x2f\xfd\x61\x01\x00\x00\x00\x00\x00"
+    hdr = struct.pack(">QI", frame_bytes, block_bytes)
+    blk = struct.pack(">I", len(zframe)) + zframe
+    return hdr + blk
+
+
+def test_codec_and_geom():
+    assert slabitz.version() == "0.1.0"
+    cases = _load_pac_fixtures()
+    for meta, _idx, _blob, chunks in cases:
+        want_codec = slabitz.ZSTD if meta["codec"] == "zstd" else slabitz.LZ4
+        dt = _DTYPE_BY_ELEM[meta["elem_size"]]
+        for c in chunks:
+            assert slabitz.codec_of_chunk(c) == want_codec
+            g = slabitz.geom_from_chunk(c, dt)
+            assert g.elem_size == meta["elem_size"]
+            assert g.chunk_bytes > 0
+            assert g.block_bytes % (8 * g.elem_size) == 0
+
+    with pytest.raises(ValueError):
+        slabitz.codec_of_chunk(b"\x00" * 10)
+    with pytest.raises(ValueError):
+        slabitz.geom_from_chunk(b"\x00" * 8, np.uint16)
+
+
+@pytest.mark.gpu
+def test_pac_fixtures_decode_and_device():
+    cases = _load_pac_fixtures()
+    total_compared = 0
+    with slabitz.Decoder(device=0) as dec:
+        for meta, idx, blob, chunks in cases:
+            want_codec = slabitz.ZSTD if meta["codec"] == "zstd" else slabitz.LZ4
+            dt = np.dtype(_DTYPE_BY_ELEM[meta["elem_size"]])
+            geom = slabitz.geom_from_chunk(chunks[0], dt)
+            n = len(chunks)
+            npix = geom.chunk_bytes // geom.elem_size
+
+            # 1) decode() from list of chunks
+            out, err = dec.decode(chunks, want_codec, dt, (npix,))
+            dec.wait()
+            assert (err.get() == 0).all()
+            arr = out.get()
+            assert arr.shape == (n, npix)
+            assert arr.dtype == dt
+            for i, fmeta in enumerate(meta["frames"]):
+                got_sha = hashlib.sha256(arr[i].tobytes()).hexdigest()
+                assert got_sha == fmeta["sha256"], "%s frame %d sha mismatch" % (meta["case"], i)
+                total_compared += arr[i].nbytes
+
+            # 2) decode() from (buf, offsets, lengths)
+            offs = [e["offset"] for e in idx]
+            lens = [e["length"] for e in idx]
+            out2, err2 = dec.decode(blob, want_codec, dt, (npix,), offsets=offs, lengths=lens)
+            dec.wait()
+            assert (err2.get() == 0).all()
+            assert np.array_equal(out2.get(), arr)
+            total_compared += arr.nbytes
+
+            # 3) decode_device()
+            d_src = drv.asarray(np.frombuffer(blob, dtype=np.uint8))
+            d_out = drv.empty((n, npix), dt)
+            d_err = drv.empty((n,), np.int32)
+            dec.decode_device(d_src, offs, lens, d_out, codec=want_codec, geom=geom, err=d_err)
+            dec.wait()
+            assert (d_err.get() == 0).all()
+            assert np.array_equal(d_out.get(), arr)
+            total_compared += arr.nbytes
+
+    assert total_compared > 0
+    print("pac_fixtures compared=%d bytes" % total_compared)
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("fname,want_codec,limit", REAL_FILES)
+def test_real_files_decode_and_device(fname, want_codec, limit):
+    chunks, dt, frame_shape, ref = _read_real_chunks(fname, limit)
+    n = len(chunks)
+    assert slabitz.codec_of_chunk(chunks[0]) == want_codec
+    geom = slabitz.geom_from_chunk(chunks[0], dt)
+    compared = 0
+
+    with slabitz.Decoder(device=0) as dec:
+        # 1) decode() with allocated output
+        out, err = dec.decode(chunks, want_codec, dt, frame_shape)
+        dec.wait()
+        assert (err.get() == 0).all()
+        got = out.get()
+        assert np.array_equal(got, ref)
+        compared += ref.nbytes
+
+        # 2) decode() with caller-owned out
+        out_user = drv.empty((n,) + frame_shape, dt)
+        out_ret, err2 = dec.decode(chunks, want_codec, dt, frame_shape, out=out_user)
+        dec.wait()
+        assert out_ret is out_user
+        assert (err2.get() == 0).all()
+        assert np.array_equal(out_user.get(), ref)
+        compared += ref.nbytes
+
+        # 3) decode_device() packed & strided
+        blob, offs, lens = _pack_chunks(chunks)
+        d_src = drv.asarray(np.frombuffer(blob, dtype=np.uint8))
+        d_out = drv.empty((n,) + frame_shape, dt)
+        d_err = drv.empty((n,), np.int32)
+        dec.decode_device(d_src, offs, lens, d_out, codec=want_codec, geom=geom, err=d_err)
+        dec.wait()
+        assert (d_err.get() == 0).all()
+        assert np.array_equal(d_out.get(), ref)
+        compared += ref.nbytes
+
+        # Strided output (frame_bytes + 4096)
+        stride_bytes = geom.chunk_bytes + 4096
+        stride_elems = stride_bytes // dt.itemsize
+        d_strided = drv.empty((n, stride_elems), dt)
+        dec.decode_device(
+            d_src, offs, lens, d_strided, codec=want_codec, geom=geom, stride=stride_bytes, err=d_err
+        )
+        dec.wait()
+        assert (d_err.get() == 0).all()
+        got_s = d_strided.get()[:, : ref[0].size].reshape(ref.shape)
+        assert np.array_equal(got_s, ref)
+        compared += ref.nbytes
+
+    assert compared > 0
+    print("%s compared=%d bytes" % (fname, compared))
+
+
+@pytest.mark.gpu
+def test_corrupt_and_unsupported():
+    cases = _load_pac_fixtures()
+    zstd_case = [c for c in cases if c[0]["case"] == "silicon_u16_zstd_mask0"][0]
+    meta, _idx, _blob, chunks = zstd_case
+    dt = np.uint16
+    geom = slabitz.geom_from_chunk(chunks[0], dt)
+    npix = geom.chunk_bytes // geom.elem_size
+
+    # Corrupt middle chunk (index 1) while keeping 0 and 2 intact
+    bad_chunk = bytearray(chunks[1])
+    bad_chunk[16:] = b"\xff" * (len(bad_chunk) - 16)
+    mixed = [chunks[0], bytes(bad_chunk), chunks[2]]
+
+    with slabitz.Decoder(device=0) as dec:
+        out, err = dec.decode(mixed, slabitz.ZSTD, dt, (npix,))
+        with pytest.raises(slabitz.CorruptChunk) as exc_info:
+            dec.wait()
+        assert 1 in exc_info.value.indices
+        err_arr = err.get()
+        assert err_arr[0] == 0 and err_arr[1] != 0 and err_arr[2] == 0
+        arr = out.get()
+        assert hashlib.sha256(arr[0].tobytes()).hexdigest() == meta["frames"][0]["sha256"]
+        assert hashlib.sha256(arr[2].tobytes()).hexdigest() == meta["frames"][2]["sha256"]
+
+        # Unsupported zstd feature (dictionary ID)
+        unsup_chunk = _make_zstd_dict_chunk(geom.block_bytes, geom.block_bytes)
+        _out2, _err2 = dec.decode([unsup_chunk], slabitz.ZSTD, dt, (geom.block_bytes // geom.elem_size,))
+        with pytest.raises(slabitz.Unsupported) as exc_u:
+            dec.wait()
+        assert 0 in exc_u.value.indices
+
+
+@pytest.mark.gpu
+def test_hot_path_zero_allocs():
+    cases = _load_pac_fixtures()
+    by_name = {m["case"]: (m, c) for m, _i, _b, c in cases}
+
+    with slabitz.Decoder(device=0) as dec:
+        for case_name, codec in [
+            ("silicon_u16_lz4", slabitz.LZ4),
+            ("silicon_u16_zstd_mask0", slabitz.ZSTD),
+        ]:
+            meta, chunks = by_name[case_name]
+            dt = np.dtype(_DTYPE_BY_ELEM[meta["elem_size"]])
+            geom = slabitz.geom_from_chunk(chunks[0], dt)
+            npix = geom.chunk_bytes // geom.elem_size
+            blob, offs, lens = _pack_chunks(chunks)
+            d_src = drv.asarray(np.frombuffer(blob, dtype=np.uint8))
+            d_out = drv.empty((len(chunks), npix), dt)
+            d_err = drv.empty((len(chunks),), np.int32)
+            stream = drv.Stream()
+
+            # Warmup calls (initial scratch + zstd capacity adjustment on first wait)
+            for _ in range(2):
+                dec.decode_device(
+                    d_src, offs, lens, d_out, codec=codec, geom=geom, err=d_err, stream=stream
+                )
+                dec.wait()
+            allocs_after_warmup = dec.alloc_count
+
+            for _ in range(100):
+                dec.decode_device(
+                    d_src, offs, lens, d_out, codec=codec, geom=geom, err=d_err, stream=stream
+                )
+            dec.wait()
+            assert dec.alloc_count == allocs_after_warmup, (
+                "%s alloc_count grew: %d -> %d" % (case_name, allocs_after_warmup, dec.alloc_count)
+            )
+            print("%s 100 calls alloc_count=%d (0 new)" % (case_name, allocs_after_warmup))
+
+
+@pytest.mark.gpu
+def test_non_blocking_driver():
+    chunks, dt, frame_shape, ref = _read_real_chunks("silicon_u16_zstd2_256k.h5", 16)
+    geom = slabitz.geom_from_chunk(chunks[0], dt)
+    blob, offs, lens = _pack_chunks(chunks)
+    d_src = drv.asarray(np.frombuffer(blob, dtype=np.uint8))
+    d_out = drv.empty((len(chunks),) + frame_shape, dt)
+    d_err = drv.empty((len(chunks),), np.int32)
+    stream = drv.Stream()
+    cuStreamQuery = drv._sig("cuStreamQuery", drv._P)
+
+    with slabitz.Decoder(device=0) as dec:
+        # Warmup
+        dec.decode_device(d_src, offs, lens, d_out, codec=slabitz.ZSTD, geom=geom, err=d_err, stream=stream)
+        dec.wait()
+
+        t0 = time.perf_counter()
+        dec.decode_device(d_src, offs, lens, d_out, codec=slabitz.ZSTD, geom=geom, err=d_err, stream=stream)
+        q_rc = cuStreamQuery(stream.handle)
+        t_host = time.perf_counter() - t0
+        dec.wait()
+        t_total = time.perf_counter() - t0
+
+        assert q_rc == 600, "expected CUDA_ERROR_NOT_READY (600) after 16-frame decode_device, got %d" % q_rc
+        assert t_host < 0.25 * t_total, "host %.3f ms not << total %.3f ms" % (t_host * 1e3, t_total * 1e3)
+        assert np.array_equal(d_out.get(), ref)
+        print("driver non-blocking: host=%.3f ms total=%.3f ms (cuStreamQuery=%d)" % (t_host * 1e3, t_total * 1e3, q_rc))
+
+
+@pytest.mark.gpu
+def test_cupy_interop_and_non_blocking():
+    try:
+        import cupy as cp
+    except ImportError:
+        print("skip cupy interop/non-blocking test: cupy not installed")
+        pytest.skip("cupy not installed")
+
+    chunks, dt, frame_shape, ref = _read_real_chunks("silicon_u16_zstd2_256k.h5", 16)
+    geom = slabitz.geom_from_chunk(chunks[0], dt)
+    blob, offs, lens = _pack_chunks(chunks)
+
+    with slabitz.Decoder(device=0) as dec:
+        # __cuda_array_interface__ & __dlpack__ from decode()
+        out, err = dec.decode(chunks, slabitz.ZSTD, dt, frame_shape)
+        dec.wait()
+        assert (err.get() == 0).all()
+        cp_cai = cp.asarray(out)
+        assert np.array_equal(cp.asnumpy(cp_cai), ref)
+        cp_dlp = cp.from_dlpack(out)
+        assert np.array_equal(cp.asnumpy(cp_dlp), ref)
+
+        # decode_device on cupy stream: must return before GPU finishes
+        d_src = cp.asarray(np.frombuffer(blob, dtype=np.uint8))
+        d_out = cp.empty((len(chunks),) + frame_shape, dtype=dt)
+        d_err = cp.empty((len(chunks),), dtype=cp.int32)
+        stream = cp.cuda.Stream(non_blocking=True)
+
+        dec.decode_device(d_src, offs, lens, d_out, codec=slabitz.ZSTD, geom=geom, err=d_err, stream=stream)
+        dec.wait()
+
+        dec.decode_device(d_src, offs, lens, d_out, codec=slabitz.ZSTD, geom=geom, err=d_err, stream=stream)
+        assert not stream.done, "cupy stream finished synchronously before wait()"
+        dec.wait()
+        assert (cp.asnumpy(d_err) == 0).all()
+        assert np.array_equal(cp.asnumpy(d_out), ref)
+
+
+@pytest.mark.gpu
+def test_torch_interop():
+    try:
+        import torch
+    except ImportError:
+        print("skip torch interop test: torch not installed")
+        pytest.skip("torch not installed")
+
+    if not torch.cuda.is_available():
+        print("skip torch interop test: torch CUDA unavailable")
+        pytest.skip("torch CUDA unavailable")
+
+    cases = _load_pac_fixtures()
+    meta, _idx, _blob, chunks = cases[0]
+    want_codec = slabitz.ZSTD if meta["codec"] == "zstd" else slabitz.LZ4
+    dt = np.dtype(_DTYPE_BY_ELEM[meta["elem_size"]])
+    geom = slabitz.geom_from_chunk(chunks[0], dt)
+    npix = geom.chunk_bytes // geom.elem_size
+
+    with slabitz.Decoder(device=0) as dec:
+        out, err = dec.decode(chunks, want_codec, dt, (npix,))
+        dec.wait()
+        assert (err.get() == 0).all()
+        t = torch.from_dlpack(out)
+        assert np.array_equal(t.cpu().numpy(), out.get())
