@@ -1,6 +1,6 @@
 # T20: ExecuteSequences parallelism
 
-Status: todo
+Status: in-progress
 Executor: Claude
 Depends on: T03 (gate), T04 (the answers to the open performance questions),
 T04a (what costs the stock ExecuteSequences time)

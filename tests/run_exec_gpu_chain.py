@@ -138,8 +138,9 @@ def main():
     ]
     kparams.check_args("ExecuteSequences", args)
 
-    print("launching exec main_0 (grid=(1,1,1) block=32)...", flush=True)
-    fn(grid=(1, 1, 1), block=(32, 1, 1), args=args, shared=0)
+    bx = kparams.info("ExecuteSequences")["block_x"]
+    print(f"launching exec main_0 (grid=(1,1,1) block={bx})...", flush=True)
+    fn(grid=(1, 1, 1), block=(bx, 1, 1), args=args, shared=0)
     drv.synchronize()
     print("synced", flush=True)
 
