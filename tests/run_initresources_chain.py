@@ -78,6 +78,7 @@ def main():
 
     counters = [MARKER] * 22
     counters[_FIELD_ORDER.index("Blocks_CMP")] = CMP
+    counters[_FIELD_ORDER.index("Frames_RequestTooLarge")] = 0
     # Force a few nonzero-ish markers so stage 0's zeroing is visibly tested,
     # and so stage 1 (which only reads Blocks_CMP) reads a known cmp.
     default = [i * 7 % 100 + 1 for i in range(DEFAULT_SIZE)]

@@ -51,7 +51,8 @@ void main(StructuredBuffer<uint32_t> inLitGroupEndPerHuffmanTable,
     // finds out at sbz_dctx_wait (one readback) and redoes the call exactly.
     const uint32_t groupId = zstdgpu_ConvertTo32BitGroupId(groupId2, tgOffset);
     // the host may launch more groups than DecompressLiteralsGroups (a bound)
-    if (groupId >= inCounters[0].DecompressLiteralsGroups ||
+    if ((inCounters[0].Frames_RequestTooLarge & 2u) != 0u ||
+        groupId >= inCounters[0].DecompressLiteralsGroups ||
         inCounters[0].HUF_Streams_DecodedBytes > litCapacity)
         return; // whole group, before any barrier
     zstdgpu_ShaderEntry_InitHuffmanTable_And_DecompressLiterals(

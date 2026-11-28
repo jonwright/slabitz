@@ -36,7 +36,8 @@ void main(StructuredBuffer<uint8_t> inCompressedData,
     // capacities instead of reading the counts back. If this call's real counts
     // exceed them, every kernel touching those buffers does nothing, and the host
     // finds out at sbz_dctx_wait (one readback) and redoes the call exactly.
-    if (inCounters[0].HUF_Streams_DecodedBytes > litCapacity ||
+    if ((inCounters[0].Frames_RequestTooLarge & 2u) != 0u ||
+        inCounters[0].HUF_Streams_DecodedBytes > litCapacity ||
         inCounters[0].Seq_Streams_DecodedItems > seqCapacity)
         return;
     // Retire redundant waves (just recomputing the same result) when the GPU wave is narrower than the group.

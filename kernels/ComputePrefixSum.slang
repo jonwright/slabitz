@@ -27,7 +27,11 @@ void main(StructuredBuffer<uint32_t> inHufWIdToHufLitId,
     srt.tgOffset                                = tgOffset;
     srt.workItemCount                           = workItemCount;
     srt.literalsPerGroup                        = literalsPerGroup;
-    if (int32_t(srt.workItemCount) < 0)
+    if ((inoutCounters[0].Frames_RequestTooLarge & 2u) != 0u)
+        return;
+    if (srt.workItemCount == 0xFFFFFFFFu)
+        srt.workItemCount = inoutCounters[0].Blocks_CMP;
+    else if (int32_t(srt.workItemCount) < 0)
     {
         const uint32_t slot = ~srt.workItemCount;
         const uint32_t baseIdx = slot * kzstdgpu_DispatchSlot_StrideInUInt32;

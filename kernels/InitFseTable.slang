@@ -50,9 +50,34 @@ void main(StructuredBuffer<int32_t> inFseProbs,
     if (srt.workItemCount == 0xFFFFFFFFu)
     {
         const zstdgpu_Counters c = inCounters[0];
+        if ((c.Frames_RequestTooLarge & 2u) != 0u)
+            return;
+        const uint32_t cmp = c.Blocks_CMP;
         srt.workItemCount = tableType == 0u ? c.FseHufW
                           : tableType == 1u ? c.FseLLen
                           : tableType == 2u ? c.FseOffs : c.FseMLen;
+        if (tableType == 0u)
+        {
+            srt.tableStartIndex = 0u;
+            srt.tableDataStart = kzstdgpu_FseRleTableCount;
+        }
+        else if (tableType == 1u)
+        {
+            srt.tableStartIndex = cmp;
+            srt.tableDataStart = kzstdgpu_FseRleTableCount + cmp * kzstdgpu_FseElemMaxCount_HufW;
+        }
+        else if (tableType == 2u)
+        {
+            srt.tableStartIndex = 2u * cmp + 1u;
+            srt.tableDataStart = kzstdgpu_FseRleTableCount + kzstdgpu_FseElemMaxCount_LLen +
+                                 cmp * (kzstdgpu_FseElemMaxCount_HufW + kzstdgpu_FseElemMaxCount_LLen);
+        }
+        else
+        {
+            srt.tableStartIndex = 3u * cmp + 2u;
+            srt.tableDataStart = kzstdgpu_FseRleTableCount + kzstdgpu_FseElemMaxCount_LLen + kzstdgpu_FseElemMaxCount_Offs +
+                                 cmp * (kzstdgpu_FseElemMaxCount_HufW + kzstdgpu_FseElemMaxCount_LLen + kzstdgpu_FseElemMaxCount_Offs);
+        }
     }
     const uint32_t groupId = zstdgpu_ConvertTo32BitGroupId(groupId2, tgOffset);
     if (groupId >= srt.workItemCount) // whole group, before any barrier

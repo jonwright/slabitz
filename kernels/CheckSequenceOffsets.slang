@@ -43,7 +43,8 @@ void main(StructuredBuffer<zstdgpu_Counters> inCounters,
     // returns together (the barriers further down are uniform).
     // P4 step 2b: a queued call whose sequences overflowed the capacity is redone
     // exactly at the wait; the sequence buffers hold nothing usable now.
-    if (inCounters[0].Seq_Streams_DecodedItems > seqCapacity)
+    if ((inCounters[0].Frames_RequestTooLarge & 2u) != 0u ||
+        inCounters[0].Seq_Streams_DecodedItems > seqCapacity)
         return;
     const uint32_t cmpBlockIdx = zstdgpu_ConvertTo32BitGroupId(groupId2, 0);
     if (cmpBlockIdx >= inCounters[0].Blocks_CMP)

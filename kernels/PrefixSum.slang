@@ -10,6 +10,7 @@
 void main(RWStructuredBuffer<uint32_t> inoutInCountsOutPrefix,
           RWStructuredBuffer<uint32_t> inoutInCountsOutPrefixLookback,
           StructuredBuffer<uint32_t> inDispatchArgs,
+          StructuredBuffer<zstdgpu_Counters> inCounters,
           uint32_t tgOffset, uint32_t workItemCount, uint32_t outputInclusive,
           uint2 groupId2 : SV_GroupID, uint threadId : SV_GroupThreadID)
 {
@@ -20,7 +21,16 @@ void main(RWStructuredBuffer<uint32_t> inoutInCountsOutPrefix,
     srt.tgOffset                       = tgOffset;
     srt.workItemCount                  = workItemCount;
     srt.outputInclusive                = outputInclusive;
-    if (int32_t(srt.workItemCount) < 0)
+    if (srt.workItemCount == 0xFFFFFFFEu || srt.workItemCount == 0xFFFFFFFDu || srt.workItemCount == 0xFFFFFFFCu)
+    {
+        const zstdgpu_Counters c = inCounters[0];
+        if ((c.Frames_RequestTooLarge & 2u) != 0u)
+            return;
+        srt.workItemCount = (srt.workItemCount == 0xFFFFFFFEu) ? c.Blocks_RAW
+                          : (srt.workItemCount == 0xFFFFFFFDu) ? c.Blocks_RLE
+                          : (c.Blocks_RAW + c.Blocks_RLE + c.Blocks_CMP);
+    }
+    else if (int32_t(srt.workItemCount) < 0)
     {
         const uint32_t slot = ~srt.workItemCount;
         const uint32_t baseIdx = slot * kzstdgpu_DispatchSlot_StrideInUInt32;

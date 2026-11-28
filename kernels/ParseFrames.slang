@@ -26,8 +26,21 @@ void main(
     RWStructuredBuffer<uint32_t> inoutGlobalBlockIndexPerCmpBlock,
     RWStructuredBuffer<uint32_t> inoutFrameStatus,
     uint32_t frameCount, uint32_t compressedBufferSizeInBytes, uint32_t countBlocksOnly,
+    uint32_t rawCapacity, uint32_t rleCapacity, uint32_t cmpCapacity, uint32_t allCapacity,
     uint32_t i : SV_DispatchThreadId)
 {
+    if (countBlocksOnly == 0u)
+    {
+        const zstdgpu_Counters c = inoutCounters[0];
+        if (c.Blocks_RAW > rawCapacity || c.Blocks_RLE > rleCapacity ||
+            c.Blocks_CMP > cmpCapacity ||
+            (uint64_t)c.Blocks_RAW + (uint64_t)c.Blocks_RLE + (uint64_t)c.Blocks_CMP > (uint64_t)allCapacity)
+        {
+            if (i == 0u)
+                InterlockedOr(inoutCounters[0].Frames_RequestTooLarge, 2u);
+            return;
+        }
+    }
     zstdgpu_ParseFrames_SRT srt;
     srt.inCompressedData = inCompressedData;
     srt.inFramesRefs = inFramesRefs;
