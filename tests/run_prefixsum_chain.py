@@ -50,7 +50,8 @@ def run_gpu(drv, fn, counts, inclusive):
     idM = dm(drv, counts)          # in-place: counts -> prefix
     lkM = dm(drv, [0] * nb)        # lookback block cells, zero-initialised
     daM = dm(drv, [0] * 64)
-    args = [Buf(idM.ptr, n), Buf(lkM.ptr, nb), Buf(daM.ptr, 64),
+    cM = dm(drv, [0] * 22)
+    args = [Buf(idM.ptr, n), Buf(lkM.ptr, nb), Buf(daM.ptr, 64), Buf(cM.ptr, 1),
             ct.c_uint32(0), ct.c_uint32(n), ct.c_uint32(inclusive)]
     kparams.check_args("PrefixSum", args)
     fn(grid=(nb, 1, 1), block=(BLOCK, 1, 1), args=args)

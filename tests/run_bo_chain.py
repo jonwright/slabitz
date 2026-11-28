@@ -40,8 +40,9 @@ def run_gpu(drv, fn, block_size_prefix, per_frame_block_count_all, frame_refs,
     rM = dm(drv, [lo | (hi << 32) for lo, hi in frame_refs], 8)
     oM = loader.DeviceMemory(drv, work_item_count * 4)
     sM = dm(drv, [0] * frame_count)
+    cM = dm(drv, [0] * 22)
     args = [Buf(oM.ptr, work_item_count), Buf(pM.ptr, nblocks), Buf(fM.ptr, len(per_frame_block_count_all)),
-            Buf(rM.ptr, len(frame_refs)), Buf(sM.ptr, frame_count),
+            Buf(rM.ptr, len(frame_refs)), Buf(sM.ptr, frame_count), Buf(cM.ptr, 1),
             ct.c_uint32(0), ct.c_uint32(work_item_count), ct.c_uint32(frame_count)]
     ngroups = (work_item_count + 127) // 128
     kparams.check_args("ComputeDestBlockOffsets", args)

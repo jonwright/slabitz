@@ -35,7 +35,7 @@ correctness (T06-T11), API (T12-T16), performance (T04a, T20-T21) and encoder
 | T11 | [Corrupt compressed blocks on the GPU, compute-sanitizer](T11_gpu_corrupt_sanitizer.md) | worker (fixes: Claude) | T02 | review |
 | T11a | [ExecuteSequences reads past the end of the literals](T11a_literal_overread.md) | Claude | T11 | review |
 | T11b | [GPU faults on corrupt Huffman, FSE and sequence data](T11b_gpu_faults_corrupt_blocks.md) | Claude | T11, T09 | deferred (corrupt input only; after the API tasks) |
-| T12 | [P4 step 2c for zstd: chunk walk on the device](T12_zstd_device_walk.md) | Claude | T03 | todo |
+| T12 | [P4 step 2c for zstd: chunk walk on the device](T12_zstd_device_walk.md) | Claude | T03 | review (sm_61 done; L40S gate pending) |
 | T13 | [Public C API `include/slabitz.h`](T13_public_c_api.md) | Claude | T12 | todo |
 | T14 | [Python package `slabitz`](T14_python_package.md) | worker | T13 | todo |
 | T15 | [bslz4_to_sparse decoder hook (other repo)](T15_bslz4_to_sparse_hook.md) | Claude + worker | T14 | todo |

@@ -142,7 +142,9 @@ class Geom(ct.Structure):
 
 def device_mode():
     import struct
-    lib.sbz_dctx_bslz4_decompress_device.argtypes = [
+    dev_fn = (lib.sbz_dctx_bslz4_decompress_device if codec == "lz4"
+              else lib.sbz_dctx_bshuf_decompress_device)
+    dev_fn.argtypes = [
         ct.c_void_p, ct.c_uint64, ct.c_size_t, ct.POINTER(Span), ct.c_uint32,
         ct.POINTER(Geom)]
     lib.sbz_dctx_wait.argtypes = [ct.c_void_p]
@@ -156,8 +158,7 @@ def device_mode():
     g = Geom(e, fb, struct.unpack(">I", raw[0][8:12])[0])
 
     def go(k):
-        assert lib.sbz_dctx_bslz4_decompress_device(dcs[k], d.value, len(src), spans, BATCH,
-                                                   ct.byref(g)) == 0
+        assert dev_fn(dcs[k], d.value, len(src), spans, BATCH, ct.byref(g)) == 0
 
     def wait(k):
         assert lib.sbz_dctx_wait(dcs[k]) == 0, lib.sbz_dctx_error(dcs[k])
@@ -223,8 +224,7 @@ base = serial()
 modes = [("serial", base), ("2ctx", threaded(False)), ("shared", threaded(True))]
 KEYS = {"async": (False, 2), "pinned": (True, 2), "pinned3": (True, 3)}
 modes += [(n, async_mode(*k)) for n, k in KEYS.items()]
-if codec == "lz4":
-    modes.append(("device", device_mode()))
+modes.append(("device", device_mode()))
 for name, dt in modes:
     extra = ""
     if name in KEYS:

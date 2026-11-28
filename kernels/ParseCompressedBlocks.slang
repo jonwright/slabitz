@@ -78,6 +78,14 @@ void main(
     srt.frameCount = frameCount;
     srt.compressedBlockCount = compressedBlockCount;
 
+    if ((inoutCounters[0].Frames_RequestTooLarge & 2u) != 0u)
+        return;
+    if (srt.compressedBlockCount == 0xFFFFFFFFu)
+    {
+        srt.compressedBlockCount = inoutCounters[0].Blocks_CMP;
+        srt.workItemCount = srt.compressedBlockCount;
+    }
+
     const uint32_t threadId = i + zstdgpu_ConvertTo32BitGroupId(groupId2, tgOffset) *
                               kzstdgpu_TgSizeX_ParseCompressedBlocks;
     zstdgpu_ShaderEntry_ParseCompressedBlocks(srt, threadId);

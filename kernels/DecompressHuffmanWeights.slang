@@ -34,6 +34,9 @@ void main(RWStructuredBuffer<uint8_t> inoutDecompressedHuffmanWeights,
     srt.tgOffset = tgOffset;
     srt.workItemCount = workItemCount;
 
+    if ((inCounters[0].Frames_RequestTooLarge & 2u) != 0u)
+        return;
+
     const uint32_t threadId = i + zstdgpu_ConvertTo32BitGroupId(groupId2, tgOffset) *
                               kzstdgpu_TgSizeX_DecompressHuffmanWeights;
     zstdgpu_ShaderEntry_DecompressHuffmanWeights(srt, threadId);

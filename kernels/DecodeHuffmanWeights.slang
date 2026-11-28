@@ -27,6 +27,8 @@ void main(RWStructuredBuffer<uint8_t> inoutDecompressedHuffmanWeights,
     srt.tgOffset                    = tgOffset;
     srt.workItemCount               = workItemCount;
     srt.compressedBufferSizeInBytes = compressedBufferSizeInBytes;
+    if ((inCounters[0].Frames_RequestTooLarge & 2u) != 0u)
+        return;
     // fixup code for executeIndirectWorkaround
     if (int32_t(srt.workItemCount) < 0)
     {

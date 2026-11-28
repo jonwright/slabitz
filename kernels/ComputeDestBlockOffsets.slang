@@ -20,9 +20,14 @@ void main(RWStructuredBuffer<uint32_t> inoutBlockDestOffs,
           StructuredBuffer<uint32_t> inPerFrameBlockCountAll,
           StructuredBuffer<zstdgpu_OffsetAndSize> inUnCompressedFramesRefs,
           RWStructuredBuffer<uint32_t> inoutFrameStatus,
+          StructuredBuffer<zstdgpu_Counters> inCounters,
           uint32_t tgOffset, uint32_t workItemCount, uint32_t frameCount,
           uint2 groupId2 : SV_GroupID, uint32_t threadId : SV_GroupThreadID)
 {
+    if ((inCounters[0].Frames_RequestTooLarge & 2u) != 0u)
+        return;
+    if (workItemCount == 0xFFFFFFFFu)
+        workItemCount = inCounters[0].Blocks_RAW + inCounters[0].Blocks_RLE + inCounters[0].Blocks_CMP;
     const uint32_t blockIdx = zstdgpu_ConvertTo32BitGroupId(groupId2, tgOffset) *
                               kzstdgpu_TgSizeX_ComputeDestBlockOffset + threadId;
     if (blockIdx >= workItemCount)

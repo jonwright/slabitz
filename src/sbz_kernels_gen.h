@@ -27,6 +27,7 @@ enum sbz_kernel_id {
     SBZK_Lz4DecodeBlocks,
     SBZK_Lz4DecodeUnshuffle,
     SBZK_BshufWalkChunks,
+    SBZK_BshufWalkZstd,
     SBZK_COUNT
 };
 
@@ -47,6 +48,7 @@ static const sbz_kparam sbz_kparams_ComputeDestBlockOffsets[] = {
     { "inPerFrameBlockCountAll", 0, 4, 0 },
     { "inUnCompressedFramesRefs", 0, 8, 0 },
     { "inoutFrameStatus", 0, 4, 1 },
+    { "inCounters", 0, 88, 0 },
     { "tgOffset", 2, 4, 0 },
     { "workItemCount", 2, 4, 0 },
     { "frameCount", 2, 4, 0 },
@@ -82,6 +84,7 @@ static const sbz_kparam sbz_kparams_PrefixSum[] = {
     { "inoutInCountsOutPrefix", 0, 4, 1 },
     { "inoutInCountsOutPrefixLookback", 0, 4, 1 },
     { "inDispatchArgs", 0, 4, 0 },
+    { "inCounters", 0, 88, 0 },
     { "tgOffset", 2, 4, 0 },
     { "workItemCount", 2, 4, 0 },
     { "outputInclusive", 2, 4, 0 },
@@ -134,6 +137,10 @@ static const sbz_kparam sbz_kparams_ParseFrames[] = {
     { "frameCount", 2, 4, 0 },
     { "compressedBufferSizeInBytes", 2, 4, 0 },
     { "countBlocksOnly", 2, 4, 0 },
+    { "rawCapacity", 2, 4, 0 },
+    { "rleCapacity", 2, 4, 0 },
+    { "cmpCapacity", 2, 4, 0 },
+    { "allCapacity", 2, 4, 0 },
 };
 static const sbz_kparam sbz_kparams_ParseCompressedBlocks[] = {
     { "inoutCounters", 0, 88, 1 },
@@ -363,17 +370,32 @@ static const sbz_kparam sbz_kparams_BshufWalkChunks[] = {
     { "frameBytes", 2, 4, 0 },
     { "tgOffset", 2, 4, 0 },
 };
+static const sbz_kparam sbz_kparams_BshufWalkZstd[] = {
+    { "inCompressedData", 0, 1, 0 },
+    { "inChunkSpans", 0, 8, 0 },
+    { "inoutFramesRefs", 0, 8, 1 },
+    { "inoutStatus", 0, 4, 1 },
+    { "inoutBshufOutput", 0, 1, 1 },
+    { "chunkCount", 2, 4, 0 },
+    { "totalBytes", 2, 4, 0 },
+    { "blockBytes", 2, 4, 0 },
+    { "nblk", 2, 4, 0 },
+    { "tailBytes", 2, 4, 0 },
+    { "chunkOutBytes", 2, 4, 0 },
+    { "frameBytes", 2, 4, 0 },
+    { "tgOffset", 2, 4, 0 },
+};
 
 static const sbz_kinfo sbz_kernel_table[SBZK_COUNT] = {
     { "MemsetMemcpy", "mmcpy/mmcpy.cubin", "main_0", 256, 9, sbz_kparams_MemsetMemcpy },
-    { "ComputeDestBlockOffsets", "bo/bo.cubin", "main_0", 128, 8, sbz_kparams_ComputeDestBlockOffsets },
+    { "ComputeDestBlockOffsets", "bo/bo.cubin", "main_0", 128, 9, sbz_kparams_ComputeDestBlockOffsets },
     { "InitResources", "ir/ir.cubin", "main_0", 32, 6, sbz_kparams_InitResources },
     { "PropagateFseIndex", "pfi/pfi.cubin", "main_0", 32, 6, sbz_kparams_PropagateFseIndex },
     { "DecodeHuffmanWeights", "dhw2/dhw2.cubin", "main_0", 32, 9, sbz_kparams_DecodeHuffmanWeights },
-    { "PrefixSum", "ps/ps.cubin", "main_0", 32, 6, sbz_kparams_PrefixSum },
+    { "PrefixSum", "ps/ps.cubin", "main_0", 32, 7, sbz_kparams_PrefixSum },
     { "ComputePrefixSum", "cps/cps.cubin", "main_0", 32, 9, sbz_kparams_ComputePrefixSum },
     { "PrefixSequenceOffsets", "pso/pso.cubin", "main_0", 32, 14, sbz_kparams_PrefixSequenceOffsets },
-    { "ParseFrames", "frames/frames.cubin", "main_0", 32, 20, sbz_kparams_ParseFrames },
+    { "ParseFrames", "frames/frames.cubin", "main_0", 32, 24, sbz_kparams_ParseFrames },
     { "ParseCompressedBlocks", "pcb/pcb.cubin", "main_0", 32, 32, sbz_kparams_ParseCompressedBlocks },
     { "InitFseTable", "ifs/ifs.cubin", "main_0", 128, 11, sbz_kparams_InitFseTable },
     { "DecompressHuffmanWeights", "dhw/dhw.cubin", "main_0", 8, 10, sbz_kparams_DecompressHuffmanWeights },
@@ -388,10 +410,11 @@ static const sbz_kinfo sbz_kernel_table[SBZK_COUNT] = {
     { "Lz4DecodeBlocks", "lz4/lz4.cubin", "main_0", 32, 6, sbz_kparams_Lz4DecodeBlocks },
     { "Lz4DecodeUnshuffle", "lz4fus/lz4fus.cubin", "main_0", 32, 9, sbz_kparams_Lz4DecodeUnshuffle },
     { "BshufWalkChunks", "bswalk/bswalk.cubin", "main_0", 32, 16, sbz_kparams_BshufWalkChunks },
+    { "BshufWalkZstd", "bswalkz/bswalkz.cubin", "main_0", 32, 13, sbz_kparams_BshufWalkZstd },
 };
 
 /* Build ID of the kernel set this library was generated with; a kernel
  * directory must carry the same ID in its sbz_kernels.id file. */
-#define SBZ_KERNELS_ID "ef88cf68102b90de"
+#define SBZ_KERNELS_ID "1fbcac37ad9ee228"
 
 #endif /* SBZ_KERNELS_GEN_H */

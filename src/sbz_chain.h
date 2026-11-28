@@ -173,6 +173,17 @@ SBZ_API int sbz_dctx_bslz4_decompress_device(sbz_dctx *dc, uint64_t dev_src, siz
                                            const sbz_frame_span *chunks, uint32_t nchunks,
                                            const sbz_bshuf_geom *geom);
 
+/* Bitshuffle-zstd from device memory, with no host pass over the compressed
+ * bytes: the zstd twin of sbz_dctx_bslz4_decompress_device. BshufWalkZstd walks
+ * each chunk's block records on the device to emit frame refs; stage 1/2
+ * buffers are sized from geometry bounds and per-context learned capacities,
+ * with capacity guards in the kernels. sbz_dctx_wait checks chunk status,
+ * frame status and capacities, and replays on the host on any mismatch or
+ * overflow. */
+SBZ_API int sbz_dctx_bshuf_decompress_device(sbz_dctx *dc, uint64_t dev_src, size_t srcSize,
+                                           const sbz_frame_span *chunks, uint32_t nchunks,
+                                           const sbz_bshuf_geom *geom);
+
 /* Waits for the context's queued work. After an async bslz4 call, reads the
  * per-chunk status: SBZ_ERR_CORRUPT ("chunk N has a corrupt LZ4 block") if any
  * chunk failed. SBZ_OK with nothing queued. */

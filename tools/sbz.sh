@@ -258,6 +258,7 @@ cmd_test() {
     run_t tests/run_bslz4_chain.py
     run_t tests/run_zstd_async.py
     run_t tests/run_bslz4_device.py
+    run_t tests/run_bshuf_device.py
     run_t tests/run_unshuffle_slow.py
     run_t tests/run_unshuffle_warp.py
     run_t tests/run_synth_decode.py
