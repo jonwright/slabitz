@@ -1460,13 +1460,66 @@ static int bshuf_geom_chunk(sbz_dctx *dc, const sbz_bshuf_geom *g, sbz_bshuf_chu
     return SBZ_OK;
 }
 
+/* One LZ4 block's decode record, mirrored in kernels/Lz4DecodeBlocks.slang and
+ * kernels/Lz4DecodeUnshuffle.slang (Lz4BlockRef). Element size 20 (5 x uint32). */
+typedef struct sbz_bshuf_block {
+    uint32_t inputOffs;   /* byte offset in CompressedData of the block's LZ4 data */
+    uint32_t compSize;    /* compressed bytes (the [BE u32 c] record's value) */
+    uint32_t decodedSize; /* bytes the block must decode to */
+    uint32_t outOffs;     /* the block's output offset (see each kernel's space) */
+    uint32_t chunkIndex;
+} sbz_bshuf_block;
+
+typedef struct sbz_lz4_collect {
+    sbz_bshuf_block *ubuf;
+    sbz_bshuf_block *fbuf;
+    uint32_t nu, ucap;
+    uint32_t nf, fcap;
+} sbz_lz4_collect;
+
+static void lz4_collect_free(sbz_lz4_collect *col)
+{
+    free(col->ubuf);
+    free(col->fbuf);
+    col->ubuf = col->fbuf = NULL;
+    col->nu = col->ucap = col->nf = col->fcap = 0;
+}
+
+static int lz4_collect_push(sbz_dctx *dc, sbz_bshuf_block **buf, uint32_t *n, uint32_t *cap,
+                            uint32_t reserve_hint, uint32_t inputOffs, uint32_t compSize,
+                            uint32_t decodedSize, uint32_t outOffs, uint32_t chunkIndex)
+{
+    if (*n == *cap) {
+        uint32_t nc = *cap ? (*cap * 2u) : (reserve_hint ? reserve_hint : 64u);
+        sbz_bshuf_block *nb = (sbz_bshuf_block *)realloc(*buf, (size_t)nc * sizeof(*nb));
+        if (!nb)
+            return fail(dc, SBZ_ERR_NOMEM, "LZ4 block table");
+        *buf = nb;
+        *cap = nc;
+    }
+    (*buf)[*n].inputOffs = inputOffs;
+    (*buf)[*n].compSize = compSize;
+    (*buf)[*n].decodedSize = decodedSize;
+    (*buf)[*n].outOffs = outOffs;
+    (*buf)[*n].chunkIndex = chunkIndex;
+    ++(*n);
+    return SBZ_OK;
+}
+
+static int bshuf_chunk_full_fused(sbz_dctx *dc, uint32_t elemSize, uint32_t blockElems);
+
 /* Host walk of one chunk: header, every block record, and the raw tail.
- * Returns SBZ_OK and fills *ci, or a SBZ_ERR_* code on corrupt/failed input. */
+ * When `col != NULL` (LZ4 host walk), also populates `col->fbuf` / `col->ubuf`
+ * in the same single pass. Returns SBZ_OK and fills *ci, or SBZ_ERR_* on error. */
 static int bshuf_walk_chunk(sbz_dctx *dc, const uint8_t *c, uint64_t clen, uint64_t base,
-                            uint32_t elemSize, sbz_bshuf_chunk *ci)
+                            uint32_t elemSize, sbz_bshuf_chunk *ci, sbz_lz4_collect *col,
+                            uint32_t chunkIdx, uint64_t inOffs, uint64_t outOffs,
+                            uint32_t nchunks)
 {
     uint64_t total, S, B, nfull, last, last2, pos, frameBytes, tail;
+    uint64_t ios = inOffs, bs = 0;
     uint32_t blockBytes, k, nf;
+    int fuse = 0;
 
     if (clen < 12)
         return fail(dc, SBZ_ERR_CORRUPT, "chunk too short (%llu bytes)", (unsigned long long)clen);
@@ -1487,6 +1540,8 @@ static int bshuf_walk_chunk(sbz_dctx *dc, const uint8_t *c, uint64_t clen, uint6
     last = S - nfull * B;
     last2 = last - last % 8;
     nf = (uint32_t)(nfull + (last2 ? 1u : 0u));
+    if (col)
+        fuse = bshuf_chunk_full_fused(dc, elemSize, (uint32_t)B);
 
     /* walk the block records */
     pos = 12;
@@ -1499,6 +1554,23 @@ static int bshuf_walk_chunk(sbz_dctx *dc, const uint8_t *c, uint64_t clen, uint6
             return fail(dc, SBZ_ERR_CORRUPT, "chunk: block %u has size 0", k);
         if (clen - pos - 4 < cs)
             return fail(dc, SBZ_ERR_CORRUPT, "chunk: block %u frame (%u bytes) past the end", k, cs);
+        if (col) {
+            const int isFull = k < (uint32_t)nfull;
+            const uint32_t dsz = (uint32_t)((isFull ? B : last2) * elemSize);
+            if (fuse && isFull) {
+                TRY(lz4_collect_push(dc, &col->fbuf, &col->nf, &col->fcap,
+                                     (uint32_t)(nchunks * (uint32_t)nfull),
+                                     (uint32_t)(base + pos + 4u), cs, dsz,
+                                     (uint32_t)(outOffs + bs), chunkIdx));
+                bs += dsz;
+            } else {
+                const uint32_t hint = fuse ? nchunks : (uint32_t)(nchunks * nf);
+                TRY(lz4_collect_push(dc, &col->ubuf, &col->nu, &col->ucap, hint,
+                                     (uint32_t)(base + pos + 4u), cs, dsz,
+                                     (uint32_t)ios, chunkIdx));
+            }
+            ios += dsz;
+        }
         pos += 4u + cs;
     }
 
@@ -1700,32 +1772,21 @@ static int bshuf_unshuffle_launch(sbz_dctx *dc, const sbz_unsh_set *set)
     return SBZ_OK;
 }
 
-/* One LZ4 block's decode record, mirrored in kernels/Lz4DecodeBlocks.slang and
- * kernels/Lz4DecodeUnshuffle.slang (Lz4BlockRef). Element size 20 (5 x uint32). */
-typedef struct sbz_bshuf_block {
-    uint32_t inputOffs;   /* byte offset in CompressedData of the block's LZ4 data */
-    uint32_t compSize;    /* compressed bytes (the [BE u32 c] record's value) */
-    uint32_t decodedSize; /* bytes the block must decode to */
-    uint32_t outOffs;     /* the block's output offset (see each kernel's space) */
-    uint32_t chunkIndex;
-} sbz_bshuf_block;
-
 /* Decode the bitshuffle-LZ4 blocks of all chunks and unshuffle the full blocks
  * here if the fused path is eligible for a chunk's full blocks. Two block tables:
- * `fbuf` (the fused path: full blocks, decoded AND unshuffled in one kernel into
- * BshufOutput, so outOffs is in BshufOutput space) and `ubuf` (the unfused path:
- * every other block — non-eligible full blocks and every partial last block — decoded
- * by Lz4DecodeBlocks into UnCompressedFramesData, then unshuffled afterwards, so
- * outOffs is in UnCompressedFramesData space). Both launches can occur in one call. */
+ * `fbuf` (the fused path) and `ubuf` (the unfused path), pre-populated by
+ * bshuf_walk_chunk on the host path or by BshufWalkChunks on the device path. */
 static int bshuf_decode_lz4(sbz_dctx *dc, const void *src, size_t srcSize,
                             const sbz_frame_span *chunks, uint32_t nchunks, uint32_t elemSize,
                             const sbz_bshuf_chunk *ci, uint64_t nblocksTot, uint64_t decoded,
-                            uint64_t totalOut)
+                            uint64_t totalOut, const sbz_lz4_collect *col)
 {
-    sbz_bshuf_block *ubuf = NULL;
-    sbz_bshuf_block *fbuf = NULL;
+    const sbz_bshuf_block *ubuf = col ? col->ubuf : NULL;
+    const sbz_bshuf_block *fbuf = col ? col->fbuf : NULL;
     const uint32_t nblocks = (uint32_t)nblocksTot;
-    uint32_t nu = 0, nf = 0, i;
+    uint32_t nu = col ? col->nu : 0u;
+    uint32_t nf = col ? col->nf : 0u;
+    uint32_t i;
     int rc = SBZ_OK;
 
     if (nblocks == 0)
@@ -1782,46 +1843,6 @@ static int bshuf_decode_lz4(sbz_dctx *dc, const void *src, size_t srcSize,
         goto decode;
     }
 
-    ubuf = malloc((size_t)nblocks * sizeof(*ubuf));
-    fbuf = malloc((size_t)nblocks * sizeof(*fbuf));
-    if (!ubuf || !fbuf) {
-        rc = fail(dc, SBZ_ERR_NOMEM, "LZ4 block table");
-        goto out;
-    }
-    /* build the two tables from the walk */
-    for (i = 0; i < nchunks; ++i) {
-        const uint8_t *c = (const uint8_t *)src + chunks[i].offs;
-        const uint64_t B = ci[i].blockElems;
-        const uint32_t nfull = ci[i].nfull;
-        const uint64_t last2 = ci[i].lastElems;
-        const int fuse = bshuf_chunk_full_fused(dc, elemSize, (uint32_t)B);
-        uint64_t pos = 12, ios = ci[i].inOffs, bs = 0;
-        uint32_t nfblk;
-        for (nfblk = 0; nfblk < nfull + (last2 ? 1u : 0u); ++nfblk) {
-            const int isFull = nfblk < nfull;
-            const uint32_t cs = sbz_be32(c + pos);
-            const uint32_t dsz = (uint32_t)((isFull ? B : last2) * elemSize);
-            if (fuse && isFull) {
-                fbuf[nf].inputOffs = (uint32_t)(chunks[i].offs + pos + 4);
-                fbuf[nf].compSize = cs;
-                fbuf[nf].decodedSize = dsz;
-                fbuf[nf].outOffs = (uint32_t)(ci[i].outOffs + bs);
-                fbuf[nf].chunkIndex = i;
-                ++nf;
-                bs += dsz;
-            } else {
-                ubuf[nu].inputOffs = (uint32_t)(chunks[i].offs + pos + 4);
-                ubuf[nu].compSize = cs;
-                ubuf[nu].decodedSize = dsz;
-                ubuf[nu].outOffs = (uint32_t)ios;
-                ubuf[nu].chunkIndex = i;
-                ++nu;
-            }
-            ios += dsz;
-            pos += 4u + cs;
-        }
-    }
-
     TRY(buf_size(dc, B_UnCompressedFramesData, decoded));
     TRY(buf_size(dc, B_BshufOutput, totalOut));
     TRY(buf_size(dc, B_GzLz4BlockRef, nu));
@@ -1865,9 +1886,6 @@ decode:
     dc->pending_nchunks = nchunks;
     dc->lz4_fused_blocks = nf;
     dc->lz4_unfused_blocks = nu;
-out:
-    free(ubuf);
-    free(fbuf);
     return rc;
 }
 /* zstd: each block is one zstd frame, decoded by the stage-0/1/2 chain
@@ -2089,6 +2107,7 @@ static int bshuf_common(sbz_dctx *dc, const void *src, size_t srcSize,
                         int lz4)
 {
     sbz_bshuf_chunk *ci = NULL;
+    sbz_lz4_collect lz4_col = { NULL, NULL, 0, 0, 0, 0 };
     uint64_t totalOut = 0, reqOut = 0, decoded = 0, nblocksTot = 0;
     uint32_t i;
     int rc = SBZ_OK;
@@ -2125,11 +2144,13 @@ static int bshuf_common(sbz_dctx *dc, const void *src, size_t srcSize,
             rc = fail(dc, SBZ_ERR_ARGS, "chunk %u outside input of %zu bytes", i, srcSize);
             goto out;
         }
+        const uint64_t chunkOut = dc->dst_stride ? (uint64_t)i * dc->dst_stride : totalOut;
         if (dc->geom)
             rc = bshuf_geom_chunk(dc, dc->geom, &ci[i]);
         else
             rc = bshuf_walk_chunk(dc, (const uint8_t *)src + chunks[i].offs, chunks[i].size,
-                                  chunks[i].offs, elemSize, &ci[i]);
+                                  chunks[i].offs, elemSize, &ci[i],
+                                  lz4 ? &lz4_col : NULL, i, decoded, chunkOut, nchunks);
         if (rc)
             goto out;
         cbytes = ci[i].frameBytes + ci[i].tailBytes;
@@ -2185,7 +2206,7 @@ static int bshuf_common(sbz_dctx *dc, const void *src, size_t srcSize,
     }
     if (lz4)
         rc = bshuf_decode_lz4(dc, src, srcSize, chunks, nchunks, elemSize, ci, nblocksTot,
-                              decoded, reqOut);
+                              decoded, reqOut, &lz4_col);
     else
         rc = bshuf_decode_zstd(dc, src, srcSize, chunks, nchunks, elemSize, ci, nblocksTot,
                               decoded, reqOut);
@@ -2249,6 +2270,7 @@ out:
         dc->pending = 0;
         dc->pending_zstd = 0;
     }
+    lz4_collect_free(&lz4_col);
     free(ci);
     return rc;
 }
