@@ -32,9 +32,9 @@ $(HOST_OBJ): src/host_walk.c src/host_walk.h | $(BUILD)
 
 # ASan/UBSan fuzz binary for the bounded host frame walk. Built straight from
 # host_walk.c so the walk code under test is the same object the library uses.
-$(BUILD)/fuzz_host_walk: tests/fuzz_host_walk.c src/host_walk.c src/host_walk.h | $(BUILD)
+$(BUILD)/fuzz_host_walk: tests/fuzz_host_walk.c src/host_walk.c src/host_walk.h include/slabitz.h | $(BUILD)
 	$(CC) -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all \
-	    -Isrc -o $@ tests/fuzz_host_walk.c src/host_walk.c
+	    -Isrc -Iinclude -o $@ tests/fuzz_host_walk.c src/host_walk.c
 
 $(BUILD)/sbz_cuda.o: src/sbz_cuda.c include/slabitz.h src/sbz_backend.h src/sbz_kernels.h src/sbz_kernels_gen.h | $(BUILD)
 	$(CC) $(CFLAGS) $(XFLAGS) -c -o $@ $<
