@@ -78,11 +78,8 @@ SBZ_API int sbz_dctx_parse(sbz_dctx *dc, const void *src, size_t srcSize);
  *                        the GPU, a frame whose blocks are corrupt. */
 SBZ_API int sbz_dctx_decompress(sbz_dctx *dc, const void *src, size_t srcSize);
 
-/* One zstd frame inside a caller's buffer: byte offset and size. */
-typedef struct sbz_frame_span {
-    uint64_t offs;
-    uint64_t size;
-} sbz_frame_span;
+/* One zstd frame or bitshuffle chunk inside a caller's buffer: byte offset and size. */
+typedef sbz_chunk sbz_frame_span;
 
 /* Like sbz_dctx_decompress, but src holds `nframes` zstd frames at the given byte
  * ranges, with arbitrary bytes between them (e.g. a bitshuffle-zstd chunk, where
@@ -146,15 +143,7 @@ SBZ_API int sbz_dctx_bshuf_decompress_async(sbz_dctx *dc, const void *src, size_
 SBZ_API int sbz_dctx_zstd_stats(const sbz_dctx *dc, uint32_t *exact_calls, uint32_t *replays,
                               uint32_t *lit_cap, uint32_t *seq_cap);
 
-/* P4 step 2c: the geometry of a stream of bitshuffle chunks, as the dataset
- * states it (all chunks alike, e.g. one detector frame per chunk): element size,
- * uncompressed bytes per chunk, and the bitshuffle block size in bytes (the
- * filter's block size x element size; 8192 when the filter says 0). */
-typedef struct sbz_bshuf_geom {
-    uint32_t elemSize;
-    uint64_t chunkBytes;
-    uint32_t blockBytes;
-} sbz_bshuf_geom;
+/* P4 step 2c: sbz_bshuf_geom is defined in slabitz.h (via sbz_backend.h). */
 
 /* Bitshuffle-LZ4 from device memory, with no host pass over the compressed
  * bytes: `dev_src` (a CUdeviceptr in this context) holds srcSize bytes, and

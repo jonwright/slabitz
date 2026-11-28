@@ -44,6 +44,7 @@ typedef struct cu_api {
     CUresult (*MemFree)(CUdeviceptr);
     CUresult (*EventCreate)(CUevent *, unsigned int);
     CUresult (*EventRecord)(CUevent, CUstream);
+    CUresult (*EventQuery)(CUevent);
     CUresult (*EventSynchronize)(CUevent);
     CUresult (*EventElapsedTime)(float *, CUevent, CUevent);
     CUresult (*EventDestroy)(CUevent);
@@ -57,6 +58,7 @@ typedef struct cu_api {
                              CUstream, void **, void **);
     CUresult (*StreamCreate)(CUstream *, unsigned int);
     CUresult (*StreamDestroy)(CUstream);
+    CUresult (*StreamWaitEvent)(CUstream, CUevent, unsigned int);
     CUresult (*StreamSynchronize)(CUstream);
     CUresult (*GetErrorString)(CUresult, const char **); /* optional (6.0+) */
     CUresult (*PrimaryCtxRetain)(CUcontext *, CUdevice);  /* optional (7.0+) */
@@ -71,7 +73,11 @@ typedef struct sbz_cuda {
     int own_ctx;  /* 1: we created ctx (driver without the primary-context API) */
     int prim;     /* 1: ctx is the device's primary context, retained by us */
     CUdevice dev;
-    CUstream stream;
+    CUstream stream;     /* active stream (own_stream or caller's stream) */
+    CUstream own_stream; /* backend's own non-blocking stream */
+    CUevent done_ev;     /* event recorded at end of each public API call */
+    int has_done_ev;
+    uint64_t n_allocs;
     char kernel_dir[1024];
     CUmodule mod[SBZK_COUNT];
     CUfunction fn[SBZK_COUNT];
@@ -220,6 +226,7 @@ static int load_api(sbz_cuda *c, char *errbuf, size_t errlen)
     SYM(MemFree, "cuMemFree_v2");
     SYM(EventCreate, "cuEventCreate");
     SYM(EventRecord, "cuEventRecord");
+    SYM(EventQuery, "cuEventQuery");
     SYM(EventSynchronize, "cuEventSynchronize");
     SYM(EventElapsedTime, "cuEventElapsedTime");
     SYM(EventDestroy, "cuEventDestroy_v2");
@@ -231,6 +238,7 @@ static int load_api(sbz_cuda *c, char *errbuf, size_t errlen)
     SYM(LaunchKernel, "cuLaunchKernel");
     SYM(StreamCreate, "cuStreamCreate");
     SYM(StreamDestroy, "cuStreamDestroy_v2");
+    SYM(StreamWaitEvent, "cuStreamWaitEvent");
     SYM(StreamSynchronize, "cuStreamSynchronize");
 #undef SYM
     *(void **)(&c->cu.GetErrorString) = dlsym(c->lib, "cuGetErrorString");
@@ -304,8 +312,10 @@ static void cuda_destroy(sbz_backend *be)
     }
     if (c->ctx) {
         c->cu.CtxSetCurrent(c->ctx);
-        if (c->stream)
-            c->cu.StreamSynchronize(c->stream);
+        if (c->has_done_ev && c->done_ev)
+            c->cu.EventSynchronize(c->done_ev);
+        if (c->own_stream)
+            c->cu.StreamSynchronize(c->own_stream);
         if (c->trace_origin) {
             size_t i;
             const double off = 1e6 * (c->trace_host0 - g_trace_zero);
@@ -325,8 +335,10 @@ static void cuda_destroy(sbz_backend *be)
         for (k = 0; k < SBZK_COUNT; ++k)
             if (c->mod[k])
                 c->cu.ModuleUnload(c->mod[k]);
-        if (c->stream)
-            c->cu.StreamDestroy(c->stream);
+        if (c->done_ev)
+            c->cu.EventDestroy(c->done_ev);
+        if (c->own_stream)
+            c->cu.StreamDestroy(c->own_stream);
         if (c->own_ctx) {
             own_ctx_forget(c->ctx);
             c->cu.CtxDestroy(c->ctx);
@@ -372,6 +384,7 @@ static int cuda_alloc(sbz_backend *be, size_t bytes, sbz_devptr *out)
     }
     if (CU(r, "cuMemAlloc"))
         return SBZ_ERR_BACKEND;
+    ++c->n_allocs;
     *out = (sbz_devptr)p;
     return SBZ_OK;
 }
@@ -548,9 +561,75 @@ static int cuda_sync(sbz_backend *be)
     }
 }
 
+static int cuda_set_stream(sbz_backend *be, void *stream, int use_own)
+{
+    sbz_cuda *c = (sbz_cuda *)be;
+    c->stream = use_own ? c->own_stream : (CUstream)stream;
+    return SBZ_OK;
+}
+
+static int cuda_wait_prev(sbz_backend *be)
+{
+    sbz_cuda *c = (sbz_cuda *)be;
+    if (!c->has_done_ev)
+        return SBZ_OK;
+    if (make_current(c))
+        return SBZ_ERR_BACKEND;
+    return CU(c->cu.StreamWaitEvent(c->stream, c->done_ev, 0), "cuStreamWaitEvent");
+}
+
+static int cuda_record_done(sbz_backend *be)
+{
+    sbz_cuda *c = (sbz_cuda *)be;
+    if (make_current(c))
+        return SBZ_ERR_BACKEND;
+    if (!c->done_ev) {
+        if (CU(c->cu.EventCreate(&c->done_ev, 2 /* CU_EVENT_DISABLE_TIMING */), "cuEventCreate"))
+            return SBZ_ERR_BACKEND;
+    }
+    if (CU(c->cu.EventRecord(c->done_ev, c->stream), "cuEventRecord"))
+        return SBZ_ERR_BACKEND;
+    c->has_done_ev = 1;
+    return SBZ_OK;
+}
+
+static int cuda_query_done(sbz_backend *be)
+{
+    sbz_cuda *c = (sbz_cuda *)be;
+    CUresult r;
+    if (!c->has_done_ev)
+        return SBZ_OK;
+    if (make_current(c))
+        return SBZ_ERR_BACKEND;
+    r = c->cu.EventQuery(c->done_ev);
+    if (r == 0)
+        return SBZ_OK;
+    if (r == 600 /* CUDA_ERROR_NOT_READY */)
+        return SBZ_ERR_BUSY;
+    return cu_check(c, r, "cuEventQuery");
+}
+
+static int cuda_sync_done(sbz_backend *be)
+{
+    sbz_cuda *c = (sbz_cuda *)be;
+    if (!c->has_done_ev)
+        return SBZ_OK;
+    if (make_current(c))
+        return SBZ_ERR_BACKEND;
+    return CU(c->cu.EventSynchronize(c->done_ev), "cuEventSynchronize");
+}
+
+static uint64_t cuda_alloc_count(sbz_backend *be)
+{
+    sbz_cuda *c = (sbz_cuda *)be;
+    return c->n_allocs;
+}
+
 static const sbz_backend_ops cuda_ops = {
     cuda_destroy, cuda_alloc, cuda_free, cuda_upload, cuda_download,
     cuda_fill32, cuda_launch, cuda_sync, cuda_host_alloc, cuda_host_free,
+    cuda_set_stream, cuda_wait_prev, cuda_record_done, cuda_query_done,
+    cuda_sync_done, cuda_alloc_count,
 };
 
 /* The kernel directory must hold the kernel set this library was generated
@@ -590,6 +669,7 @@ static int check_kernels_id(const char *kernel_dir, char *errbuf, size_t errlen)
 sbz_backend *sbz_cuda_create(int device, const char *kernel_dir, char *errbuf, size_t errlen)
 {
     char dummy[8];
+    char dl_kdir[1024];
     sbz_cuda *c;
     CUcontext cur = NULL;
     CUdevice dev;
@@ -599,9 +679,23 @@ sbz_backend *sbz_cuda_create(int device, const char *kernel_dir, char *errbuf, s
         errlen = sizeof(dummy);
     }
     errbuf[0] = 0;
-    if (!kernel_dir)
+    if (!kernel_dir || !kernel_dir[0])
         kernel_dir = getenv("SLABITZ_KERNEL_DIR");
-    if (!kernel_dir || strlen(kernel_dir) >= sizeof(c->kernel_dir)) {
+    if (!kernel_dir || !kernel_dir[0]) {
+        Dl_info dli;
+        if (dladdr((const void *)(uintptr_t)sbz_cuda_create, &dli) && dli.dli_fname) {
+            const char *slash = strrchr(dli.dli_fname, '/');
+            if (slash) {
+                size_t dlen = (size_t)(slash - dli.dli_fname);
+                if (dlen + 8 < sizeof(dl_kdir)) {
+                    memcpy(dl_kdir, dli.dli_fname, dlen);
+                    strcpy(dl_kdir + dlen, "/kernels");
+                    kernel_dir = dl_kdir;
+                }
+            }
+        }
+    }
+    if (!kernel_dir || !kernel_dir[0] || strlen(kernel_dir) >= sizeof(c->kernel_dir)) {
         snprintf(errbuf, errlen, "no kernel dir (pass one or set SLABITZ_KERNEL_DIR)");
         return NULL;
     }
@@ -651,8 +745,9 @@ sbz_backend *sbz_cuda_create(int device, const char *kernel_dir, char *errbuf, s
         c->own_ctx = 1;
         own_ctx_add(c->ctx);
     }
-    if (CU(c->cu.StreamCreate(&c->stream, CU_STREAM_NON_BLOCKING), "cuStreamCreate"))
+    if (CU(c->cu.StreamCreate(&c->own_stream, CU_STREAM_NON_BLOCKING), "cuStreamCreate"))
         goto fail_msg;
+    c->stream = c->own_stream;
     if (getenv("SLABITZ_TRACE") && atoi(getenv("SLABITZ_TRACE")) > 0 &&
         c->cu.EventCreate(&c->trace_origin, 0) == 0) {
         c->cu.EventRecord(c->trace_origin, c->stream);
