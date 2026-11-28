@@ -20,29 +20,11 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "slabitz.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
-
-/* exported from libslabitz.so (built with -fvisibility=hidden) */
-#if defined(__GNUC__)
-#define SBZ_API __attribute__((visibility("default")))
-#else
-#define SBZ_API
-#endif
-
-/* status codes shared by the backend and the chain */
-enum {
-    SBZ_OK = 0,
-    SBZ_ERR_BACKEND = -1,  /* driver/library failure: see sbz_backend.err */
-    SBZ_ERR_NOMEM = -2,    /* device or host allocation failed */
-    SBZ_ERR_ARGS = -3,     /* bad API arguments / binding mismatch (a bug) */
-    SBZ_ERR_KERNEL = -4,   /* kernel image missing or failed to load */
-    SBZ_ERR_CORRUPT = -5,  /* input is not decodable (see per-frame status) */
-    SBZ_ERR_LIMIT = -6,    /* input exceeds a size limit of the DS kernels */
-    SBZ_ERR_UNSUPPORTED = -7 /* valid zstd this decoder does not handle (dictionary,
-                              * window of 2^29 or more, no content size) */
-};
 
 typedef uint64_t sbz_devptr;
 
@@ -77,6 +59,14 @@ typedef struct sbz_backend_ops {
      * the stream does not hold the host until the stream reaches it. */
     int (*host_alloc)(sbz_backend *be, size_t bytes, void **out);
     void (*host_free)(sbz_backend *be, void *p);
+    /* P4 step 3: external stream selection, inter-call event ordering, and
+     * device allocation counter. */
+    int (*set_stream)(sbz_backend *be, void *stream, int use_own);
+    int (*wait_prev)(sbz_backend *be);
+    int (*record_done)(sbz_backend *be);
+    int (*query_done)(sbz_backend *be);
+    int (*sync_done)(sbz_backend *be);
+    uint64_t (*alloc_count)(sbz_backend *be);
 } sbz_backend_ops;
 
 struct sbz_backend {

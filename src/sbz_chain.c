@@ -166,7 +166,10 @@ static const int32_t kFseProbsDefault[DS_FSE_DEFAULT_PROB_COUNT_LLEN + DS_FSE_DE
     /* batched unshuffle (Phase 3 step 3): uint2 {inByteOffset, outByteOffset} */   \
     X(GzUnshuffleRef, 8, 0)                                                        \
     /* P4 step 2c: bitshuffle chunk spans {offs, size} for the device chunk walk */ \
-    X(ChunkSpans, 8, 0)
+    X(ChunkSpans, 8, 0)                                                            \
+    /* P4 step 3: per-chunk frame ranges {start, count} and caller dev_err */      \
+    X(ChunkRanges, 8, 0)                                                           \
+    X(DevErr, 4, 0)
 
 enum {
 #define X(name, esz, raw) B_##name,
@@ -238,18 +241,33 @@ struct sbz_dctx {
     const sbz_bshuf_geom *geom;
     sbz_devptr ext_cd;
     size_t ext_cd_bytes;
+    /* P4 step 3: public API external destination, stride, and per-chunk/frame error */
+    int public_api;
+    sbz_devptr ext_dst;
+    size_t ext_dst_bytes;
+    int ext_dst_is_zstd;
+    uint64_t dst_stride;
+    sbz_devptr ext_err;
+    uint32_t ext_err_count;
+    uint32_t chunk_ranges_count;
     sbz_bshuf_geom rp_geom;
     sbz_devptr rp_dev;
-    int rp_kind;                       /* call to replay: 1 decompress, 2 frames, 3 bshuf */
+    sbz_devptr rp_dst, rp_err;
+    uint64_t rp_dst_cap, rp_stride;
+    void *rp_stream;
+    int rp_kind;                       /* call to replay: 1..7 */
+    int rp_public, rp_codec;
     const void *rp_src;
     size_t rp_size;
     const sbz_frame_span *rp_spans;
     uint32_t rp_n, rp_elem;
-    /* page-locked staging for the library's own small uploads (block tables);
-     * filled from offset 0 by each call, which only starts once the previous
-     * call on this context is done (synchronous, or waited for) */
-    uint8_t *stage;
-    size_t stage_cap, stage_used;
+    /* page-locked staging ring for the library's own small uploads (block tables):
+     * 4 slots so consecutive calls on two streams on one context do not overwrite
+     * in-flight HtoD copies */
+    uint8_t *stage[4];
+    size_t stage_cap[4];
+    size_t stage_used;
+    int stage_slot;
 
     char err[320];
 };
@@ -296,12 +314,18 @@ static int buf_size_slack(sbz_dctx *dc, int b, uint64_t count, uint32_t slack)
 {
     sbz_buf *x = &dc->buf[b];
     uint64_t bytes = count * kBufInfo[b].esize;
+    if (b == B_BshufOutput && dc->ext_dst && !dc->ext_dst_is_zstd)
+        return SBZ_OK;
+    if (b == B_UnCompressedFramesData && dc->ext_dst && dc->ext_dst_is_zstd)
+        return SBZ_OK;
     if (kBufInfo[b].raw)
         bytes = (bytes + 3u) & ~(uint64_t)3u;
     if (bytes > ((uint64_t)1 << 40))
         return fail(dc, SBZ_ERR_LIMIT, "buffer %s: %llu bytes", kBufInfo[b].name,
                     (unsigned long long)bytes);
     if (bytes + slack > x->cap) {
+        if (x->ptr)
+            dc->be->ops->sync_done(dc->be);
         dc->be->ops->free(dc->be, x->ptr);
         x->ptr = 0;
         x->cap = 0;
@@ -410,7 +434,16 @@ static int launch(sbz_dctx *dc, int k, uint32_t groups, const sbz_bind *binds, i
             args[i].v.buf.count = x->bytes / p->esize;
             if (b == B_CompressedData && dc->ext_cd) { /* the caller's device input */
                 args[i].v.buf.ptr = dc->ext_cd;
-                args[i].v.buf.count = dc->ext_cd_bytes / p->esize;
+                args[i].v.buf.count = (dc->ext_cd_bytes + p->esize - 1u) / p->esize;
+            } else if (b == B_BshufOutput && dc->ext_dst && !dc->ext_dst_is_zstd) {
+                args[i].v.buf.ptr = dc->ext_dst;
+                args[i].v.buf.count = dc->ext_dst_bytes / p->esize;
+            } else if (b == B_UnCompressedFramesData && dc->ext_dst && dc->ext_dst_is_zstd) {
+                args[i].v.buf.ptr = dc->ext_dst;
+                args[i].v.buf.count = dc->ext_dst_bytes / p->esize;
+            } else if (b == B_DevErr && dc->ext_err) {
+                args[i].v.buf.ptr = dc->ext_err;
+                args[i].v.buf.count = dc->ext_err_count;
             }
         }
     }
@@ -497,38 +530,44 @@ static int read_counters(sbz_dctx *dc)
  * memory is not available, uploads fall back to the caller's memory. */
 static void stage_reserve(sbz_dctx *dc, size_t bytes)
 {
+    int slot = dc->stage_slot;
     dc->stage_used = 0;
-    if (bytes <= dc->stage_cap)
+    if (bytes <= dc->stage_cap[slot])
         return;
-    if (dc->stage)
-        dc->be->ops->host_free(dc->be, dc->stage);
-    dc->stage = NULL;
-    dc->stage_cap = 0;
+    if (dc->stage[slot]) {
+        dc->be->ops->sync_done(dc->be);
+        dc->be->ops->host_free(dc->be, dc->stage[slot]);
+    }
+    dc->stage[slot] = NULL;
+    dc->stage_cap[slot] = 0;
     bytes = (bytes + 0xFFFFu) & ~(size_t)0xFFFFu;
-    if (dc->be->ops->host_alloc(dc->be, bytes, (void **)&dc->stage) == SBZ_OK && dc->stage)
-        dc->stage_cap = bytes;
+    if (dc->be->ops->host_alloc(dc->be, bytes, (void **)&dc->stage[slot]) == SBZ_OK &&
+        dc->stage[slot])
+        dc->stage_cap[slot] = bytes;
     else
-        dc->stage = NULL;
+        dc->stage[slot] = NULL;
 }
 
 /* Upload a host table through the staging memory when it fits (the copy is
  * then truly asynchronous and the table may be freed at once), else directly. */
 static int upload_staged(sbz_dctx *dc, sbz_devptr dst, const void *src, size_t bytes)
 {
+    const int slot = dc->stage_slot;
     const size_t at = (dc->stage_used + 15u) & ~(size_t)15u;
-    if (dc->stage && at + bytes <= dc->stage_cap) {
-        memcpy(dc->stage + at, src, bytes);
+    if (dc->stage[slot] && at + bytes <= dc->stage_cap[slot]) {
+        memcpy(dc->stage[slot] + at, src, bytes);
         dc->stage_used = at + bytes;
-        return dc->be->ops->upload(dc->be, dst, dc->stage + at, bytes);
+        return dc->be->ops->upload(dc->be, dst, dc->stage[slot] + at, bytes);
     }
     return dc->be->ops->upload(dc->be, dst, src, bytes);
 }
 
-/* A call queued by sbz_dctx_bslz4_decompress_async must be waited for before the
- * context decodes again: the next call would overwrite its output and status. */
+/* A call queued by sbz_dctx_*_async must be waited for before the
+ * context decodes again: the next call would overwrite its output and status.
+ * Public API calls order scratch reuse with events instead. */
 static int check_idle(sbz_dctx *dc)
 {
-    if (dc->pending)
+    if (dc->pending && !dc->public_api)
         return fail(dc, SBZ_ERR_ARGS, "previous async call not waited for (sbz_dctx_wait)");
     return SBZ_OK;
 }
@@ -678,20 +717,21 @@ static int host_prepare(sbz_dctx *dc, const void *src, size_t srcSize,
 static int frame_status_fail(sbz_dctx *dc, uint32_t f, uint32_t st)
 {
     const char *what;
+    int code = SBZ_ERR_CORRUPT;
     switch (st) {
     case 0xA07A0001u: what = "not a zstd frame (NotZstdFrame)"; break;
     case 0xA07A0002u: what = "reserved header bit set (ReservedBitSet)"; break;
-    case 0xA07A0003u: what = "dictionary (DictionaryUnsupported)"; break;
-    case 0xA07A0004u: what = "window too large (WindowTooLarge)"; break;
-    case 0xA07A0005u: what = "no content size (MissingContentSize)"; break;
-    case 0xA07A0006u: what = "call output over 1 GiB (RequestTooLarge)"; break;
+    case 0xA07A0003u: what = "dictionary (DictionaryUnsupported)"; code = SBZ_ERR_UNSUPPORTED; break;
+    case 0xA07A0004u: what = "window too large (WindowTooLarge)"; code = SBZ_ERR_UNSUPPORTED; break;
+    case 0xA07A0005u: what = "no content size (MissingContentSize)"; code = SBZ_ERR_UNSUPPORTED; break;
+    case 0xA07A0006u: what = "call output over 1 GiB (RequestTooLarge)"; code = SBZ_ERR_LIMIT; break;
     case 0xA07A0007u: what = "decodes past its content size"; break;
     case 0xA07A0008u: what = "decodes short of its content size"; break;
     case 0xA07A0009u: what = "a block decodes to more than 128 KiB"; break;
     case 0xA07A000Au: what = "match offset before frame start"; break;
     default: what = "corrupt"; break;
     }
-    return fail(dc, SBZ_ERR_CORRUPT, "frame %u: %s (status 0x%08x)", f, what, st);
+    return fail(dc, code, "frame %u: %s (status 0x%08x)", f, what, st);
 }
 
 static int check_frame_status(sbz_dctx *dc)
@@ -712,7 +752,8 @@ static int stage0(sbz_dctx *dc)
 
     /* zstdgpu_ResourceInfo_Stage_0_InitSize */
     if (!dc->geom) {
-        TRY(buf_size_slack(dc, B_CompressedData, dc->src_bytes_padded / 4u, SBZ_LITERAL_READ_SLACK));
+        if (!dc->ext_cd)
+            TRY(buf_size_slack(dc, B_CompressedData, dc->src_bytes_padded / 4u, SBZ_LITERAL_READ_SLACK));
         TRY(buf_size(dc, B_FramesRefs, nf));
     }
     TRY(buf_size(dc, B_FseProbsDefault, NB(kFseProbsDefault)));
@@ -733,18 +774,20 @@ static int stage0(sbz_dctx *dc)
     /* the caller's buffer as it is; its last partial word goes up zero-padded, so
      * the device buffer ends in zeros as the padded copy used to */
     if (!dc->geom) {
-        const size_t whole = dc->src_size & ~(size_t)3u;
-        BE_TRY(dc->be->ops->upload(dc->be, dc->buf[B_CompressedData].ptr, dc->src_ptr, whole),
-               "upload CompressedData");
-        if (whole < dc->src_size) {
-            memset(dc->src_tail, 0, sizeof(dc->src_tail));
-            memcpy(dc->src_tail, dc->src_ptr + whole, dc->src_size - whole);
-            BE_TRY(dc->be->ops->upload(dc->be, dc->buf[B_CompressedData].ptr + whole,
-                                       dc->src_tail, 4),
-                   "upload CompressedData tail");
+        if (!dc->ext_cd) {
+            const size_t whole = dc->src_size & ~(size_t)3u;
+            BE_TRY(dc->be->ops->upload(dc->be, dc->buf[B_CompressedData].ptr, dc->src_ptr, whole),
+                   "upload CompressedData");
+            if (whole < dc->src_size) {
+                memset(dc->src_tail, 0, sizeof(dc->src_tail));
+                memcpy(dc->src_tail, dc->src_ptr + whole, dc->src_size - whole);
+                BE_TRY(dc->be->ops->upload(dc->be, dc->buf[B_CompressedData].ptr + whole,
+                                           dc->src_tail, 4),
+                       "upload CompressedData tail");
+            }
         }
-        BE_TRY(dc->be->ops->upload(dc->be, dc->buf[B_FramesRefs].ptr, dc->frames,
-                                   (size_t)nf * sizeof(sbz_OffsetAndSize)),
+        BE_TRY(upload_staged(dc, dc->buf[B_FramesRefs].ptr, dc->frames,
+                             (size_t)nf * sizeof(sbz_OffsetAndSize)),
                "upload FramesRefs");
     }
     BE_TRY(upload_staged(dc, dc->buf[B_FseProbsDefault].ptr, kFseProbsDefault,
@@ -1055,11 +1098,14 @@ static int stage2(sbz_dctx *dc)
             refs[f].size = (uint32_t)(dc->frame_infos[f].uncompSize & 0xFFFFFFFFu);
             offs += dc->frame_infos[f].uncompSize;
         }
-        BE_TRY(dc->geom
+        BE_TRY(dc->public_api
                    ? upload_staged(dc, dc->buf[B_UnCompressedFramesRefs].ptr, refs,
                                    (size_t)nf * sizeof(*refs))
-                   : dc->be->ops->upload(dc->be, dc->buf[B_UnCompressedFramesRefs].ptr, refs,
-                                         (size_t)nf * sizeof(*refs)),
+                   : (dc->geom
+                          ? upload_staged(dc, dc->buf[B_UnCompressedFramesRefs].ptr, refs,
+                                          (size_t)nf * sizeof(*refs))
+                          : dc->be->ops->upload(dc->be, dc->buf[B_UnCompressedFramesRefs].ptr, refs,
+                                                (size_t)nf * sizeof(*refs))),
                "upload UnCompressedFramesRefs");
         free(refs);
     }
@@ -1262,10 +1308,12 @@ void sbz_dctx_destroy(sbz_dctx *dc)
     int b;
     if (!dc)
         return;
+    dc->be->ops->sync_done(dc->be);
     for (b = 0; b < B_COUNT; ++b)
         dc->be->ops->free(dc->be, dc->buf[b].ptr);
-    if (dc->stage)
-        dc->be->ops->host_free(dc->be, dc->stage);
+    for (b = 0; b < 4; ++b)
+        if (dc->stage[b])
+            dc->be->ops->host_free(dc->be, dc->stage[b]);
     if (dc->own_be)
         dc->be->ops->destroy(dc->be);
     free(dc->frames);
@@ -1283,6 +1331,8 @@ int sbz_dctx_parse(sbz_dctx *dc, const void *src, size_t srcSize)
 {
     if (!dc || !src)
         return SBZ_ERR_ARGS;
+    dc->be->ops->set_stream(dc->be, NULL, 1);
+    dc->rp_public = 0;
     dc->err[0] = 0;
     dc->stage_done = -1;
     TRY(host_prepare(dc, src, srcSize, NULL, 0, NULL));
@@ -1306,6 +1356,8 @@ int sbz_dctx_decompress(sbz_dctx *dc, const void *src, size_t srcSize)
 {
     if (!dc || !src)
         return SBZ_ERR_ARGS;
+    dc->be->ops->set_stream(dc->be, NULL, 1);
+    dc->rp_public = 0;
     dc->err[0] = 0;
     dc->stage_done = -1;
     TRY(check_idle(dc));
@@ -1337,6 +1389,8 @@ int sbz_dctx_decompress_frames(sbz_dctx *dc, const void *src, size_t srcSize,
 {
     if (!dc || !src || !frames)
         return SBZ_ERR_ARGS;
+    dc->be->ops->set_stream(dc->be, NULL, 1);
+    dc->rp_public = 0;
     dc->err[0] = 0;
     dc->stage_done = -1;
     TRY(check_idle(dc));
@@ -1706,6 +1760,9 @@ static int bshuf_decode_lz4(sbz_dctx *dc, const void *src, size_t srcSize,
         TRY(buf_size(dc, B_GzLz4Status, nchunks));
         TRY(buf_fill(dc, B_GzLz4Status, 0));
         {
+            const uint32_t outStride = (uint32_t)(dc->dst_stride
+                                                  ? dc->dst_stride
+                                                  : (c0->frameBytes + c0->tailBytes));
             const sbz_scalar s[] = {
                 { "chunkCount", nchunks },
                 { "totalBytes", (uint32_t)dc->geom->chunkBytes },
@@ -1714,7 +1771,7 @@ static int bshuf_decode_lz4(sbz_dctx *dc, const void *src, size_t srcSize,
                 { "lastBytes", c0->lastElems * elemSize },
                 { "tailBytes", (uint32_t)c0->tailBytes },
                 { "fused", fuse ? 1u : 0u },
-                { "chunkOutBytes", (uint32_t)(c0->frameBytes + c0->tailBytes) },
+                { "chunkOutBytes", outStride },
                 { "frameBytes", (uint32_t)c0->frameBytes },
                 { "tgOffset", 0u } };
             const sbz_bind b[] = { { "inoutBlockTable", B_GzLz4BlockRef },
@@ -1875,13 +1932,16 @@ static int bshuf_decode_zstd_device(sbz_dctx *dc, size_t srcSize, uint32_t nchun
     TRY(buf_size(dc, B_GzLz4Status, nchunks));
     TRY(buf_fill(dc, B_GzLz4Status, 0));
     {
+        const uint32_t outStride = (uint32_t)(dc->dst_stride
+                                              ? dc->dst_stride
+                                              : (c0->frameBytes + c0->tailBytes));
         const sbz_scalar s[] = {
             { "chunkCount", nchunks },
             { "totalBytes", (uint32_t)dc->geom->chunkBytes },
             { "blockBytes", dc->geom->blockBytes },
             { "nblk", nblk },
             { "tailBytes", (uint32_t)c0->tailBytes },
-            { "chunkOutBytes", (uint32_t)(c0->frameBytes + c0->tailBytes) },
+            { "chunkOutBytes", outStride },
             { "frameBytes", (uint32_t)c0->frameBytes },
             { "tgOffset", 0u } };
         const sbz_bind b[] = { { "inoutFramesRefs", B_FramesRefs },
@@ -1999,12 +2059,37 @@ out:
  * run the decode stage (zstd frames or LZ4 blocks), then size the output, unshuffle
  * every decoded block and upload each chunk's raw tail. Only the decode stage
  * differs between zstd and LZ4. */
+static int launch_finalize_status(sbz_dctx *dc, uint32_t count, uint32_t mode,
+                                  uint32_t framesPerChunk)
+{
+    if (!dc->ext_err || count == 0)
+        return SBZ_OK;
+    if (dc->buf[B_GzLz4Status].bytes == 0)
+        TRY(buf_size(dc, B_GzLz4Status, 1));
+    if (dc->buf[B_FrameStatus].bytes == 0)
+        TRY(buf_size(dc, B_FrameStatus, 1));
+    if (dc->buf[B_ChunkRanges].bytes == 0)
+        TRY(buf_size(dc, B_ChunkRanges, 1));
+    {
+        const sbz_bind b[] = { { "inChunkStatus", B_GzLz4Status },
+                               { "inFrameStatus", B_FrameStatus },
+                               { "inChunkRanges", B_ChunkRanges },
+                               { "inoutDevErr", B_DevErr } };
+        const sbz_scalar s[] = { { "count", count },
+                                 { "mode", mode },
+                                 { "framesPerChunk", framesPerChunk },
+                                 { "tgOffset", 0u } };
+        TRY(launch_items(dc, SBZK_FinalizeStatus, count, b, NB(b), s, NB(s)));
+    }
+    return SBZ_OK;
+}
+
 static int bshuf_common(sbz_dctx *dc, const void *src, size_t srcSize,
                         const sbz_frame_span *chunks, uint32_t nchunks, uint32_t elemSize,
                         int lz4)
 {
     sbz_bshuf_chunk *ci = NULL;
-    uint64_t totalOut = 0, decoded = 0, nblocksTot = 0;
+    uint64_t totalOut = 0, reqOut = 0, decoded = 0, nblocksTot = 0;
     uint32_t i;
     int rc = SBZ_OK;
     if (!dc || (!src && !dc->geom) || !chunks || nchunks == 0)
@@ -2015,7 +2100,7 @@ static int bshuf_common(sbz_dctx *dc, const void *src, size_t srcSize,
     dc->err[0] = 0;
     dc->stage_done = -1;
 
-    if (lz4 && !dc->geom) {
+    if (lz4 && !dc->geom && !dc->ext_cd) {
         /* Queue the input upload first: it needs only srcSize, so the copy runs
          * while the host walks the chunks and builds the block tables below
          * (about 1 ms for a 16-frame CeO2 call), instead of after them.
@@ -2035,7 +2120,7 @@ static int bshuf_common(sbz_dctx *dc, const void *src, size_t srcSize,
 
     /* pass 1: walk every chunk, count blocks, accumulate buffer offsets */
     for (i = 0; i < nchunks; ++i) {
-        uint64_t nb;
+        uint64_t nb, cbytes;
         if (chunks[i].offs > srcSize || chunks[i].size > srcSize - chunks[i].offs) {
             rc = fail(dc, SBZ_ERR_ARGS, "chunk %u outside input of %zu bytes", i, srcSize);
             goto out;
@@ -2047,37 +2132,72 @@ static int bshuf_common(sbz_dctx *dc, const void *src, size_t srcSize,
                                   chunks[i].offs, elemSize, &ci[i]);
         if (rc)
             goto out;
+        cbytes = ci[i].frameBytes + ci[i].tailBytes;
+        if (dc->dst_stride != 0 && dc->dst_stride < cbytes) {
+            rc = fail(dc, SBZ_ERR_ARGS, "dst_stride %llu < chunk %u bytes %llu",
+                      (unsigned long long)dc->dst_stride, i, (unsigned long long)cbytes);
+            goto out;
+        }
         ci[i].inOffs = decoded;
-        ci[i].outOffs = totalOut;
+        ci[i].outOffs = dc->dst_stride ? (uint64_t)i * dc->dst_stride : totalOut;
         nb = (uint64_t)ci[i].nfull + (ci[i].lastElems ? 1u : 0u);
         nblocksTot += nb;
         decoded += ci[i].frameBytes;
-        totalOut += ci[i].frameBytes + ci[i].tailBytes;
-        if (totalOut > 0xFFFFFFFFull) {
+        totalOut += cbytes;
+        reqOut = dc->dst_stride ? (ci[i].outOffs + cbytes) : totalOut;
+        if (reqOut > 0xFFFFFFFFull) {
             rc = fail(dc, SBZ_ERR_LIMIT, "total output %llu bytes > 4 GiB",
-                      (unsigned long long)totalOut);
+                      (unsigned long long)reqOut);
             goto out;
         }
+    }
+    if (dc->ext_dst && reqOut > dc->ext_dst_bytes) {
+        rc = fail(dc, SBZ_ERR_ARGS, "dst_capacity %zu < required %llu",
+                  dc->ext_dst_bytes, (unsigned long long)reqOut);
+        goto out;
     }
 
     /* staged uploads of this call: the LZ4 block tables (both together hold each
      * block once, 20 bytes) and the unshuffle tables (8 bytes per block), plus
      * UnCompressedFramesRefs (8 bytes per block) + FseProbsDefault + alignment */
     stage_reserve(dc, (size_t)nblocksTot * (20u + 8u + 8u) + (size_t)nchunks * 8u + 512u + 64u * 16u);
+    if (!lz4 && !dc->geom && dc->ext_err) {
+        uint32_t *ranges = (uint32_t *)malloc((size_t)nchunks * 8u);
+        uint32_t fstart = 0;
+        if (!ranges) {
+            rc = fail(dc, SBZ_ERR_NOMEM, "chunk ranges");
+            goto out;
+        }
+        for (i = 0; i < nchunks; ++i) {
+            uint32_t nb = ci[i].nfull + (ci[i].lastElems ? 1u : 0u);
+            ranges[2u * i] = fstart;
+            ranges[2u * i + 1u] = nb;
+            fstart += nb;
+        }
+        rc = buf_size(dc, B_ChunkRanges, nchunks);
+        if (rc == SBZ_OK)
+            rc = upload_staged(dc, dc->buf[B_ChunkRanges].ptr, ranges, (size_t)nchunks * 8u);
+        free(ranges);
+        if (rc != SBZ_OK) {
+            rc = be_fail(dc, rc, "upload chunk ranges");
+            goto out;
+        }
+    }
     if (lz4)
         rc = bshuf_decode_lz4(dc, src, srcSize, chunks, nchunks, elemSize, ci, nblocksTot,
-                              decoded, totalOut);
+                              decoded, reqOut);
     else
         rc = bshuf_decode_zstd(dc, src, srcSize, chunks, nchunks, elemSize, ci, nblocksTot,
-                              decoded, totalOut);
+                              decoded, reqOut);
     if (rc)
         goto out;
 
     /* size the output (the fused LZ4 kernel already wrote its full blocks here),
      * collect every chunk's unfused blocks into per-(kernel, blockElems) buckets and
      * launch one unshuffle per bucket, then upload the raw tails */
-    TRY(buf_size(dc, B_BshufOutput, totalOut));
+    TRY(buf_size(dc, B_BshufOutput, reqOut));
     {
+        const sbz_devptr dst_base = dc->ext_dst ? dc->ext_dst : dc->buf[B_BshufOutput].ptr;
         sbz_unsh_set set = { NULL, 0, 0, 0 };
         for (i = 0; i < nchunks; ++i) {
             const uint32_t fused = (lz4 && bshuf_chunk_full_fused(dc, elemSize, ci[i].blockElems));
@@ -2089,8 +2209,7 @@ static int bshuf_common(sbz_dctx *dc, const void *src, size_t srcSize,
                 goto out;
             }
             if (ci[i].tailBytes > 0 && !dc->geom) { /* geom: the walk kernel copies it */
-                rc = dc->be->ops->upload(dc->be, dc->buf[B_BshufOutput].ptr + ci[i].outOffs +
-                                                     ci[i].frameBytes,
+                rc = dc->be->ops->upload(dc->be, dst_base + ci[i].outOffs + ci[i].frameBytes,
                                          (const uint8_t *)src + ci[i].tailOff,
                                          (size_t)ci[i].tailBytes);
                 if (rc != SBZ_OK) {
@@ -2105,8 +2224,15 @@ static int bshuf_common(sbz_dctx *dc, const void *src, size_t srcSize,
         if (rc)
             goto out;
     }
-    if (lz4 || dc->pending_zstd || (dc->geom && !lz4)) {
-        /* queued only: sbz_dctx_wait syncs and checks the per-chunk status (LZ4)
+    if (dc->ext_err) {
+        const uint32_t mode = lz4 ? 0u : (dc->geom ? 2u : 3u);
+        const uint32_t fpc = (!lz4 && dc->geom) ? (ci[0].nfull + (ci[0].lastElems ? 1u : 0u)) : 0u;
+        rc = launch_finalize_status(dc, nchunks, mode, fpc);
+        if (rc)
+            goto out;
+    }
+    if (dc->public_api || lz4 || dc->pending_zstd || (dc->geom && !lz4)) {
+        /* queued only: wait syncs and checks the per-chunk status (LZ4)
          * or the counters, chunk status and frame status (zstd, not exact) */
         dc->pending = 1;
     } else {
@@ -2134,6 +2260,8 @@ int sbz_dctx_bshuf_decompress_async(sbz_dctx *dc, const void *src, size_t srcSiz
     if (!dc)
         return SBZ_ERR_ARGS;
     TRY(check_idle(dc));
+    dc->be->ops->set_stream(dc->be, NULL, 1);
+    dc->rp_public = 0;
     dc->rp_kind = 3;
     dc->rp_src = src;
     dc->rp_size = srcSize;
@@ -2154,6 +2282,10 @@ int sbz_dctx_bslz4_decompress_async(sbz_dctx *dc, const void *src, size_t srcSiz
                                    const sbz_frame_span *chunks, uint32_t nchunks,
                                    uint32_t elemSize)
 {
+    if (!dc)
+        return SBZ_ERR_ARGS;
+    dc->be->ops->set_stream(dc->be, NULL, 1);
+    dc->rp_public = 0;
     return bshuf_common(dc, src, srcSize, chunks, nchunks, elemSize, 1);
 }
 
@@ -2179,6 +2311,29 @@ static int replay_exact(sbz_dctx *dc)
     case 3:
         rc = sbz_dctx_bshuf_decompress(dc, dc->rp_src, dc->rp_size, dc->rp_spans, dc->rp_n,
                                       dc->rp_elem);
+        break;
+    case 6:
+        dc->public_api = 1;
+        dc->ext_cd = dc->rp_dev;
+        dc->ext_cd_bytes = dc->rp_size;
+        dc->ext_dst = dc->rp_dst;
+        dc->ext_dst_bytes = (size_t)dc->rp_dst_cap;
+        dc->ext_dst_is_zstd = 1;
+        dc->ext_err = dc->rp_err;
+        dc->ext_err_count = dc->rp_n;
+        rc = decompress_frames_internal(dc, dc->rp_src, dc->rp_size, dc->rp_spans, dc->rp_n, NULL);
+        if (rc == SBZ_OK && dc->ext_err)
+            rc = launch_finalize_status(dc, dc->frame_count, 1u, 0u);
+        if (rc == SBZ_OK)
+            rc = dc->be->ops->sync(dc->be);
+        dc->public_api = 0;
+        dc->ext_cd = 0;
+        dc->ext_cd_bytes = 0;
+        dc->ext_dst = 0;
+        dc->ext_dst_bytes = 0;
+        dc->ext_dst_is_zstd = 0;
+        dc->ext_err = 0;
+        dc->ext_err_count = 0;
         break;
     default:
         rc = fail(dc, SBZ_ERR_ARGS, "no call to replay");
@@ -2222,32 +2377,49 @@ static int wait_zstd(sbz_dctx *dc)
     if (dc->rp_kind == 5) {
         const uint32_t all = dc->counters.Blocks_RAW + dc->counters.Blocks_RLE +
                              dc->counters.Blocks_CMP;
-        for (c = 0; c < dc->pending_nchunks && !bad; ++c)
-            if (chunk_status[c] != 0)
+        int overflow = 0, walk_bad = 0;
+        for (c = 0; c < dc->pending_nchunks; ++c) {
+            if (chunk_status[c] == 2u)
+                walk_bad = 1;
+            else if (chunk_status[c] != 0u)
                 bad = 1;
+        }
         if ((dc->counters.Frames_RequestTooLarge & 2u) != 0 ||
             dc->counters.Blocks_RAW > dc->cur_raw_cap ||
             dc->counters.Blocks_RLE > dc->cur_rle_cap ||
             dc->counters.Blocks_CMP > dc->cur_cmp_cap ||
-            all > dc->cur_all_cap)
-            bad = 1;
+            all > dc->cur_all_cap ||
+            dc->counters.HUF_Streams_DecodedBytes > dc->cur_lit_cap ||
+            dc->counters.Seq_Streams_DecodedItems > dc->cur_seq_cap)
+            overflow = 1;
+        free(chunk_status);
+        if (overflow || walk_bad)
+            return replay_device(dc);
+        if (bad)
+            return fail(dc, SBZ_ERR_CORRUPT, "chunk corrupt");
+        for (f = 0; f < nf; ++f)
+            if (dc->frame_status[f] != 0) {
+                if (!dc->rp_public)
+                    return replay_device(dc);
+                return frame_status_fail(dc, f, dc->frame_status[f]);
+            }
     } else {
+        free(chunk_status);
         if (dc->counters.Blocks_RAW != dc->host_count.rawBlockCount ||
             dc->counters.Blocks_RLE != dc->host_count.rleBlockCount ||
             dc->counters.Blocks_CMP != dc->host_count.cmpBlockCount)
             bad = 1;
-    }
-    free(chunk_status);
-    for (f = 0; f < nf && !bad; ++f)
-        if (dc->frame_status[f] != 0)
+        if (dc->counters.HUF_Streams_DecodedBytes > dc->cur_lit_cap ||
+            dc->counters.Seq_Streams_DecodedItems > dc->cur_seq_cap)
             bad = 1;
-    if (dc->counters.HUF_Streams_DecodedBytes > dc->cur_lit_cap ||
-        dc->counters.Seq_Streams_DecodedItems > dc->cur_seq_cap)
-        bad = 1;
-    if (bad) {
-        if (dc->rp_kind == 5)
-            return replay_device(dc);
-        return replay_exact(dc);
+        if (bad)
+            return replay_exact(dc);
+        for (f = 0; f < nf; ++f)
+            if (dc->frame_status[f] != 0) {
+                if (!dc->rp_public)
+                    return replay_exact(dc);
+                return frame_status_fail(dc, f, dc->frame_status[f]);
+            }
     }
     if (dc->rp_kind == 5) {
         dc->lit_cap = grow_cap(dc->lit_cap, dc->counters.HUF_Streams_DecodedBytes,
@@ -2271,7 +2443,11 @@ int sbz_dctx_wait(sbz_dctx *dc)
 
     if (!dc)
         return SBZ_ERR_ARGS;
-    BE_TRY(dc->be->ops->sync(dc->be), "wait");
+    if (!dc->rp_public)
+        dc->be->ops->set_stream(dc->be, NULL, 1);
+    BE_TRY(dc->be->ops->sync_done(dc->be), "wait");
+    if (!dc->rp_public)
+        BE_TRY(dc->be->ops->sync(dc->be), "wait");
     if (!dc->pending)
         return SBZ_OK;
     dc->pending = 0;
@@ -2293,8 +2469,9 @@ int sbz_dctx_wait(sbz_dctx *dc)
     }
     for (i = 0; i < n; ++i)
         if (status[i]) {
+            uint32_t st = status[i];
             free(status);
-            if (dc->rp_kind == 4 || dc->rp_kind == 5) /* device input: find out on the host */
+            if ((dc->rp_kind == 4 || dc->rp_kind == 5) && (!dc->rp_public || st == 2u))
                 return replay_device(dc);
             return fail(dc, SBZ_ERR_CORRUPT, "chunk %u has a corrupt LZ4 block", i);
         }
@@ -2310,6 +2487,8 @@ int sbz_dctx_bshuf_decompress_device(sbz_dctx *dc, uint64_t dev_src, size_t srcS
     if (!dc || !dev_src || !geom || !chunks)
         return SBZ_ERR_ARGS;
     TRY(check_idle(dc));
+    dc->be->ops->set_stream(dc->be, NULL, 1);
+    dc->rp_public = 0;
     if (srcSize == 0 || srcSize + 3u > 0xFFFFFFFFull)
         return fail(dc, SBZ_ERR_LIMIT, "input %zu bytes", srcSize);
     dc->rp_kind = 5;
@@ -2336,6 +2515,8 @@ int sbz_dctx_bslz4_decompress_device(sbz_dctx *dc, uint64_t dev_src, size_t srcS
     if (!dc || !dev_src || !geom || !chunks)
         return SBZ_ERR_ARGS;
     TRY(check_idle(dc));
+    dc->be->ops->set_stream(dc->be, NULL, 1);
+    dc->rp_public = 0;
     if (srcSize == 0 || srcSize + 3u > 0xFFFFFFFFull)
         return fail(dc, SBZ_ERR_LIMIT, "input %zu bytes", srcSize);
     dc->rp_kind = 4;
@@ -2370,6 +2551,40 @@ static int replay_device(sbz_dctx *dc)
     if (rc != SBZ_OK) {
         free(host);
         return be_fail(dc, rc, "copy the input back for the replay");
+    }
+    if (dc->rp_public) {
+        dc->public_api = 1;
+        dc->ext_cd = dc->rp_dev;
+        dc->ext_cd_bytes = dc->rp_size;
+        dc->ext_dst = dc->rp_dst;
+        dc->ext_dst_bytes = (size_t)dc->rp_dst_cap;
+        dc->ext_dst_is_zstd = 0;
+        dc->dst_stride = dc->rp_stride;
+        dc->ext_err = dc->rp_err;
+        dc->ext_err_count = dc->rp_n;
+        dc->force_exact = 1;
+        rc = bshuf_common(dc, host, dc->rp_size, dc->rp_spans, dc->rp_n, dc->rp_geom.elemSize,
+                          dc->rp_codec == SBZ_CODEC_LZ4 ? 1 : 0);
+        dc->force_exact = 0;
+        if (rc == SBZ_OK && dc->pending) {
+            dc->pending = 0;
+            if (dc->pending_zstd) {
+                dc->rp_kind = 3;
+                rc = wait_zstd(dc);
+            } else {
+                rc = dc->be->ops->sync(dc->be);
+            }
+        }
+        dc->public_api = 0;
+        dc->ext_cd = 0;
+        dc->ext_cd_bytes = 0;
+        dc->ext_dst = 0;
+        dc->ext_dst_bytes = 0;
+        dc->dst_stride = 0;
+        dc->ext_err = 0;
+        dc->ext_err_count = 0;
+        free(host);
+        return rc;
     }
     if (dc->rp_kind == 5) {
         dc->force_exact = 1;
@@ -2444,8 +2659,395 @@ int sbz_dctx_read_buffer(sbz_dctx *dc, const char *name, void *dst, size_t *byte
     }
     if (*bytes_inout < n)
         n = *bytes_inout;
+    dc->be->ops->set_stream(dc->be, NULL, 1);
     BE_TRY(dc->be->ops->download(dc->be, dst, dc->buf[b].ptr, n), name);
     BE_TRY(dc->be->ops->sync(dc->be), name);
     *bytes_inout = n;
     return SBZ_OK;
+}
+
+/* ---- P4 step 3: public C API (include/slabitz.h) ---- */
+
+struct sbz_ctx {
+    sbz_dctx *dc;
+};
+
+const char *sbz_version(void)
+{
+    return SBZ_VERSION_STRING;
+}
+
+sbz_ctx *sbz_ctx_create(int device, const char *kernel_dir, char *err, size_t errlen)
+{
+    sbz_ctx *ctx = (sbz_ctx *)calloc(1, sizeof(*ctx));
+    if (!ctx) {
+        if (err && errlen)
+            snprintf(err, errlen, "out of host memory");
+        return NULL;
+    }
+    ctx->dc = sbz_dctx_create_cuda(device, kernel_dir, err, errlen);
+    if (!ctx->dc) {
+        free(ctx);
+        return NULL;
+    }
+    return ctx;
+}
+
+void sbz_ctx_destroy(sbz_ctx *ctx)
+{
+    if (!ctx)
+        return;
+    sbz_dctx_destroy(ctx->dc);
+    free(ctx);
+}
+
+const char *sbz_ctx_error(const sbz_ctx *ctx)
+{
+    return ctx ? sbz_dctx_error(ctx->dc) : "null context";
+}
+
+uint64_t sbz_ctx_alloc_count(const sbz_ctx *ctx)
+{
+    if (!ctx || !ctx->dc || !ctx->dc->be || !ctx->dc->be->ops->alloc_count)
+        return 0;
+    return ctx->dc->be->ops->alloc_count(ctx->dc->be);
+}
+
+int sbz_bshuf_output_bytes(const void *host_src, const sbz_chunk *chunks, uint32_t n,
+                           uint64_t *bytes)
+{
+    uint64_t total = 0;
+    uint32_t i;
+    if (!host_src || !chunks || n == 0 || !bytes)
+        return SBZ_ERR_ARGS;
+    for (i = 0; i < n; ++i) {
+        const uint8_t *p;
+        uint64_t cbytes;
+        if (chunks[i].size < 12u)
+            return SBZ_ERR_CORRUPT;
+        p = (const uint8_t *)host_src + chunks[i].offs;
+        cbytes = sbz_be64(p);
+        if (total > UINT64_MAX - cbytes)
+            return SBZ_ERR_LIMIT;
+        total += cbytes;
+    }
+    *bytes = total;
+    return SBZ_OK;
+}
+
+int sbz_zstd_frame_sizes(const void *host_src, size_t src_size, const sbz_chunk *frames,
+                         uint32_t n, uint64_t *out_sizes, uint32_t *out_count,
+                         uint64_t *total_bytes)
+{
+    uint32_t nf, i;
+    uint64_t tot = 0;
+    if (!host_src || src_size == 0 || src_size > 0xFFFFFFFFu)
+        return SBZ_ERR_ARGS;
+    if (frames) {
+        if (n == 0)
+            return SBZ_ERR_ARGS;
+        for (i = 0; i < n; ++i) {
+            const uint8_t *p;
+            sbz_CountFramesAndBlocksInfo ci;
+            sbz_OffsetAndSize fref;
+            sbz_FrameInfo fi;
+            sbz_walk_error we;
+            int rc;
+            if (frames[i].size == 0 || frames[i].offs > src_size ||
+                frames[i].size > src_size - frames[i].offs)
+                return SBZ_ERR_ARGS;
+            p = (const uint8_t *)host_src + frames[i].offs;
+            memset(&ci, 0, sizeof(ci));
+            memset(&we, 0, sizeof(we));
+            rc = sbz_CountFramesAndBlocks(&ci, p, (uint32_t)frames[i].size,
+                                          (uint32_t)frames[i].size, &we);
+            if (rc != SBZ_OK)
+                return rc;
+            if (ci.frameCount != 1u)
+                return SBZ_ERR_CORRUPT;
+            rc = sbz_CollectFrames(&fref, &fi, 1u, p, (uint32_t)frames[i].size,
+                                   (uint32_t)frames[i].size, &we);
+            if (rc != SBZ_OK)
+                return rc;
+            if (fi.noContentSize)
+                return SBZ_ERR_UNSUPPORTED;
+            if (out_sizes)
+                out_sizes[i] = fi.uncompSize;
+            tot += fi.uncompSize;
+        }
+        if (out_count)
+            *out_count = n;
+        if (total_bytes)
+            *total_bytes = tot;
+        return SBZ_OK;
+    } else {
+        sbz_CountFramesAndBlocksInfo ci;
+        sbz_OffsetAndSize *frefs;
+        sbz_FrameInfo *fis;
+        sbz_walk_error we;
+        int rc;
+        memset(&ci, 0, sizeof(ci));
+        memset(&we, 0, sizeof(we));
+        rc = sbz_CountFramesAndBlocks(&ci, host_src, (uint32_t)src_size, (uint32_t)src_size, &we);
+        if (rc != SBZ_OK)
+            return rc;
+        nf = ci.frameCount;
+        if (nf == 0)
+            return SBZ_ERR_CORRUPT;
+        if (out_sizes && n < nf)
+            return SBZ_ERR_ARGS;
+        frefs = (sbz_OffsetAndSize *)malloc((size_t)nf * sizeof(*frefs));
+        fis = (sbz_FrameInfo *)malloc((size_t)nf * sizeof(*fis));
+        if (!frefs || !fis) {
+            free(frefs);
+            free(fis);
+            return SBZ_ERR_NOMEM;
+        }
+        rc = sbz_CollectFrames(frefs, fis, nf, host_src, (uint32_t)src_size, (uint32_t)src_size, &we);
+        if (rc == SBZ_OK) {
+            for (i = 0; i < nf; ++i) {
+                if (fis[i].noContentSize) {
+                    rc = SBZ_ERR_UNSUPPORTED;
+                    break;
+                }
+                if (out_sizes)
+                    out_sizes[i] = fis[i].uncompSize;
+                tot += fis[i].uncompSize;
+            }
+        }
+        free(frefs);
+        free(fis);
+        if (rc != SBZ_OK)
+            return rc;
+        if (out_count)
+            *out_count = nf;
+        if (total_bytes)
+            *total_bytes = tot;
+        return SBZ_OK;
+    }
+}
+
+static size_t spans_max_end(const sbz_chunk *chunks, uint32_t n)
+{
+    uint64_t mx = 0;
+    uint32_t i;
+    for (i = 0; i < n; ++i) {
+        uint64_t end = chunks[i].offs + chunks[i].size;
+        if (end < chunks[i].offs)
+            return 0;
+        if (end > mx)
+            mx = end;
+    }
+    return (size_t)mx;
+}
+
+static void clear_public_state(sbz_dctx *dc)
+{
+    dc->public_api = 0;
+    dc->geom = NULL;
+    dc->ext_cd = 0;
+    dc->ext_cd_bytes = 0;
+    dc->ext_dst = 0;
+    dc->ext_dst_bytes = 0;
+    dc->ext_dst_is_zstd = 0;
+    dc->dst_stride = 0;
+    dc->ext_err = 0;
+    dc->ext_err_count = 0;
+}
+
+int sbz_bshuf_decode_device(sbz_ctx *ctx, int codec, const sbz_bshuf_geom *geom,
+                            uint64_t dev_src, const sbz_chunk *chunks, uint32_t n,
+                            uint64_t dev_dst, uint64_t dst_stride, uint64_t dst_capacity,
+                            uint64_t dev_err, void *stream)
+{
+    sbz_dctx *dc;
+    size_t src_bytes;
+    int rc;
+    if (!ctx || !ctx->dc || !geom || !dev_src || !chunks || n == 0 || !dev_dst)
+        return SBZ_ERR_ARGS;
+    if (codec != SBZ_CODEC_LZ4 && codec != SBZ_CODEC_ZSTD)
+        return fail(ctx->dc, SBZ_ERR_ARGS, "unknown codec %d", codec);
+    dc = ctx->dc;
+    src_bytes = spans_max_end(chunks, n);
+    if (src_bytes == 0 || src_bytes + 3u > 0xFFFFFFFFull)
+        return fail(dc, src_bytes ? SBZ_ERR_LIMIT : SBZ_ERR_ARGS, "input size %zu", src_bytes);
+
+    dc->stage_slot = (dc->stage_slot + 1) & 3;
+    BE_TRY(dc->be->ops->set_stream(dc->be, stream, 0), "set_stream");
+    BE_TRY(dc->be->ops->wait_prev(dc->be), "wait_prev");
+
+    dc->public_api = 1;
+    dc->rp_public = 1;
+    dc->rp_codec = codec;
+    dc->rp_kind = (codec == SBZ_CODEC_LZ4) ? 4 : 5;
+    dc->rp_dev = (sbz_devptr)dev_src;
+    dc->rp_size = src_bytes;
+    dc->rp_spans = chunks;
+    dc->rp_n = n;
+    dc->rp_geom = *geom;
+    dc->rp_dst = (sbz_devptr)dev_dst;
+    dc->rp_dst_cap = dst_capacity;
+    dc->rp_stride = dst_stride;
+    dc->rp_err = (sbz_devptr)dev_err;
+    dc->rp_stream = stream;
+
+    dc->geom = &dc->rp_geom;
+    dc->ext_cd = (sbz_devptr)dev_src;
+    dc->ext_cd_bytes = src_bytes;
+    dc->ext_dst = (sbz_devptr)dev_dst;
+    dc->ext_dst_bytes = (size_t)dst_capacity;
+    dc->ext_dst_is_zstd = 0;
+    dc->dst_stride = dst_stride;
+    dc->ext_err = (sbz_devptr)dev_err;
+    dc->ext_err_count = n;
+
+    rc = bshuf_common(dc, NULL, src_bytes, chunks, n, geom->elemSize,
+                      codec == SBZ_CODEC_LZ4 ? 1 : 0);
+    if (rc == SBZ_OK)
+        rc = dc->be->ops->record_done(dc->be);
+    clear_public_state(dc);
+    return rc;
+}
+
+int sbz_bshuf_decode(sbz_ctx *ctx, int codec, uint32_t elem_size, const void *host_src,
+                     uint64_t dev_src, const sbz_chunk *chunks, uint32_t n, uint64_t dev_dst,
+                     uint64_t dst_stride, uint64_t dst_capacity, uint64_t dev_err, void *stream)
+{
+    sbz_dctx *dc;
+    size_t src_bytes;
+    int rc;
+    if (!ctx || !ctx->dc || !host_src || !chunks || n == 0 || !dev_dst)
+        return SBZ_ERR_ARGS;
+    if (codec != SBZ_CODEC_LZ4 && codec != SBZ_CODEC_ZSTD)
+        return fail(ctx->dc, SBZ_ERR_ARGS, "unknown codec %d", codec);
+    dc = ctx->dc;
+    src_bytes = spans_max_end(chunks, n);
+    if (src_bytes == 0 || src_bytes + 3u > 0xFFFFFFFFull)
+        return fail(dc, src_bytes ? SBZ_ERR_LIMIT : SBZ_ERR_ARGS, "input size %zu", src_bytes);
+
+    dc->stage_slot = (dc->stage_slot + 1) & 3;
+    BE_TRY(dc->be->ops->set_stream(dc->be, stream, 0), "set_stream");
+    BE_TRY(dc->be->ops->wait_prev(dc->be), "wait_prev");
+
+    dc->public_api = 1;
+    dc->rp_public = 1;
+    dc->rp_codec = codec;
+    dc->rp_kind = (codec == SBZ_CODEC_LZ4) ? 7 : 3;
+    dc->rp_src = host_src;
+    dc->rp_dev = (sbz_devptr)dev_src;
+    dc->rp_size = src_bytes;
+    dc->rp_spans = chunks;
+    dc->rp_n = n;
+    dc->rp_elem = elem_size;
+    dc->rp_dst = (sbz_devptr)dev_dst;
+    dc->rp_dst_cap = dst_capacity;
+    dc->rp_stride = dst_stride;
+    dc->rp_err = (sbz_devptr)dev_err;
+    dc->rp_stream = stream;
+
+    dc->ext_cd = (sbz_devptr)dev_src;
+    dc->ext_cd_bytes = src_bytes;
+    dc->ext_dst = (sbz_devptr)dev_dst;
+    dc->ext_dst_bytes = (size_t)dst_capacity;
+    dc->ext_dst_is_zstd = 0;
+    dc->dst_stride = dst_stride;
+    dc->ext_err = (sbz_devptr)dev_err;
+    dc->ext_err_count = n;
+
+    rc = bshuf_common(dc, host_src, src_bytes, chunks, n, elem_size,
+                      codec == SBZ_CODEC_LZ4 ? 1 : 0);
+    if (rc == SBZ_OK)
+        rc = dc->be->ops->record_done(dc->be);
+    clear_public_state(dc);
+    return rc;
+}
+
+int sbz_zstd_decode(sbz_ctx *ctx, const void *host_src, size_t src_size, uint64_t dev_src,
+                    const sbz_chunk *frames, uint32_t n, uint64_t dev_dst, uint64_t dst_capacity,
+                    uint64_t dev_err, void *stream)
+{
+    sbz_dctx *dc;
+    uint64_t tot = 0;
+    uint32_t f;
+    int rc;
+    if (!ctx || !ctx->dc || !host_src || src_size == 0 || !dev_dst)
+        return SBZ_ERR_ARGS;
+    dc = ctx->dc;
+
+    dc->stage_slot = (dc->stage_slot + 1) & 3;
+    BE_TRY(dc->be->ops->set_stream(dc->be, stream, 0), "set_stream");
+    BE_TRY(dc->be->ops->wait_prev(dc->be), "wait_prev");
+
+    dc->public_api = 1;
+    dc->rp_public = 1;
+    dc->rp_kind = 6;
+    dc->rp_src = host_src;
+    dc->rp_dev = (sbz_devptr)dev_src;
+    dc->rp_size = src_size;
+    dc->rp_spans = frames;
+    dc->rp_n = n;
+    dc->rp_dst = (sbz_devptr)dev_dst;
+    dc->rp_dst_cap = dst_capacity;
+    dc->rp_err = (sbz_devptr)dev_err;
+    dc->rp_stream = stream;
+
+    dc->ext_cd = (sbz_devptr)dev_src;
+    dc->ext_cd_bytes = src_size;
+    dc->ext_dst = (sbz_devptr)dev_dst;
+    dc->ext_dst_bytes = (size_t)dst_capacity;
+    dc->ext_dst_is_zstd = 1;
+    dc->ext_err = (sbz_devptr)dev_err;
+    dc->ext_err_count = n;
+
+    dc->err[0] = 0;
+    dc->stage_done = -1;
+    rc = host_prepare(dc, host_src, src_size, frames, n, NULL);
+    if (rc == SBZ_OK) {
+        for (f = 0; f < dc->frame_count; ++f)
+            tot += dc->frame_infos[f].uncompSize;
+        if (tot > dst_capacity)
+            rc = fail(dc, SBZ_ERR_ARGS, "dst_capacity %llu < output %llu",
+                      (unsigned long long)dst_capacity, (unsigned long long)tot);
+    }
+    if (rc == SBZ_OK) {
+        dc->ext_err_count = dc->frame_count;
+        dc->exact = dc->force_exact || dc->lit_cap == 0 || dc->seq_cap == 0 ||
+                    (getenv("SLABITZ_CHECK_SYNC") && atoi(getenv("SLABITZ_CHECK_SYNC")) > 0);
+        dc->n_exact += dc->exact ? 1u : 0u;
+        stage_reserve(dc, (size_t)dc->frame_count * 16u + 512u + 64u * 16u);
+        rc = stage0(dc);
+        if (rc == SBZ_OK)
+            rc = stage1(dc);
+        if (rc == SBZ_OK)
+            rc = stage2(dc);
+        if (rc == SBZ_OK && dc->ext_err)
+            rc = launch_finalize_status(dc, dc->frame_count, 1u, 0u);
+        if (rc == SBZ_OK) {
+            dc->pending = 1;
+            if (!dc->exact)
+                dc->pending_zstd = 1;
+        }
+    }
+    if (rc == SBZ_OK)
+        rc = dc->be->ops->record_done(dc->be);
+    clear_public_state(dc);
+    return rc;
+}
+
+int sbz_ctx_wait(sbz_ctx *ctx)
+{
+    if (!ctx || !ctx->dc)
+        return SBZ_ERR_ARGS;
+    return sbz_dctx_wait(ctx->dc);
+}
+
+int sbz_ctx_query(sbz_ctx *ctx)
+{
+    int rc;
+    if (!ctx || !ctx->dc)
+        return SBZ_ERR_ARGS;
+    rc = ctx->dc->be->ops->query_done(ctx->dc->be);
+    if (rc != SBZ_OK)
+        return rc;
+    return sbz_dctx_wait(ctx->dc);
 }

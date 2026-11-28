@@ -11,13 +11,14 @@
 CC      ?= cc
 CFLAGS  ?= -O2
 WARN    := -Wall -Wextra -std=c99 -D_POSIX_C_SOURCE=200809L
-XFLAGS  := $(WARN) -fPIC -fvisibility=hidden
+XFLAGS  := $(WARN) -Iinclude -fPIC -fvisibility=hidden
 BUILD   := build
+PREFIX  ?= /usr/local
 
 HOST_OBJ := $(BUILD)/host_walk.o
 LIB_OBJ  := $(HOST_OBJ) $(BUILD)/sbz_cuda.o $(BUILD)/sbz_chain.o
 
-.PHONY: all clean
+.PHONY: all clean install
 
 all: $(BUILD)/libslabitz.so
 
@@ -31,14 +32,14 @@ $(HOST_OBJ): src/host_walk.c src/host_walk.h | $(BUILD)
 
 # ASan/UBSan fuzz binary for the bounded host frame walk. Built straight from
 # host_walk.c so the walk code under test is the same object the library uses.
-$(BUILD)/fuzz_host_walk: tests/fuzz_host_walk.c src/host_walk.c src/host_walk.h | $(BUILD)
+$(BUILD)/fuzz_host_walk: tests/fuzz_host_walk.c src/host_walk.c src/host_walk.h include/slabitz.h | $(BUILD)
 	$(CC) -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all \
-	    -Isrc -o $@ tests/fuzz_host_walk.c src/host_walk.c
+	    -Isrc -Iinclude -o $@ tests/fuzz_host_walk.c src/host_walk.c
 
-$(BUILD)/sbz_cuda.o: src/sbz_cuda.c src/sbz_backend.h src/sbz_kernels.h src/sbz_kernels_gen.h | $(BUILD)
+$(BUILD)/sbz_cuda.o: src/sbz_cuda.c include/slabitz.h src/sbz_backend.h src/sbz_kernels.h src/sbz_kernels_gen.h | $(BUILD)
 	$(CC) $(CFLAGS) $(XFLAGS) -c -o $@ $<
 
-$(BUILD)/sbz_chain.o: src/sbz_chain.c src/sbz_chain.h src/sbz_backend.h src/sbz_kernels.h src/sbz_kernels_gen.h src/host_walk.h | $(BUILD)
+$(BUILD)/sbz_chain.o: src/sbz_chain.c include/slabitz.h src/sbz_chain.h src/sbz_backend.h src/sbz_kernels.h src/sbz_kernels_gen.h src/host_walk.h | $(BUILD)
 	$(CC) $(CFLAGS) $(XFLAGS) -c -o $@ $<
 
 # No RPATH in the libraries: they need only libc and libdl. A conda compiler
@@ -56,6 +57,11 @@ endef
 $(BUILD)/libslabitz.so: $(LIB_OBJ)
 	$(CC) -shared -o $@ $^ -ldl
 	$(call no_rpath,$@)
+
+install: $(BUILD)/libslabitz.so include/slabitz.h
+	install -d $(DESTDIR)$(PREFIX)/include $(DESTDIR)$(PREFIX)/lib
+	install -m 644 include/slabitz.h $(DESTDIR)$(PREFIX)/include/slabitz.h
+	install -m 755 $(BUILD)/libslabitz.so $(DESTDIR)$(PREFIX)/lib/libslabitz.so
 
 clean:
 	rm -f $(BUILD)/*.o $(BUILD)/libslabitz.so $(BUILD)/fuzz_host_walk

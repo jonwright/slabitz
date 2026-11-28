@@ -1,6 +1,6 @@
 # T13: Public C API `include/slabitz.h`
 
-Status: todo
+Status: review
 Executor: Claude
 Depends on: T12 (device input for zstd); T09/T10 (error codes)
 Branch: `t13-public-api`

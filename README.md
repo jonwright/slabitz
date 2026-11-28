@@ -134,9 +134,19 @@ synchronises after each stage.
 | `slabitz/` | Python ctypes loader used by the tests |
 | `tools/` | build scripts, slangc fetch, DS header transform, test oracle |
 | `tests/` | per-stage and whole-chain tests against libzstd / the oracle |
+| `include/` | public C API (`include/slabitz.h`) |
 | `data/` | reference bitshuffle-zstd chunks (synthetic) for `check_bshuf.py` |
 | `bench/` | benchmarks against nvCOMP (separate environment; method and results in `docs/history.md`) |
 | `third_party/` | vendored DirectStorage headers and zstd educational decoder |
+
+## Public C API (`include/slabitz.h`)
+
+`include/slabitz.h` provides a non-blocking, caller-owned-memory C API over the CUDA driver backend:
+
+- `sbz_ctx_create(device, kernel_dir, err, errlen)`: uses the calling thread's current CUDA context (or retains the primary context). `kernel_dir == NULL` checks `$SLABITZ_KERNEL_DIR`, then `<libdir>/kernels` next to `libslabitz.so`.
+- `sbz_bshuf_decode_device(ctx, codec, geom, dev_src, chunks, n, dev_dst, dst_stride, dst_capacity, dev_err, stream)`: decodes `SBZ_CODEC_LZ4` or `SBZ_CODEC_ZSTD` chunks from device memory into a strided output buffer without host reads of the compressed bytes, writing `int32_t[n]` status codes to `dev_err`.
+- `sbz_bshuf_decode(...)` and `sbz_zstd_decode(...)`: host-walked bitshuffle and plain zstd decoders.
+- `sbz_ctx_wait(ctx)` / `sbz_ctx_query(ctx)`: checks completion and replays on the slow path if zstd scratch capacities overflowed.
 
 ## License
 

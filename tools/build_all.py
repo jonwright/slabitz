@@ -58,6 +58,7 @@ KERNEL_MAP = [
     ("Lz4DecodeUnshuffle", "lz4fus", "lz4fus.cubin"),
     ("BshufWalkChunks", "bswalk", "bswalk.cubin"),
     ("BshufWalkZstd", "bswalkz", "bswalkz.cubin"),
+    ("FinalizeStatus", "status", "status.cubin"),
 ]
 
 

@@ -28,6 +28,7 @@ enum sbz_kernel_id {
     SBZK_Lz4DecodeUnshuffle,
     SBZK_BshufWalkChunks,
     SBZK_BshufWalkZstd,
+    SBZK_FinalizeStatus,
     SBZK_COUNT
 };
 
@@ -385,6 +386,16 @@ static const sbz_kparam sbz_kparams_BshufWalkZstd[] = {
     { "frameBytes", 2, 4, 0 },
     { "tgOffset", 2, 4, 0 },
 };
+static const sbz_kparam sbz_kparams_FinalizeStatus[] = {
+    { "inChunkStatus", 0, 4, 0 },
+    { "inFrameStatus", 0, 4, 0 },
+    { "inChunkRanges", 0, 8, 0 },
+    { "inoutDevErr", 0, 4, 1 },
+    { "count", 2, 4, 0 },
+    { "mode", 2, 4, 0 },
+    { "framesPerChunk", 2, 4, 0 },
+    { "tgOffset", 2, 4, 0 },
+};
 
 static const sbz_kinfo sbz_kernel_table[SBZK_COUNT] = {
     { "MemsetMemcpy", "mmcpy/mmcpy.cubin", "main_0", 256, 9, sbz_kparams_MemsetMemcpy },
@@ -411,10 +422,11 @@ static const sbz_kinfo sbz_kernel_table[SBZK_COUNT] = {
     { "Lz4DecodeUnshuffle", "lz4fus/lz4fus.cubin", "main_0", 32, 9, sbz_kparams_Lz4DecodeUnshuffle },
     { "BshufWalkChunks", "bswalk/bswalk.cubin", "main_0", 32, 16, sbz_kparams_BshufWalkChunks },
     { "BshufWalkZstd", "bswalkz/bswalkz.cubin", "main_0", 32, 13, sbz_kparams_BshufWalkZstd },
+    { "FinalizeStatus", "status/status.cubin", "main_0", 64, 8, sbz_kparams_FinalizeStatus },
 };
 
 /* Build ID of the kernel set this library was generated with; a kernel
  * directory must carry the same ID in its sbz_kernels.id file. */
-#define SBZ_KERNELS_ID "1fbcac37ad9ee228"
+#define SBZ_KERNELS_ID "38e67f998a764289"
 
 #endif /* SBZ_KERNELS_GEN_H */
