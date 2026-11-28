@@ -1,6 +1,6 @@
 # T12: P4 step 2c for zstd: chunk walk on the device
 
-Status: todo
+Status: review (`docs/dev/reports/T12.md`; L40S gate/overlap pending)
 Executor: Claude (subtle C runtime and kernel work; not for the worker)
 Depends on: T03 (gate). Ideally after T09/T10, so the bounds exist; it may
 start in parallel if it rebases onto them before merging.
