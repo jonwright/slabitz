@@ -227,31 +227,6 @@ Out of scope for v1: dictionaries (rejected, UNSUPPORTED), GPU checksum verifica
 zstd, the subset pac-zstd emits). Vulkan backend later (behind
 `src/sbz_backend.h`).
 
-## Pending ESRF L40S measurements (T17-T19)
+## ESRF L40S measurements (T17-T19)
 
-Branches `t17-encoder-stages`, `t18-lz4-encoder`, and `t19-zstd-encoder` were
-developed and verified on a local `sm_61` GTX 1050 Ti. Before merging, run the
-following on an idle Slurm L40S (`gpu-run`) and record verbatim outputs in
-`docs/dev/reports/T17.md`, `T18.md`, and `T19.md` (then commit and push):
-
-1. **Build & ID:** Rebuild `sm_89` kernels + `build/libslabitz.so` (`sbz build`
-   or `CUDA_ARCH=sm_89 python3 tools/build_all.py && make`) and record `SBZ_KERNELS_ID`.
-2. **Throughput (`gpu-run`, 16 frames/call vs `pac_1T` and all-core `pac`):**
-   - `timeout 180 python3 tests/run_encode_stages.py --bench` (T17)
-   - `timeout 180 python3 tests/run_lz4_encode.py --bench` (T18, 56 kB blocks)
-   - `timeout 180 python3 tests/run_zstd_encode.py --bench` (T19, 248 kB blocks)
-3. **Stage breakdown (`SLABITZ_PROFILE=1`):** Run 16 frames of `silicon_u16` and
-   `ceo2_u32` (LZ4 56 kB and ZSTD 248 kB) under `SLABITZ_PROFILE=1` and report
-   ms/call for `BitShuffleEncode`, `PacParse`, `Lz4EncodeBlocks`,
-   `ZstdEncodeBlocks`, and `ChunkCompact` (needed to decide whether T20/follow-up
-   should move the B128 probe into `PacParse` or split `ZstdEncodeBlocks` per sub-block).
-4. **Correctness & compat:**
-   - `timeout 300 python3 tests/run_zstd_encode.py` (matrix + `check_rfc` + `1.5.2` + `Go`)
-   - Verify T19 chunks against T07's `libzstd` `18d02cbf`, `v1.4.7`, and `v1.6.0` builds
-   - `sbz test` and `sbz test-kernels`
-5. **Gate & portable builds:**
-   - `sbatch bench/gate.sbatch --compare` (confirm decode cells are unchanged)
-   - `pixi run -e kepler build-sm35 && pixi run build-fatbins` (verify all 5 encoder
-     kernels build cleanly for `sm_35` and fatbins; test on crunch if available)
-   - If nvCOMP LZ4/zstd compress is installed, record its 16-frame GB/s on `silicon_u16`
-     and `ceo2_u32` for comparison.
+The ESRF L40S results for T17-T19 are in `docs/dev/reports/T17-T19.md`.
