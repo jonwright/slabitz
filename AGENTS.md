@@ -245,3 +245,9 @@ replaced `BitShuffleEncode` with a 256-thread / 4 KB smem / 48-reg `WaveActiveBa
 (keeping step 1, step 2's `ZstdEncodeBlocks` FSE cleanup, and step 3's 8B `SbzEncSeq`). Re-run
 `sbz build`, `sbz build-sm35 && sbz build-fatbins`, `--bench`, `SLABITZ_PROFILE=1`, `sbz test`,
 `sbz test-kernels`, and `sbatch bench/gate.sbatch --compare` on an idle L40S.
+
+**Done 2026-11-29:** measured on the L40S: the PacParse revert works, but the ballot
+`BitShuffleEncode` was 7-9x slower there. It was replaced by a tiled register-transpose kernel
+(`SBZ_KERNELS_ID` `250edd9490db0628`, one code path for all cards) that is faster than step 1 on
+the L40S; see "Step 4" in `docs/dev/reports/T19-L40S-steps.md`. Still to do: re-run the `sm_61`
+`--bench` and `SLABITZ_PROFILE=1` with it.

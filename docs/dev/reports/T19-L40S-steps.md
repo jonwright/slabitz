@@ -75,3 +75,44 @@ slightly better than step 1. Not measured: step 3 without step 2.
 - sbz test: all passed. sbz test-kernels: 30 PASS, 0 FAIL, 2 RETIRED.
 - sbz build-sm35 + build-fatbins: OK. sbz gate --compare: PASS (with --force-busy, see above).
 - compute-sanitizer: not installed here, not run.
+
+## Step 4: 898f177 measured, then BitShuffleEncode reworked (SBZ_KERNELS_ID 250edd9490db0628)
+
+Same machine and method (3 interleaved rounds, spread <= 1.7%). s1 = 9bf77f4, s3 = 8b868bc,
+s4 = 898f177 (ballot BitShuffleEncode, 128B PacParse scan reverted), s6 = this rework.
+
+| bench (ms) | s1 | s3 | s4 | s6 |
+|---|---|---|---|---|
+| T19 ZSTD silicon_u16 | 2.32 | 2.93 | 5.22 | **2.20** |
+| T19 ZSTD ceo2_u32    | 4.84 | 6.02 | 13.97 | **4.68** |
+| T18 LZ4 silicon_u16  | 1.29 | 1.82 | 3.87 | **1.25** |
+| T18 LZ4 ceo2_u32     | 2.93 | 3.84 | 11.94 | **2.81** |
+| T17 t+p silicon lz4_56k / zstd_248k | 1.22 / 1.33 | 1.76 / 1.95 | 3.81 / 4.26 | **1.18 / 1.23** |
+| T17 t+p ceo2 lz4_56k / zstd_248k    | 2.13 / 2.54 | 3.05 / 3.63 | 11.17 / 11.67 | **2.00 / 2.31** |
+
+| BitShuffleEncode (us/call) | s1 | s3 | s4 | s6 |
+|---|---|---|---|---|
+| silicon zstd | 486 | 616 | 3442 | **425** |
+| silicon lz4  | 428 | 576 | 3045 | **399** |
+| ceo2 zstd    | 1164 | 1273 | 10333 | **1008** |
+| ceo2 lz4     | 999 | 1219 | 10083 | **891** |
+
+- 898f177's PacParse revert works (back to step-1 speed). Its ballot BitShuffleEncode was 7-9x
+  slower on sm_89: one ballot per bit plane, results stored by lane 0 only.
+- Rework (one code path for all cards): aligned blocks with elemSize <= 4 go through 4 KB per-warp
+  tiles: coalesced 32-bit loads into groupshared (XOR swizzle), each lane packs one 32-word row
+  (1 u32, 2 u16 or 4 u8 groups) and transposes it in registers (bu_transpose32), every lane
+  stores its plane words with coalesced 32-bit stores. The rest (end of block after the last
+  tile, unaligned blocks or plane sizes, u64) uses step 1's thread-per-group bse_transpose_group.
+- Two traps found on the way:
+  1. slangc wraps loops in a function that uses wave intrinsics in active-mask tracking and
+     drops `[unroll]`, so a[32] went to local memory (128 B stack frame on sm_89). The tile code
+     is therefore in a helper (bse_tiles) without wave ops, using block barriers.
+  2. A warp-per-group ballot fallback made the last block of each frame (plane size not a
+     multiple of 4, e.g. silicon 3357 B) the critical path: about 500 us of the 917 us kernel.
+- ptxas: 128 registers, 0 spills, 32.8 KB smem on both sm_89 and sm_61. slangc also compiles
+  it for SPIR-V and Metal. Not measured on sm_61 here.
+- Correctness: run_encode_stages (full), run_zstd_encode (matrix 35,271,603 B, unchanged),
+  run_lz4_encode, run_kernel_id, old libzstd round trips (12 OK), sbz test, sbz test-kernels
+  (30 PASS, 0 FAIL, 2 RETIRED), build-sm35 + build-fatbins: all pass. sbz gate --compare:
+  pass (--force-busy: an idle notebook holds 1.7 GB, GPU at 0%).
