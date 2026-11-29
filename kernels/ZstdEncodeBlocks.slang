@@ -542,7 +542,7 @@ void main(StructuredBuffer<uint8_t> inTransposed,
                 else
                 {
                     const uint32_t seg = (litCount + 3u) >> 2u;
-                    const uint32_t segStride = seg + 16u;
+                    const uint32_t segStride = ((seg * 11u + 7u) >> 3u) + 16u;
                     gsShared[0] = 3u; // trigger 4-stream parallel encode
                     gsShared[8] = litBase;
                     gsShared[9] = slotBase + p + hdrBytes + wBytes + 6u;

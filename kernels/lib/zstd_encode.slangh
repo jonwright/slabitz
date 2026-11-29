@@ -241,9 +241,11 @@ void zstd_of_code(uint32_t offsetValue, out uint32_t code, out uint32_t extraBit
 
 // Normalize symbol counts to sum to (1 << tableLog), using -1 for low-prob symbols.
 // Requires numNonzero <= (1 << tableLog) and total > 0.
-void zstd_fse_normalize(uint32_t counts[64], int32_t norm[64],
+void zstd_fse_normalize(uint32_t counts[64], out int32_t norm[64],
                         uint32_t maxSym, uint32_t total, uint32_t tableLog)
 {
+    for (uint32_t i = 0u; i < 64u; ++i)
+        norm[i] = 0;
     const uint32_t tableSize = 1u << tableLog;
     const uint32_t lowThresh = total >> tableLog;
     const uint32_t lowOne = (total * 3u) >> (tableLog + 1u);
@@ -670,6 +672,7 @@ void zstd_build_huffman(uint32_t hist[256], uint32_t maxBitsLimit,
             nodeWeight[idx] = nodeWeight[a] + nodeWeight[b];
             leftChild[idx] = a;
             rightChild[idx] = b;
+            q2End += 1u;
         }
 
         const uint32_t root = 2u * n - 2u;

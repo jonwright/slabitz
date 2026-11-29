@@ -505,6 +505,6 @@ static const sbz_kinfo sbz_kernel_table[SBZK_COUNT] = {
 
 /* Build ID of the kernel set this library was generated with; a kernel
  * directory must carry the same ID in its sbz_kernels.id file. */
-#define SBZ_KERNELS_ID "181e1fe2a3fa42c5"
+#define SBZ_KERNELS_ID "c26c393c304ee68f"
 
 #endif /* SBZ_KERNELS_GEN_H */

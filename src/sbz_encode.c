@@ -417,7 +417,7 @@ static int encode_device_async_common(sbz_ectx *ec, int codec, uint32_t elem_siz
 
     seq_stride = block_bytes / 4u + max_pieces + 2u;
     if (codec == SBZ_ENC_CODEC_ZSTD) {
-        slot_stride = block_bytes + 3u * max_pieces + 512u;
+        slot_stride = block_bytes + (block_bytes >> 1u) + 3u * max_pieces + 512u;
         lit_scratch_stride = (block_bytes < ZSTD_BLOCKSIZE_MAX) ? block_bytes : ZSTD_BLOCKSIZE_MAX;
     } else {
         slot_stride = block_bytes + block_bytes / 255u + 16u;
