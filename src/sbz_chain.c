@@ -3071,9 +3071,7 @@ int sbz_bshuf_encode_device(sbz_ctx *ctx, int codec, uint32_t elem_size,
     int rc;
     if (!ctx || !ctx->dc)
         return SBZ_ERR_ARGS;
-    if (codec == SBZ_CODEC_ZSTD)
-        return SBZ_ERR_UNSUPPORTED;
-    if (codec != SBZ_CODEC_LZ4)
+    if (codec != SBZ_CODEC_LZ4 && codec != SBZ_CODEC_ZSTD)
         return SBZ_ERR_ARGS;
     if (!ctx->ec) {
         ctx->ec = sbz_ectx_create(ctx->dc->be, 0);
@@ -3081,9 +3079,14 @@ int sbz_bshuf_encode_device(sbz_ctx *ctx, int codec, uint32_t elem_size,
             return SBZ_ERR_NOMEM;
     }
     ctx->last_was_encode = 1;
-    rc = sbz_ectx_encode_lz4_device_async(ctx->ec, elem_size, block_bytes, dev_src,
-                                          nframes, frame_bytes, dev_dst, dst_capacity,
-                                          dev_chunk_offs, stream);
+    if (codec == SBZ_CODEC_ZSTD)
+        rc = sbz_ectx_encode_zstd_device_async(ctx->ec, elem_size, block_bytes, dev_src,
+                                               nframes, frame_bytes, dev_dst, dst_capacity,
+                                               dev_chunk_offs, stream);
+    else
+        rc = sbz_ectx_encode_lz4_device_async(ctx->ec, elem_size, block_bytes, dev_src,
+                                              nframes, frame_bytes, dev_dst, dst_capacity,
+                                              dev_chunk_offs, stream);
     if (rc == SBZ_OK && nframes > 0u)
         ctx->pending_encode = 1;
     return rc;

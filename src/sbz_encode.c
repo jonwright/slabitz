@@ -23,6 +23,7 @@ struct sbz_ectx {
     sbz_ebuf dev_transposed;
     sbz_ebuf dev_meta;
     sbz_ebuf dev_seqs;
+    sbz_ebuf dev_lit_scratch;
     sbz_ebuf dev_slots;
     sbz_ebuf dev_blk_sizes;
     sbz_ebuf dev_blk_offs;
@@ -173,6 +174,7 @@ void sbz_ectx_destroy(sbz_ectx *ec)
         if (ec->dev_transposed.ptr) ec->be->ops->free(ec->be, ec->dev_transposed.ptr);
         if (ec->dev_meta.ptr) ec->be->ops->free(ec->be, ec->dev_meta.ptr);
         if (ec->dev_seqs.ptr) ec->be->ops->free(ec->be, ec->dev_seqs.ptr);
+        if (ec->dev_lit_scratch.ptr) ec->be->ops->free(ec->be, ec->dev_lit_scratch.ptr);
         if (ec->dev_slots.ptr) ec->be->ops->free(ec->be, ec->dev_slots.ptr);
         if (ec->dev_blk_sizes.ptr) ec->be->ops->free(ec->be, ec->dev_blk_sizes.ptr);
         if (ec->dev_blk_offs.ptr) ec->be->ops->free(ec->be, ec->dev_blk_offs.ptr);
@@ -376,14 +378,15 @@ int sbz_ectx_transpose_and_parse(sbz_ectx *ec, const void *host_src,
                                                elem_size, block_bytes, codec, narrow);
 }
 
-int sbz_ectx_encode_lz4_device_async(sbz_ectx *ec, uint32_t elem_size,
-                                     uint32_t block_bytes, uint64_t dev_src,
-                                     uint32_t nframes, uint64_t frame_bytes,
-                                     uint64_t dev_dst, uint64_t dst_capacity,
-                                     uint64_t dev_chunk_offs, void *stream)
+static int encode_device_async_common(sbz_ectx *ec, int codec, uint32_t elem_size,
+                                      uint32_t block_bytes, uint64_t dev_src,
+                                      uint32_t nframes, uint64_t frame_bytes,
+                                      uint64_t dev_dst, uint64_t dst_capacity,
+                                      uint64_t dev_chunk_offs, void *stream)
 {
     uint64_t total_bytes_64;
     uint32_t blocks_per_frame, nblocks, plane, piece, max_pieces, seq_stride, slot_stride;
+    uint32_t lit_scratch_stride = 0u;
     uint32_t ps_tg, ps_groups, narrow;
     const char *env_narrow;
     void *stg = NULL;
@@ -413,7 +416,12 @@ int sbz_ectx_encode_lz4_device_async(sbz_ectx *ec, uint32_t elem_size,
         return fail(ec, SBZ_ERR_LIMIT, "max_pieces %u > %u", max_pieces, ENC_MAX_PIECES);
 
     seq_stride = block_bytes / 4u + max_pieces + 2u;
-    slot_stride = block_bytes + block_bytes / 255u + 16u;
+    if (codec == SBZ_ENC_CODEC_ZSTD) {
+        slot_stride = block_bytes + 3u * max_pieces + 512u;
+        lit_scratch_stride = (block_bytes < ZSTD_BLOCKSIZE_MAX) ? block_bytes : ZSTD_BLOCKSIZE_MAX;
+    } else {
+        slot_stride = block_bytes + block_bytes / 255u + 16u;
+    }
     blocks_per_frame = (uint32_t)((frame_bytes + block_bytes - 1u) / block_bytes);
     nblocks = nframes * blocks_per_frame;
     ps_tg = sbz_kernel_table[SBZK_PrefixSum].block_x;
@@ -431,6 +439,8 @@ int sbz_ectx_encode_lz4_device_async(sbz_ectx *ec, uint32_t elem_size,
     if (ensure_buf(ec, &ec->dev_transposed, (size_t)total_bytes_64) != SBZ_OK ||
         ensure_buf(ec, &ec->dev_meta, (size_t)nblocks * sizeof(sbz_enc_block_meta)) != SBZ_OK ||
         ensure_buf(ec, &ec->dev_seqs, (size_t)nblocks * seq_stride * sizeof(sbz_enc_seq)) != SBZ_OK ||
+        (codec == SBZ_ENC_CODEC_ZSTD &&
+         ensure_buf(ec, &ec->dev_lit_scratch, (size_t)nblocks * lit_scratch_stride) != SBZ_OK) ||
         ensure_buf(ec, &ec->dev_slots, (size_t)nblocks * slot_stride) != SBZ_OK ||
         ensure_buf(ec, &ec->dev_blk_sizes, (size_t)nblocks * sizeof(uint32_t)) != SBZ_OK ||
         ensure_buf(ec, &ec->dev_blk_offs, (size_t)nblocks * sizeof(uint32_t)) != SBZ_OK ||
@@ -477,15 +487,32 @@ int sbz_ectx_encode_lz4_device_async(sbz_ectx *ec, uint32_t elem_size,
         const sbz_devptr bptrs[] = { ec->dev_transposed.ptr, ec->dev_meta.ptr, ec->dev_seqs.ptr };
         const size_t bbytes[] = { ec->dev_transposed.bytes, ec->dev_meta.bytes, ec->dev_seqs.bytes };
         const char *snames[] = { "elemSize", "codec", "seqStride", "numBlocks", "tgOffset" };
-        const uint32_t svals[] = { elem_size, SBZ_ENC_CODEC_LZ4, seq_stride, nblocks, 0u };
+        const uint32_t svals[] = { elem_size, (uint32_t)codec, seq_stride, nblocks, 0u };
         rc = launch_checked(ec, SBZK_PacParse, nblocks,
                             bnames, bptrs, bbytes, 3, snames, svals, 5);
         if (rc != SBZ_OK)
             return rc;
     }
 
-    /* 3. Lz4EncodeBlocks */
-    {
+    /* 3. Block encoder */
+    if (codec == SBZ_ENC_CODEC_ZSTD) {
+        const char *bnames[] = { "inTransposed", "inMeta", "inoutSeqs", "inoutLitScratch",
+                                 "outSlots", "outBlockSizes", "outRecSizes" };
+        const sbz_devptr bptrs[] = { ec->dev_transposed.ptr, ec->dev_meta.ptr, ec->dev_seqs.ptr,
+                                     ec->dev_lit_scratch.ptr, ec->dev_slots.ptr,
+                                     ec->dev_blk_sizes.ptr, ec->dev_blk_offs.ptr };
+        const size_t bbytes[] = { ec->dev_transposed.bytes, ec->dev_meta.bytes, ec->dev_seqs.bytes,
+                                  ec->dev_lit_scratch.bytes, ec->dev_slots.bytes,
+                                  ec->dev_blk_sizes.bytes, ec->dev_blk_offs.bytes };
+        const char *snames[] = { "elemSize", "seqStride", "slotStride", "litScratchStride",
+                                 "blocksPerFrame", "numBlocks", "tgOffset" };
+        const uint32_t svals[] = { elem_size, seq_stride, slot_stride, lit_scratch_stride,
+                                   blocks_per_frame, nblocks, 0u };
+        rc = launch_checked(ec, SBZK_ZstdEncodeBlocks, nblocks,
+                            bnames, bptrs, bbytes, 7, snames, svals, 7);
+        if (rc != SBZ_OK)
+            return rc;
+    } else {
         const char *bnames[] = { "inTransposed", "inMeta", "inSeqs",
                                  "outSlots", "outBlockSizes", "outRecSizes" };
         const sbz_devptr bptrs[] = { ec->dev_transposed.ptr, ec->dev_meta.ptr, ec->dev_seqs.ptr,
@@ -552,6 +579,28 @@ int sbz_ectx_encode_lz4_device_async(sbz_ectx *ec, uint32_t elem_size,
     ec->seq_stride = seq_stride;
     ec->total_bytes = (size_t)total_bytes_64;
     return SBZ_OK;
+}
+
+int sbz_ectx_encode_lz4_device_async(sbz_ectx *ec, uint32_t elem_size,
+                                     uint32_t block_bytes, uint64_t dev_src,
+                                     uint32_t nframes, uint64_t frame_bytes,
+                                     uint64_t dev_dst, uint64_t dst_capacity,
+                                     uint64_t dev_chunk_offs, void *stream)
+{
+    return encode_device_async_common(ec, SBZ_ENC_CODEC_LZ4, elem_size, block_bytes,
+                                      dev_src, nframes, frame_bytes,
+                                      dev_dst, dst_capacity, dev_chunk_offs, stream);
+}
+
+int sbz_ectx_encode_zstd_device_async(sbz_ectx *ec, uint32_t elem_size,
+                                      uint32_t block_bytes, uint64_t dev_src,
+                                      uint32_t nframes, uint64_t frame_bytes,
+                                      uint64_t dev_dst, uint64_t dst_capacity,
+                                      uint64_t dev_chunk_offs, void *stream)
+{
+    return encode_device_async_common(ec, SBZ_ENC_CODEC_ZSTD, elem_size, block_bytes,
+                                      dev_src, nframes, frame_bytes,
+                                      dev_dst, dst_capacity, dev_chunk_offs, stream);
 }
 
 int sbz_ectx_wait_encode(sbz_ectx *ec)
