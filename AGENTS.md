@@ -239,3 +239,9 @@ After updating `BitShuffleEncode`, `PacParse`, `ZstdEncodeBlocks`, and `ChunkCom
 **Done 2026-11-29:** the L40S results for that request, measured step by step (c2ee867 baseline,
 9bf77f4, 12f6d3c and 8b868bc), are in `docs/dev/reports/T19-L40S-steps.md`. In short: step 1 is the
 fastest on the L40S; step 2's `BitShuffleEncode` and `PacParse` scan changes are slower there.
+
+**Pending L40S re-check (`SBZ_KERNELS_ID` `b366ce4d763dbbfa`):** reverted the 128B `PacParse` scan and
+replaced `BitShuffleEncode` with a 256-thread / 4 KB smem / 48-reg `WaveActiveBallot` transpose
+(keeping step 1, step 2's `ZstdEncodeBlocks` FSE cleanup, and step 3's 8B `SbzEncSeq`). Re-run
+`sbz build`, `sbz build-sm35 && sbz build-fatbins`, `--bench`, `SLABITZ_PROFILE=1`, `sbz test`,
+`sbz test-kernels`, and `sbatch bench/gate.sbatch --compare` on an idle L40S.

@@ -223,15 +223,6 @@ uint32_t pac_match_len_warp(StructuredBuffer<uint8_t> buf, uint32_t base,
     return end - a;
 }
 
-uint32_t pac_eq4_mask(uint32_t a, uint32_t b)
-{
-    const uint32_t d = a ^ b;
-    return (((d & 0x000000ffu) == 0u) ? 1u : 0u) |
-           (((d & 0x0000ff00u) == 0u) ? 2u : 0u) |
-           (((d & 0x00ff0000u) == 0u) ? 4u : 0u) |
-           (((d & 0xff000000u) == 0u) ? 8u : 0u);
-}
-
 // Warp-parallel port of pac_parse.inl:parse() for one piece [from, to) with lit_in = 0.
 // All 32 lanes of the warp must execute together with identical arguments.
 void pac_parse_piece_warp(StructuredBuffer<uint8_t> buf, uint32_t base,
@@ -248,64 +239,6 @@ void pac_parse_piece_warp(StructuredBuffer<uint8_t> buf, uint32_t base,
     while (i < to)
     {
         const uint32_t left = to - i;
-        if (left >= 128u)
-        {
-            const uint32_t cur4 = bse_load_u32_le(buf, base + i + lane * 4u);
-            const uint32_t prevLane = WaveReadLaneAt(cur4, (lane > 0u) ? (lane - 1u) : 0u);
-            const uint32_t prevByte = (lane == 0u) ? uint32_t(buf[base + i - 1u]) : (prevLane >> 24u);
-            const uint32_t prev1_4 = (cur4 << 8u) | prevByte;
-            const uint32_t e1 = pac_eq4_mask(cur4, prev1_4);
-            uint32_t next_e1 = WaveReadLaneAt(e1, (lane < 31u) ? (lane + 1u) : 31u);
-            if (lane == 31u)
-                next_e1 = 0u;
-            const uint32_t m1_8 = e1 | (next_e1 << 4u);
-            const uint32_t c1_4 = m1_8 & (m1_8 >> 1u) & (m1_8 >> 2u) & (m1_8 >> 3u) & 0xfu;
-
-            uint32_t cp_4 = 0u;
-            if (plane > 0u)
-            {
-                const uint32_t prevp_4 = bse_load_u32_le(buf, base + i + lane * 4u - plane);
-                const uint32_t ep = pac_eq4_mask(cur4, prevp_4);
-                uint32_t next_ep = WaveReadLaneAt(ep, (lane < 31u) ? (lane + 1u) : 31u);
-                if (lane == 31u)
-                    next_ep = 0u;
-                const uint32_t mp_8 = ep | (next_ep << 4u);
-                cp_4 = mp_8 & (mp_8 >> 1u) & (mp_8 >> 2u) & (mp_8 >> 3u) & 0xfu;
-            }
-
-            const uint32_t anyC = WaveActiveBallot((c1_4 | cp_4) != 0u).x;
-            if (anyC == 0u)
-            {
-                i += 125u;
-                continue;
-            }
-
-            const uint32_t firstLane = firstbitlow(anyC);
-            const uint32_t lc1 = WaveReadLaneAt(c1_4, firstLane);
-            const uint32_t lcp = WaveReadLaneAt(cp_4, firstLane);
-            const uint32_t subB = firstbitlow(lc1 | lcp);
-            const uint32_t pos = i + firstLane * 4u + subB;
-            const uint32_t l1 = ((lc1 >> subB) & 1u) != 0u
-                ? pac_match_len_warp(buf, base, pos, pos - 1u, to, lane)
-                : 0u;
-            const uint32_t lp = ((lcp >> subB) & 1u) != 0u
-                ? pac_match_len_warp(buf, base, pos, pos - plane, to, lane)
-                : 0u;
-
-            const uint32_t ll = pos - litStart;
-            const uint32_t ml = (l1 >= lp) ? l1 : lp;
-            const uint32_t off = (l1 >= lp) ? 1u : plane;
-
-            if (lane == 0u)
-            {
-                outSeqs[seqOutBase + k] = sbz_seq_pack(ll, ml, off);
-            }
-            lits += ll;
-            k += 1u;
-            i = pos + ml;
-            litStart = i;
-            continue;
-        }
 
         const bool inRange = (lane < left);
         const uint8_t cur = inRange ? buf[base + i + lane] : 0u;
