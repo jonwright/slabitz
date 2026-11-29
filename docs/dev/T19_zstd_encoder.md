@@ -1,6 +1,6 @@
 # T19: zstd encoder (bitshuffle-zstd chunks on the GPU)
 
-Status: review (sm_61 done; L40S bench & gate pending)
+Status: done (2026-11-29); still to do: erratum-guard test, see reports/T19.md section 4
 Executor: Claude (entropy coders on the GPU; design-heavy)
 Depends on: T18 (encode API and compaction), T07 (version corpus tools),
 T08 (pac-zstd's floor result: the list of features that are unsafe for old

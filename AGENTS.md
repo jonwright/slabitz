@@ -65,7 +65,7 @@ Run every GPU test under `timeout`: a wave-divergence bug shows up as a hang.
 | Per-kernel Python scripts | every launcher calls `tests/kparams.check_args` (signatures parsed from `src/sbz_kernels_gen.h`) before launch; `sbz test-kernels` runs 22 scripts + 8 modes, 30 pass with nonzero compared counts, 2 retired (`run_parse_blocks`, `smoke_initfsetable`); `docs/dev/reports/T01.md` |
 | Performance regression gate | `bench/gate.py`: 164 cells, L40S baseline `bench/baselines/l40s.json` (node frcrg-gpu5l40s-01); `docs/dev/reports/T03.md`: T03 |
 | Open performance questions (T04) | L40S, `docs/dev/reports/T04.md`: pac 0.2.0 frames are 3.5% faster than 0.1 frames on the current kernel (rechecked 2026-11-27 on GTX 1050 Ti in `docs/dev/reports/T05.md`: `b840caa/0.1` 8218.0 us vs `main/0.2` 7700.5 us, -6.3% - "+30% ExecuteSequences" did not reproduce); CeO2 zstd time per frame falls with frames per call (1 -> 64: 5-9x), stock LZ4 with host input rises beyond 16 frames (host side, device input does not); fused LZ4 never slower (1.05-2.69x); b840caa made ExecuteSequences 8-19% slower on stock zstd with many plane repeats (wall +5-7%): not the views but per-match code in front of the byte loop in a latency-bound one-wave-per-frame kernel, no fix in the transform keeps the pac gains (T04a), left to T20; T20 closed without a fix (`docs/dev/reports/T20.md`) |
-| Compression | not started; LZ4 then zstd: T17-T19 |
+| Compression | bitshuffle-LZ4 and bitshuffle-zstd encoders on the GPU (`sbz_bshuf_encode_device`, `Decoder.encode`): LZ4 byte-identical to pac; zstd 0.78% smaller than pac over the 12-case matrix, decoded byte-exact by slabitz, hdf5plugin, check_rfc and libzstd 18d02cbf/1.4.7/1.5.2/1.6.0; L40S gate pass 2026-11-29; `docs/dev/reports/T17.md`, `T18.md`, `T19.md`, `T19-L40S-steps.md`; open: erratum-guard test (T19 report section 4) |
 | Agent environment | shared root `$SLABITZ_DEV_ROOT`: one env, shared data and kernel cache, one worktree per task (`dev-root`, `sbz`, `gpu-run`); `AGENT_START.md`, `docs/dev/reports/T-1.md` |
 | Synthetic data | fitted generator `tools/synth` (version 2), twins of the 8 real files, 36 extensions, 24 worst cases in `data/synth/current` (= `v2`); compare 250 of 256 checks pass (6 misses, all accepted by the maintainer: al2o3 x3 as known; hplc class 2-3 and eiger4m_u32 zstd 3 byte split as near enough), GPU decode time of 5 twin/real pairs within 5%; `docs/dev/reports/T00.md` |
 
@@ -223,31 +223,6 @@ kernel stops at the first fault, so that is not a proof. Do not decode
 untrusted data. Valid frames are memcheck-clean since T11a (literal slack).
 
 Out of scope for v1: dictionaries (rejected, UNSUPPORTED), GPU checksum verification
-(checksums are skipped). Compression is planned (T17-T19: LZ4 first, then
-zstd, the subset pac-zstd emits). Vulkan backend later (behind
+(checksums are skipped). Compression: bitshuffle-LZ4 and bitshuffle-zstd
+encoders on the GPU (T17-T19, the subset pac-zstd emits). Vulkan backend later (behind
 `src/sbz_backend.h`).
-
-## ESRF L40S measurements (T17-T19)
-
-The prior ESRF L40S results for T17-T19 are in `docs/dev/reports/T17-T19.md`.
-After updating `BitShuffleEncode`, `PacParse`, `ZstdEncodeBlocks`, and `ChunkCompact` (`SBZ_KERNELS_ID`
-`b10fbf2ae763a06a`), please re-run on an idle L40S (`gpu-run` / Slurm):
-1. `sbz build` (rebuild `sm_89` kernels + `libslabitz.so`) and `sbz build-sm35 && sbz build-fatbins`.
-2. `--bench` for `tests/run_encode_stages.py`, `tests/run_lz4_encode.py`, `tests/run_zstd_encode.py`, plus `SLABITZ_PROFILE=1` stage breakdown for `silicon_u16` (248k ZSTD & 56k LZ4) and `ceo2_u32` (248k ZSTD & 56k LZ4).
-3. `tests/run_zstd_encode.py`, `sbz test`, `sbz test-kernels`, and `sbatch bench/gate.sbatch --compare`.
-
-**Done 2026-11-29:** the L40S results for that request, measured step by step (c2ee867 baseline,
-9bf77f4, 12f6d3c and 8b868bc), are in `docs/dev/reports/T19-L40S-steps.md`. In short: step 1 is the
-fastest on the L40S; step 2's `BitShuffleEncode` and `PacParse` scan changes are slower there.
-
-**Pending L40S re-check (`SBZ_KERNELS_ID` `b366ce4d763dbbfa`):** reverted the 128B `PacParse` scan and
-replaced `BitShuffleEncode` with a 256-thread / 4 KB smem / 48-reg `WaveActiveBallot` transpose
-(keeping step 1, step 2's `ZstdEncodeBlocks` FSE cleanup, and step 3's 8B `SbzEncSeq`). Re-run
-`sbz build`, `sbz build-sm35 && sbz build-fatbins`, `--bench`, `SLABITZ_PROFILE=1`, `sbz test`,
-`sbz test-kernels`, and `sbatch bench/gate.sbatch --compare` on an idle L40S.
-
-**Done 2026-11-29:** measured on the L40S: the PacParse revert works, but the ballot
-`BitShuffleEncode` was 7-9x slower there. It was replaced by a tiled register-transpose kernel
-(`SBZ_KERNELS_ID` `250edd9490db0628`, one code path for all cards) that is faster than step 1 on
-the L40S; see "Step 4" in `docs/dev/reports/T19-L40S-steps.md`. Still to do: re-run the `sm_61`
-`--bench` and `SLABITZ_PROFILE=1` with it.
