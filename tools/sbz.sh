@@ -264,6 +264,9 @@ cmd_test() {
     run_t tests/run_unshuffle_warp.py
     run_t tests/run_synth_decode.py
     run_t tests/run_pac_fixtures.py
+    run_t tests/run_encode_stages.py
+    run_t tests/run_lz4_encode.py
+    run_t tests/run_zstd_encode.py
     echo "sbz test: all passed"
 }
 

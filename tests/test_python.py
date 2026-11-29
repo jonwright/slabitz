@@ -411,3 +411,62 @@ def test_corrupt_zstd_256k_batch_preserves_last_chunk():
             for idx in (0, 2, 3):
                 assert np.array_equal(got[idx], ref[idx]), (fname, mode, idx)
         print("%s corrupt-batch regression (magic + len): d_err=[0, -5, 0, 0], frames 0/2/3 exact" % fname)
+
+
+def _h5_decode_chunk(chunk_bytes, shape, dtype, codec, block_bytes):
+    e = np.dtype(dtype).itemsize
+    cname = "lz4" if codec == slabitz.LZ4 else "zstd"
+    with h5py.File("mem_py_enc.h5", "w", driver="core", backing_store=False) as f:
+        ds = f.create_dataset(
+            "d", shape=shape, dtype=dtype, chunks=shape,
+            **hdf5plugin.Bitshuffle(nelems=block_bytes // e, cname=cname)
+        )
+        ds.id.write_direct_chunk((0,) * len(shape), chunk_bytes)
+        return ds[:]
+
+
+@pytest.mark.gpu
+def test_encode_python_api():
+    rng = np.random.default_rng(1902)
+    with slabitz.Decoder(device=0) as dec:
+        # Independent hdf5plugin decode for single/batch, tails, constant, incompressible
+        for cname, blk in ((slabitz.LZ4, 8192), (slabitz.ZSTD, 8192)):
+            fr_tail = rng.integers(0, 200, size=(20005,), dtype=np.uint16)
+            fr_const = np.full((16384,), 42, dtype=np.uint16)
+            fr_incomp = rng.integers(0, 65536, size=(16384,), dtype=np.uint16)
+
+            c_single = dec.encode(fr_tail, codec=cname, block_bytes=blk)
+            got_single = _h5_decode_chunk(c_single, fr_tail.shape, fr_tail.dtype, cname, blk)
+            assert np.array_equal(got_single, fr_tail)
+
+            batch = [fr_const, fr_incomp]
+            chunks = dec.encode(batch, codec=cname, block_bytes=blk)
+            assert len(chunks) == 2
+            for want, ch in zip(batch, chunks):
+                got = _h5_decode_chunk(ch, want.shape, want.dtype, cname, blk)
+                assert np.array_equal(got, want)
+
+        # CF-06.1: reject bytes / bytearray / memoryview / str / non-ndarray items
+        for bad in (b"1234", bytearray(b"1234"), memoryview(b"1234"), "1234", [b"1234"]):
+            with pytest.raises(TypeError):
+                dec.encode(bad)
+
+        # CF-06.10: encode_bound raises ValueError on invalid args
+        for args in ((3, 8192, 1, 16384), (2, 8192, 0, 16384), (2, 8192, -1, 16384), (2, 8192, 1, 0)):
+            with pytest.raises(ValueError):
+                slabitz.encode_bound(*args)
+
+        # CF-06.2 & CF-06.3: encode_device raw dst without dst_capacity & short src
+        d_src = drv.empty((1024,), np.uint16)
+        d_dst = drv.empty((65536,), np.uint8)
+        with pytest.raises(ValueError):
+            dec.encode_device(d_src, d_dst.ptr, nframes=1, block_bytes=8192)
+        with pytest.raises(ValueError):
+            dec.encode_device(d_src, d_dst, nframes=2, frame_bytes=2048, block_bytes=8192)
+
+        # CF-06.3: decode_device chunk span exceeding src
+        d_csrc = drv.empty((64,), np.uint8)
+        d_cout = drv.empty((1024,), np.uint16)
+        geom = slabitz.Geom(2, 2048, 8192)
+        with pytest.raises(ValueError):
+            dec.decode_device(d_csrc, [0], [128], d_cout, codec=slabitz.ZSTD, geom=geom)

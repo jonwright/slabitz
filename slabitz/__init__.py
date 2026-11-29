@@ -91,12 +91,23 @@ def encode_bound(elem_size, block_bytes, nframes, frame_bytes):
     """Return worst-case compressed output buffer size in bytes for `nframes`."""
     if not isinstance(elem_size, (int, np.integer)):
         elem_size = np.dtype(elem_size).itemsize
+    elem_i = int(elem_size)
+    blk_i = int(block_bytes)
+    nf_i = int(nframes)
+    fb_i = int(frame_bytes)
+    if elem_i not in (1, 2, 4, 8):
+        raise ValueError("elem_size must be 1, 2, 4, or 8, got %d" % elem_i)
+    if blk_i <= 0 or blk_i > 0xFFFFFFFF:
+        raise ValueError("block_bytes out of range: %d" % blk_i)
+    if nf_i <= 0 or nf_i > 0xFFFFFFFF:
+        raise ValueError("nframes out of range: %d" % nf_i)
+    if fb_i <= 0:
+        raise ValueError("frame_bytes must be > 0, got %d" % fb_i)
     lib = _lib.load_library()
-    return int(
-        lib.sbz_bshuf_encode_bound(
-            int(elem_size), int(block_bytes), int(nframes), int(frame_bytes)
-        )
-    )
+    res = int(lib.sbz_bshuf_encode_bound(elem_i, blk_i, nf_i, fb_i))
+    if res == 0:
+        raise ValueError("invalid encode_bound arguments (elem_size=%d, block_bytes=%d, nframes=%d, frame_bytes=%d)" % (elem_i, blk_i, nf_i, fb_i))
+    return res
 
 
 def _as_u8_view(buf):
@@ -287,14 +298,20 @@ class Decoder(object):
         src_ptr, _src_bytes = _cai_ptr_nbytes(src, "src", writable=False)
         dst_ptr, dst_cap = _cai_ptr_nbytes(out, "out", writable=True)
 
-        offs = np.asarray(offsets, dtype=np.uint64).ravel()
-        lens = np.asarray(lengths, dtype=np.uint64).ravel()
+        offs_raw = np.asarray(offsets)
+        lens_raw = np.asarray(lengths)
+        if np.any(offs_raw < 0) or np.any(lens_raw < 0):
+            raise ValueError("offsets and lengths must be non-negative")
+        offs = np.asarray(offs_raw, dtype=np.uint64).ravel()
+        lens = np.asarray(lens_raw, dtype=np.uint64).ravel()
         if offs.shape[0] != lens.shape[0]:
             raise ValueError(
                 "offsets (%d) and lengths (%d) must have the same length"
                 % (offs.shape[0], lens.shape[0])
             )
         n = int(offs.shape[0])
+        if n > 0 and (np.any(offs > _src_bytes) or np.any(lens > _src_bytes - offs)):
+            raise ValueError("chunk span exceeds src buffer (%d bytes)" % _src_bytes)
 
         err_ptr = 0
         if err is not None:
@@ -552,6 +569,7 @@ class Decoder(object):
         nframes=1,
         frame_bytes=None,
         stream=None,
+        dst_capacity=None,
     ):
         """Queue GPU bitshuffle-LZ4 or -ZSTD encode of `nframes` device frames without syncing."""
         if not self._ctx:
@@ -560,30 +578,48 @@ class Decoder(object):
         c_codec = _coerce_codec(codec)
         if not block_bytes:
             block_bytes = 57344 if c_codec == LZ4 else 253952
+        blk_i = int(block_bytes)
+        if blk_i <= 0 or blk_i > 0xFFFFFFFF:
+            raise ValueError("block_bytes out of range: %d" % blk_i)
 
         nframes_i = int(nframes)
+        if nframes_i <= 0 or nframes_i > 0xFFFFFFFF:
+            raise ValueError("nframes out of range: %d" % nframes_i)
+
         if isinstance(src, (int, np.integer)):
             src_ptr = int(src)
             if elem_size is None or frame_bytes is None:
                 raise ValueError("elem_size and frame_bytes are required when src is a raw pointer")
+            fb_i = int(frame_bytes)
+            if fb_i <= 0:
+                raise ValueError("frame_bytes must be > 0, got %d" % fb_i)
         else:
             src_ptr, src_bytes = _cai_ptr_nbytes(src, "src", writable=False)
             if elem_size is None:
                 elem_size = np.dtype(src.__cuda_array_interface__["typestr"]).itemsize
             if frame_bytes is None:
-                if nframes_i <= 0 or (src_bytes % nframes_i) != 0:
+                if (src_bytes % nframes_i) != 0:
                     raise ValueError("src bytes (%d) not divisible by nframes (%d)" % (src_bytes, nframes_i))
-                frame_bytes = src_bytes // nframes_i
+                fb_i = src_bytes // nframes_i
+            else:
+                fb_i = int(frame_bytes)
+            if fb_i <= 0:
+                raise ValueError("frame_bytes must be > 0, got %d" % fb_i)
+            if src_bytes < nframes_i * fb_i:
+                raise ValueError("src (%d bytes) smaller than %d frames * %d bytes" % (src_bytes, nframes_i, fb_i))
 
         if isinstance(dst, (int, np.integer)):
             dst_ptr = int(dst)
-            dst_cap = int(
-                self._lib.sbz_bshuf_encode_bound(
-                    int(elem_size), int(block_bytes), nframes_i, int(frame_bytes)
-                )
-            )
+            if dst_capacity is None or int(dst_capacity) <= 0:
+                raise ValueError("dst_capacity > 0 is required when dst is a raw pointer")
+            dst_cap = int(dst_capacity)
         else:
             dst_ptr, dst_cap = _cai_ptr_nbytes(dst, "dst", writable=True)
+            if dst_capacity is not None:
+                req_cap = int(dst_capacity)
+                if req_cap <= 0 or req_cap > dst_cap:
+                    raise ValueError("dst_capacity (%d) out of range for dst (%d bytes)" % (req_cap, dst_cap))
+                dst_cap = req_cap
 
         if chunk_offs is None:
             offs_ptr = 0
@@ -603,10 +639,10 @@ class Decoder(object):
             self._ctx,
             c_codec,
             int(elem_size),
-            int(block_bytes),
+            blk_i,
             src_ptr,
             nframes_i,
-            int(frame_bytes),
+            fb_i,
             dst_ptr,
             int(dst_cap),
             offs_ptr,
@@ -625,10 +661,20 @@ class Decoder(object):
         if not self._ctx:
             raise SlabitzError("Decoder is closed")
 
+        if isinstance(frames, (bytes, bytearray, memoryview, str)):
+            raise TypeError("frames must be an ndarray or a sequence of ndarrays, not %s" % type(frames).__name__)
+
         single = isinstance(frames, np.ndarray)
-        arrs = [np.ascontiguousarray(frames)] if single else [np.ascontiguousarray(f) for f in frames]
-        if not arrs:
-            raise ValueError("frames must not be empty")
+        if single:
+            arrs = [np.ascontiguousarray(frames)]
+        else:
+            items = list(frames)
+            if not items:
+                raise ValueError("frames must not be empty")
+            for f in items:
+                if not isinstance(f, np.ndarray):
+                    raise TypeError("each frame must be a numpy.ndarray, got %s" % type(f).__name__)
+            arrs = [np.ascontiguousarray(f) for f in items]
         dt = arrs[0].dtype
         fb = arrs[0].nbytes
         if any(a.dtype != dt or a.nbytes != fb for a in arrs):
@@ -657,6 +703,7 @@ class Decoder(object):
             block_bytes=block_bytes,
             nframes=nframes,
             frame_bytes=fb,
+            dst_capacity=bound,
         )
         self.wait()
 

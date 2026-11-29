@@ -2894,6 +2894,7 @@ int sbz_bshuf_decode_device(sbz_ctx *ctx, int codec, const sbz_bshuf_geom *geom,
     int rc;
     if (!ctx || !ctx->dc || !geom || !dev_src || !chunks || n == 0 || !dev_dst)
         return SBZ_ERR_ARGS;
+    ctx->last_was_encode = 0;
     if (codec != SBZ_CODEC_LZ4 && codec != SBZ_CODEC_ZSTD)
         return fail(ctx->dc, SBZ_ERR_ARGS, "unknown codec %d", codec);
     dc = ctx->dc;
@@ -2947,6 +2948,7 @@ int sbz_bshuf_decode(sbz_ctx *ctx, int codec, uint32_t elem_size, const void *ho
     int rc;
     if (!ctx || !ctx->dc || !host_src || !chunks || n == 0 || !dev_dst)
         return SBZ_ERR_ARGS;
+    ctx->last_was_encode = 0;
     if (codec != SBZ_CODEC_LZ4 && codec != SBZ_CODEC_ZSTD)
         return fail(ctx->dc, SBZ_ERR_ARGS, "unknown codec %d", codec);
     dc = ctx->dc;
@@ -3001,6 +3003,7 @@ int sbz_zstd_decode(sbz_ctx *ctx, const void *host_src, size_t src_size, uint64_
     int rc;
     if (!ctx || !ctx->dc || !host_src || src_size == 0 || !dev_dst)
         return SBZ_ERR_ARGS;
+    ctx->last_was_encode = 0;
     dc = ctx->dc;
 
     dc->stage_slot = (dc->stage_slot + 1) & 3;
@@ -3094,13 +3097,25 @@ int sbz_bshuf_encode_device(sbz_ctx *ctx, int codec, uint32_t elem_size,
 
 int sbz_ctx_wait(sbz_ctx *ctx)
 {
+    int had_enc, rc_enc = SBZ_OK, rc_dec = SBZ_OK;
     if (!ctx || !ctx->dc)
         return SBZ_ERR_ARGS;
-    if (ctx->pending_encode) {
+    had_enc = ctx->pending_encode;
+    if (had_enc) {
         ctx->pending_encode = 0;
-        return sbz_ectx_wait_encode(ctx->ec);
+        rc_enc = sbz_ectx_wait_encode(ctx->ec);
     }
-    return sbz_dctx_wait(ctx->dc);
+    if (!had_enc || ctx->dc->pending)
+        rc_dec = sbz_dctx_wait(ctx->dc);
+    if (rc_enc != SBZ_OK) {
+        ctx->last_was_encode = 1;
+        return rc_enc;
+    }
+    if (rc_dec != SBZ_OK) {
+        ctx->last_was_encode = 0;
+        return rc_dec;
+    }
+    return SBZ_OK;
 }
 
 int sbz_ctx_query(sbz_ctx *ctx)
