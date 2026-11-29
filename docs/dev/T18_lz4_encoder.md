@@ -1,6 +1,6 @@
 # T18: LZ4 encoder (bitshuffle-LZ4 chunks on the GPU)
 
-Status: todo
+Status: review (sm_61 done; L40S bench & gate pending)
 Executor: worker (DeepSeek), once T17's data contract is merged; Claude
 reviews and owns the compaction kernel if the worker struggles
 Depends on: T17
