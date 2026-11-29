@@ -45,7 +45,7 @@ jobs:
         run: |
           python3 -m venv /tmp/wheel-test
           /tmp/wheel-test/bin/pip install --quiet --no-deps dist/*x86_64.whl
-          PYTHONPATH=/tmp/wheel-test/lib/python3.12/site-packages pixi run python3 -c "import slabitz; assert slabitz.version() == slabitz.__version__; print('slabitz', slabitz.__version__)"
+          PYTHONSAFEPATH=1 PYTHONPATH=/tmp/wheel-test/lib/python3.12/site-packages pixi run python3 -c "import slabitz; assert '/tmp/wheel-test' in slabitz.__file__, slabitz.__file__; assert slabitz.version() == slabitz.__version__; print('slabitz', slabitz.__version__)"
           PYTHONPATH=/tmp/wheel-test/lib/python3.12/site-packages pixi run python3 -m pytest tests/test_python.py -k test_codec_and_geom -v
       - name: Set up QEMU for ppc64le
         uses: docker/setup-qemu-action@v3

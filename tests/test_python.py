@@ -21,7 +21,10 @@ if ROOT not in sys.path:
 sys.path.insert(0, os.path.join(ROOT, "tests"))
 
 import slabitz  # noqa: E402
-from slabitz import _backend_drv as drv  # noqa: E402
+try:
+    from slabitz import _backend_drv as drv  # noqa: E402
+except ImportError:
+    drv = None
 from run_bshuf_chain import data_required, find_chunked  # noqa: E402
 
 PAC_DIR = os.path.join(ROOT, "data", "pac")
