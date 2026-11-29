@@ -1,0 +1,10 @@
+/* Widens the content column on large screens.
+
+   The Material theme caps the whole page (sidebar + content) at 61rem
+   (~976 px) via .md-grid, which leaves wide empty margins on a big
+   monitor. Raise the ceiling so the central column gets the space.
+   Tune the value to taste: 78rem is comfortable, 100rem is near-full width.
+*/
+.md-grid {
+  max-width: 90rem;
+}
