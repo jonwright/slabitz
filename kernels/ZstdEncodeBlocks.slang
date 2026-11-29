@@ -950,11 +950,11 @@ void main(StructuredBuffer<uint8_t> inTransposed,
                     for (uint32_t q = sStart; q <= dIdx; ++q)
                     {
                         const SbzEncSeq s = inoutSeqs[seqBase + q];
-                        const uint32_t ll = s.litLen;
+                        const uint32_t ll = sbz_seq_lit(s);
                         for (uint32_t k = 0u; k < ll; ++k)
                             outSlots[subSlotBase + pAfterLit + lp + k] = inTransposed[meta.outByteOff + ip + k];
                         lp += ll;
-                        ip += ll + s.matchLen;
+                        ip += ll + sbz_seq_ml(s);
                     }
                 }
                 pAfterLit += litCount;
@@ -985,7 +985,7 @@ void main(StructuredBuffer<uint8_t> inTransposed,
             for (uint32_t q = sStart; q <= dIdx; ++q)
             {
                 const SbzEncSeq s = inoutSeqs[seqBase + q];
-                const uint32_t ll = s.litLen;
+                const uint32_t ll = sbz_seq_lit(s);
                 for (uint32_t k = t; k < ll; k += 32u)
                 {
                     const uint8_t v = inTransposed[meta.outByteOff + ip + k];
@@ -993,7 +993,7 @@ void main(StructuredBuffer<uint8_t> inTransposed,
                     InterlockedAdd(gsPool[v], 1u);
                 }
                 lp += ll;
-                ip += ll + s.matchLen;
+                ip += ll + sbz_seq_ml(s);
             }
         }
         AllMemoryBarrierWithGroupSync();
@@ -1189,9 +1189,11 @@ void main(StructuredBuffer<uint8_t> inTransposed,
             for (uint32_t q = sStart; q < dIdx; ++q)
             {
                 const SbzEncSeq s = inoutSeqs[seqBase + q];
-                const uint32_t off = s.offset;
+                const uint32_t off = sbz_seq_off(s);
+                const uint32_t ll = sbz_seq_lit(s);
+                const uint32_t ml = sbz_seq_ml(s);
                 uint32_t offVal = 0u;
-                if (s.litLen > 0u)
+                if (ll > 0u)
                 {
                     if (validReps >= 1u && off == rep0)
                     {
@@ -1238,11 +1240,11 @@ void main(StructuredBuffer<uint8_t> inTransposed,
                             validReps += 1u;
                     }
                 }
-                inoutSeqs[seqBase + q].offset = offVal;
+                inoutSeqs[seqBase + q] = sbz_seq_with_off(s, offVal);
 
                 uint32_t cLL, bLL, eLL, cML, bML, eML, cOF, bOF, eOF;
-                zstd_ll_code(s.litLen, cLL, bLL, eLL);
-                zstd_ml_code(s.matchLen, cML, bML, eML);
+                zstd_ll_code(ll, cLL, bLL, eLL);
+                zstd_ml_code(ml, cML, bML, eML);
                 zstd_of_code(offVal, cOF, bOF, eOF);
                 gsPool[histLLBase + cLL] += 1u;
                 gsPool[histOFBase + cOF] += 1u;
@@ -1302,9 +1304,9 @@ void main(StructuredBuffer<uint8_t> inTransposed,
             {
                 const SbzEncSeq s = inoutSeqs[seqBase + uint32_t(q)];
                 uint32_t cLL, bLL, eLL, cML, bML, eML, cOF, bOF, eOF;
-                zstd_ll_code(s.litLen, cLL, bLL, eLL);
-                zstd_ml_code(s.matchLen, cML, bML, eML);
-                zstd_of_code(s.offset, cOF, bOF, eOF);
+                zstd_ll_code(sbz_seq_lit(s), cLL, bLL, eLL);
+                zstd_ml_code(sbz_seq_ml(s), cML, bML, eML);
+                zstd_of_code(sbz_seq_off(s), cOF, bOF, eOF);
 
                 if (q == int32_t(dIdx) - 1)
                 {

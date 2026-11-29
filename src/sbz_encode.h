@@ -14,10 +14,15 @@ extern "C" {
 #define SBZ_ENC_CODEC_LZ4 1
 #define SBZ_ENC_CODEC_ZSTD 2
 
+/* Packed 8-byte sequence:
+ *   w0[17:0]  = lit_len (0..131072)
+ *   w0[31:18] = match_len[13:0]
+ *   w1[3:0]   = match_len[17:14] (0..131072; 0 = zstd block delimiter)
+ *   w1[31:4]  = offset / zstd off_val (0..2^28-1)
+ */
 typedef struct sbz_enc_seq {
-    uint32_t lit_len;
-    uint32_t match_len;
-    uint32_t offset;
+    uint32_t w0;
+    uint32_t w1;
 } sbz_enc_seq;
 
 typedef struct sbz_enc_block_meta {

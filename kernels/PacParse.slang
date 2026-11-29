@@ -195,11 +195,7 @@ void main(StructuredBuffer<uint8_t> inTransposed,
         {
             if (lane == 0u)
             {
-                SbzEncSeq s;
-                s.litLen = 0u;
-                s.matchLen = to - from;
-                s.offset = 1u;
-                outSeqs[slotStart] = s;
+                outSeqs[slotStart] = sbz_seq_pack(0u, to - from, 1u);
                 gsPieceCount[p] = 1u;
                 gsPieceLits[p] = 0u;
                 gsPieceTailLit[p] = 0u;
@@ -255,11 +251,7 @@ void main(StructuredBuffer<uint8_t> inTransposed,
 
             if (zblock > 0u && (alone || dense || zblock + plen > SBZ_ZSTD_BLOCKSIZE_MAX))
             {
-                SbzEncSeq delim;
-                delim.litLen = lit0;
-                delim.matchLen = 0u;
-                delim.offset = 0u;
-                outSeqs[outBase + ns] = delim;
+                outSeqs[outBase + ns] = sbz_seq_pack(lit0, 0u, 0u);
                 if (maxSubs > 0u)
                 {
                     SbzEncSubMeta sm;
@@ -287,20 +279,25 @@ void main(StructuredBuffer<uint8_t> inTransposed,
             {
                 const SbzEncSeq firstSeq = outSeqs[slotStart];
                 const SbzEncSeq prevSeq = outSeqs[outBase + ns - 1u];
-                if (lit0 == 0u && firstSeq.litLen == 0u && firstSeq.matchLen > 0u &&
-                    firstSeq.offset == prevSeq.offset)
+                const uint32_t firstLit = sbz_seq_lit(firstSeq);
+                const uint32_t firstMl = sbz_seq_ml(firstSeq);
+                const uint32_t firstOff = sbz_seq_off(firstSeq);
+                const uint32_t prevLit = sbz_seq_lit(prevSeq);
+                const uint32_t prevMl = sbz_seq_ml(prevSeq);
+                const uint32_t prevOff = sbz_seq_off(prevSeq);
+                if (lit0 == 0u && firstLit == 0u && firstMl > 0u &&
+                    firstOff == prevOff)
                 {
-                    outSeqs[outBase + ns - 1u].matchLen = prevSeq.matchLen + firstSeq.matchLen;
+                    outSeqs[outBase + ns - 1u] = sbz_seq_pack(prevLit, prevMl + firstMl, prevOff);
                     qStart = 1u;
                 }
             }
 
             if (qStart == 0u && k > 0u)
             {
-                SbzEncSeq firstSeq = outSeqs[slotStart];
-                if (!emittedDelim)
-                    firstSeq.litLen += lit0;
-                outSeqs[outBase + ns] = firstSeq;
+                const SbzEncSeq firstSeq = outSeqs[slotStart];
+                const uint32_t firstLit = sbz_seq_lit(firstSeq) + (emittedDelim ? 0u : lit0);
+                outSeqs[outBase + ns] = sbz_seq_pack(firstLit, sbz_seq_ml(firstSeq), sbz_seq_off(firstSeq));
                 ns += 1u;
                 qStart = 1u;
             }
@@ -321,11 +318,7 @@ void main(StructuredBuffer<uint8_t> inTransposed,
             total += lits;
         }
 
-        SbzEncSeq endDelim;
-        endDelim.litLen = lit;
-        endDelim.matchLen = 0u;
-        endDelim.offset = 0u;
-        outSeqs[outBase + ns] = endDelim;
+        outSeqs[outBase + ns] = sbz_seq_pack(lit, 0u, 0u);
         if (maxSubs > 0u)
         {
             SbzEncSubMeta sm;

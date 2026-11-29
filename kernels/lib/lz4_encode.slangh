@@ -49,9 +49,9 @@ uint32_t lz4_encode_block_warp(StructuredBuffer<uint8_t> inTransposed, uint32_t 
     for (uint32_t k = 0u; k < seqCount; ++k)
     {
         const SbzEncSeq s = inSeqs[seqBase + k];
-        const uint32_t orig = s.matchLen;
+        const uint32_t orig = sbz_seq_ml(s);
         uint32_t m = orig;
-        ip += s.litLen;
+        ip += sbz_seq_lit(s);
         if (orig == 0u)
             continue;
         if (ip + m + 5u > n)
@@ -74,8 +74,9 @@ uint32_t lz4_encode_block_warp(StructuredBuffer<uint8_t> inTransposed, uint32_t 
             if (lit >= 15u)
                 lz4_write_len(outSlots, slotBase + op + 1u, lit - 15u);
             const uint32_t offPos = slotBase + op + 1u + litExtra + lit;
-            outSlots[offPos] = uint8_t(s.offset & 0xffu);
-            outSlots[offPos + 1u] = uint8_t((s.offset >> 8u) & 0xffu);
+            const uint32_t seqOff = sbz_seq_off(s);
+            outSlots[offPos] = uint8_t(seqOff & 0xffu);
+            outSlots[offPos + 1u] = uint8_t((seqOff >> 8u) & 0xffu);
             if (ml >= 15u)
                 lz4_write_len(outSlots, offPos + 2u, ml - 15u);
         }

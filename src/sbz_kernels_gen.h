@@ -415,7 +415,7 @@ static const sbz_kparam sbz_kparams_BitShuffleEncode[] = {
 static const sbz_kparam sbz_kparams_PacParse[] = {
     { "inTransposed", 0, 1, 0 },
     { "inoutMeta", 0, 32, 1 },
-    { "outSeqs", 0, 12, 1 },
+    { "outSeqs", 0, 8, 1 },
     { "outSubMeta", 0, 24, 1 },
     { "elemSize", 2, 4, 0 },
     { "codec", 2, 4, 0 },
@@ -427,7 +427,7 @@ static const sbz_kparam sbz_kparams_PacParse[] = {
 static const sbz_kparam sbz_kparams_Lz4EncodeBlocks[] = {
     { "inTransposed", 0, 1, 0 },
     { "inMeta", 0, 32, 0 },
-    { "inSeqs", 0, 12, 0 },
+    { "inSeqs", 0, 8, 0 },
     { "outSlots", 0, 1, 1 },
     { "outBlockSizes", 0, 4, 1 },
     { "outRecSizes", 0, 4, 1 },
@@ -464,7 +464,7 @@ static const sbz_kparam sbz_kparams_ZstdEncodeBlocks[] = {
     { "inTransposed", 0, 1, 0 },
     { "inMeta", 0, 32, 0 },
     { "inSubMeta", 0, 24, 0 },
-    { "inoutSeqs", 0, 12, 1 },
+    { "inoutSeqs", 0, 8, 1 },
     { "inoutLitScratch", 0, 1, 1 },
     { "outSlots", 0, 1, 1 },
     { "outSubSizes", 0, 4, 1 },
@@ -515,6 +515,6 @@ static const sbz_kinfo sbz_kernel_table[SBZK_COUNT] = {
 
 /* Build ID of the kernel set this library was generated with; a kernel
  * directory must carry the same ID in its sbz_kernels.id file. */
-#define SBZ_KERNELS_ID "b10fbf2ae763a06a"
+#define SBZ_KERNELS_ID "ffecdf30f9c7666d"
 
 #endif /* SBZ_KERNELS_GEN_H */

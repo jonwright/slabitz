@@ -31,9 +31,8 @@ KDIR = os.environ.get("SLABITZ_KERNEL_DIR", os.path.join(ROOT, "build"))
 
 class SbzEncSeq(ct.Structure):
     _fields_ = [
-        ("lit_len", ct.c_uint32),
-        ("match_len", ct.c_uint32),
-        ("offset", ct.c_uint32),
+        ("w0", ct.c_uint32),
+        ("w1", ct.c_uint32),
     ]
 
 
@@ -306,7 +305,14 @@ def check_parse_case(lib, ec, label, frames_list, elem_size, block_bytes, codec,
     trans_bytes = read_buf(lib, ec, "Transposed")
 
     metas = np.frombuffer(meta_bytes, dtype=np.uint32).reshape(nblocks, 8)
-    seqs_arr = np.frombuffer(seq_bytes, dtype=np.uint32).reshape(nblocks * stride, 3)
+    raw_seqs = np.frombuffer(seq_bytes, dtype=np.uint32).reshape(nblocks * stride, 2)
+    w0 = raw_seqs[:, 0]
+    w1 = raw_seqs[:, 1]
+    seqs_arr = np.column_stack([
+        w0 & 0x3ffff,
+        (w0 >> 18) | ((w1 & 0xf) << 14),
+        w1 >> 4,
+    ])
 
     total_seqs = 0
     b_idx = 0

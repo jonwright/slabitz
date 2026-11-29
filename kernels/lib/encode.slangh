@@ -20,12 +20,45 @@
 #define SBZ_ZSTD_BLOCKSIZE_MAX 131072u
 #define SBZ_ENC_MAX_PIECES 256u
 
+// Packed 8-byte sequence:
+//   w0[17:0]  = litLen (0..131072, <= SBZ_ZSTD_BLOCKSIZE_MAX)
+//   w0[31:18] = matchLen[13:0]
+//   w1[3:0]   = matchLen[17:14] (0..131072; 0 = zstd block delimiter)
+//   w1[31:4]  = offset / zstd offVal (0..2^28-1; plane <= 2^24, offVal <= plane + 3)
 struct SbzEncSeq
 {
-    uint32_t litLen;
-    uint32_t matchLen;
-    uint32_t offset;
+    uint32_t w0;
+    uint32_t w1;
 };
+
+SbzEncSeq sbz_seq_pack(uint32_t litLen, uint32_t matchLen, uint32_t offset)
+{
+    SbzEncSeq s;
+    s.w0 = (litLen & 0x3ffffu) | (matchLen << 18u);
+    s.w1 = ((matchLen >> 14u) & 0xfu) | (offset << 4u);
+    return s;
+}
+
+uint32_t sbz_seq_lit(SbzEncSeq s)
+{
+    return s.w0 & 0x3ffffu;
+}
+
+uint32_t sbz_seq_ml(SbzEncSeq s)
+{
+    return (s.w0 >> 18u) | ((s.w1 & 0xfu) << 14u);
+}
+
+uint32_t sbz_seq_off(SbzEncSeq s)
+{
+    return s.w1 >> 4u;
+}
+
+SbzEncSeq sbz_seq_with_off(SbzEncSeq s, uint32_t offset)
+{
+    s.w1 = (s.w1 & 0xfu) | (offset << 4u);
+    return s;
+}
 
 struct SbzEncBlockMeta
 {
@@ -265,11 +298,7 @@ void pac_parse_piece_warp(StructuredBuffer<uint8_t> buf, uint32_t base,
 
             if (lane == 0u)
             {
-                SbzEncSeq s;
-                s.litLen = ll;
-                s.matchLen = ml;
-                s.offset = off;
-                outSeqs[seqOutBase + k] = s;
+                outSeqs[seqOutBase + k] = sbz_seq_pack(ll, ml, off);
             }
             lits += ll;
             k += 1u;
@@ -310,11 +339,7 @@ void pac_parse_piece_warp(StructuredBuffer<uint8_t> buf, uint32_t base,
 
         if (lane == 0u)
         {
-            SbzEncSeq s;
-            s.litLen = ll;
-            s.matchLen = ml;
-            s.offset = off;
-            outSeqs[seqOutBase + k] = s;
+            outSeqs[seqOutBase + k] = sbz_seq_pack(ll, ml, off);
         }
         lits += ll;
         k += 1u;
