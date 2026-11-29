@@ -39,6 +39,23 @@ struct SbzEncBlockMeta
     uint32_t flags;          // input bits 8..15: tailBytes (< 64); output bit 0: narrow reduced keep < elemSize
 };
 
+struct SbzEncSubMeta
+{
+    uint32_t subStart;       // byte offset inside transposed block
+    uint32_t ub;             // uncompressed bytes of this sub-block
+    uint32_t seqStart;       // start index in block's seqs
+    uint32_t nbSeq;          // number of sequences (delimIdx = seqStart + nbSeq)
+    uint32_t litCount;       // total literal bytes in this sub-block
+    uint32_t flags;          // bit 0: isLastSub, bit 1: rawProbed
+};
+
+float pac_binary_entropy(float p)
+{
+    if (p <= 1e-6f || p >= 1.0f - 1e-6f)
+        return 0.0f;
+    return (-p * log2(p)) - ((1.0f - p) * log2(1.0f - p));
+}
+
 uint32_t bse_load_u32_le(StructuredBuffer<uint8_t> buf, uint32_t byteOff)
 {
     return uint32_t(buf[byteOff]) |
@@ -148,6 +165,19 @@ uint32_t pac_match_len_warp(StructuredBuffer<uint8_t> buf, uint32_t base,
                             uint32_t a, uint32_t b, uint32_t end, uint32_t lane)
 {
     uint32_t off = 0u;
+    while (a + off + 128u <= end)
+    {
+        const uint32_t wa = bse_load_u32_le(buf, base + a + off + lane * 4u);
+        const uint32_t wb = bse_load_u32_le(buf, base + b + off + lane * 4u);
+        const uint32_t diffMask = WaveActiveBallot(wa != wb).x;
+        if (diffMask != 0u)
+        {
+            const uint32_t firstLane = firstbitlow(diffMask);
+            const uint32_t diffWord = WaveReadLaneAt(wa ^ wb, firstLane);
+            return off + firstLane * 4u + (firstbitlow(diffWord) >> 3u);
+        }
+        off += 128u;
+    }
     while (a + off < end)
     {
         const uint32_t cur = a + off + lane;

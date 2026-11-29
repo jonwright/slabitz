@@ -202,6 +202,17 @@ void zbw_flush(inout ZstdBitWriter bw, RWStructuredBuffer<uint8_t> dst)
     }
 }
 
+void zbw_flush32(inout ZstdBitWriter bw, RWStructuredBuffer<uint8_t> dst)
+{
+    if (bw.bitCount >= 32u)
+    {
+        zstd_put_le32(dst, bw.pos, uint32_t(bw.bitBuf & 0xffffffffull));
+        bw.pos += 4u;
+        bw.bitBuf >>= 32u;
+        bw.bitCount -= 32u;
+    }
+}
+
 uint32_t zbw_close(inout ZstdBitWriter bw, RWStructuredBuffer<uint8_t> dst)
 {
     zbw_add_bits(bw, 1u, 1u);

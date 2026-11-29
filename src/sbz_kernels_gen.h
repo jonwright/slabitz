@@ -414,9 +414,11 @@ static const sbz_kparam sbz_kparams_PacParse[] = {
     { "inTransposed", 0, 1, 0 },
     { "inoutMeta", 0, 32, 1 },
     { "outSeqs", 0, 12, 1 },
+    { "outSubMeta", 0, 24, 1 },
     { "elemSize", 2, 4, 0 },
     { "codec", 2, 4, 0 },
     { "seqStride", 2, 4, 0 },
+    { "maxSubs", 2, 4, 0 },
     { "numBlocks", 2, 4, 0 },
     { "tgOffset", 2, 4, 0 },
 };
@@ -437,6 +439,8 @@ static const sbz_kparam sbz_kparams_ChunkCompact[] = {
     { "inSlots", 0, 1, 0 },
     { "inTransposed", 0, 1, 0 },
     { "inMeta", 0, 32, 0 },
+    { "inSubMeta", 0, 24, 0 },
+    { "inSubSizes", 0, 4, 0 },
     { "inBlockSizes", 0, 4, 0 },
     { "inBlockOffs", 0, 4, 0 },
     { "outDst", 0, 1, 1 },
@@ -450,15 +454,18 @@ static const sbz_kparam sbz_kparams_ChunkCompact[] = {
     { "blockBytesArg", 2, 4, 0 },
     { "dstCapLo", 2, 4, 0 },
     { "dstCapHi", 2, 4, 0 },
+    { "maxSubs", 2, 4, 0 },
     { "numBlocks", 2, 4, 0 },
     { "tgOffset", 2, 4, 0 },
 };
 static const sbz_kparam sbz_kparams_ZstdEncodeBlocks[] = {
     { "inTransposed", 0, 1, 0 },
     { "inMeta", 0, 32, 0 },
+    { "inSubMeta", 0, 24, 0 },
     { "inoutSeqs", 0, 12, 1 },
     { "inoutLitScratch", 0, 1, 1 },
     { "outSlots", 0, 1, 1 },
+    { "outSubSizes", 0, 4, 1 },
     { "outBlockSizes", 0, 4, 1 },
     { "outRecSizes", 0, 4, 1 },
     { "elemSize", 2, 4, 0 },
@@ -466,6 +473,7 @@ static const sbz_kparam sbz_kparams_ZstdEncodeBlocks[] = {
     { "slotStride", 2, 4, 0 },
     { "litScratchStride", 2, 4, 0 },
     { "blocksPerFrame", 2, 4, 0 },
+    { "maxSubs", 2, 4, 0 },
     { "numBlocks", 2, 4, 0 },
     { "tgOffset", 2, 4, 0 },
 };
@@ -497,14 +505,14 @@ static const sbz_kinfo sbz_kernel_table[SBZK_COUNT] = {
     { "BshufWalkZstd", "bswalkz/bswalkz.cubin", "main_0", 32, 13, sbz_kparams_BshufWalkZstd },
     { "FinalizeStatus", "status/status.cubin", "main_0", 64, 8, sbz_kparams_FinalizeStatus },
     { "BitShuffleEncode", "bshuf_enc/bshuf_enc.cubin", "main_0", 256, 7, sbz_kparams_BitShuffleEncode },
-    { "PacParse", "pacparse/pacparse.cubin", "main_0", 256, 8, sbz_kparams_PacParse },
+    { "PacParse", "pacparse/pacparse.cubin", "main_0", 256, 10, sbz_kparams_PacParse },
     { "Lz4EncodeBlocks", "lz4enc/lz4enc.cubin", "main_0", 32, 11, sbz_kparams_Lz4EncodeBlocks },
-    { "ChunkCompact", "ccompact/ccompact.cubin", "main_0", 256, 18, sbz_kparams_ChunkCompact },
-    { "ZstdEncodeBlocks", "zstdenc/zstdenc.cubin", "main_0", 32, 14, sbz_kparams_ZstdEncodeBlocks },
+    { "ChunkCompact", "ccompact/ccompact.cubin", "main_0", 256, 21, sbz_kparams_ChunkCompact },
+    { "ZstdEncodeBlocks", "zstdenc/zstdenc.cubin", "main_0", 32, 17, sbz_kparams_ZstdEncodeBlocks },
 };
 
 /* Build ID of the kernel set this library was generated with; a kernel
  * directory must carry the same ID in its sbz_kernels.id file. */
-#define SBZ_KERNELS_ID "056c2531099cee21"
+#define SBZ_KERNELS_ID "c99eb38ae6adabb2"
 
 #endif /* SBZ_KERNELS_GEN_H */

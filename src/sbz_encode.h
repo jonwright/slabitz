@@ -31,6 +31,15 @@ typedef struct sbz_enc_block_meta {
     uint32_t flags;
 } sbz_enc_block_meta;
 
+typedef struct sbz_enc_sub_meta {
+    uint32_t sub_start;
+    uint32_t ub;
+    uint32_t seq_start;
+    uint32_t nb_seq;
+    uint32_t lit_count;
+    uint32_t flags;
+} sbz_enc_sub_meta;
+
 typedef struct sbz_ectx sbz_ectx;
 
 SBZ_API sbz_ectx *sbz_ectx_create(sbz_backend *be, int own_backend);

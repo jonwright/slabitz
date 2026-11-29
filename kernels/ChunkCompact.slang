@@ -1,4 +1,4 @@
-// GPU chunk compaction for filter-32008 bitshuffle chunks (T18).
+// GPU chunk compaction for filter-32008 bitshuffle chunks (T18, T19).
 // One 256-thread workgroup per bitshuffle block.
 #include "slang_compat.h"
 #include "zstdgpu_shaders.h"
@@ -9,6 +9,8 @@
 void main(StructuredBuffer<uint8_t> inSlots,
           StructuredBuffer<uint8_t> inTransposed,
           StructuredBuffer<SbzEncBlockMeta> inMeta,
+          StructuredBuffer<SbzEncSubMeta> inSubMeta,
+          StructuredBuffer<uint32_t> inSubSizes,
           StructuredBuffer<uint32_t> inBlockSizes,
           StructuredBuffer<uint32_t> inBlockOffs,
           RWStructuredBuffer<uint8_t> outDst,
@@ -16,7 +18,7 @@ void main(StructuredBuffer<uint8_t> inSlots,
           RWStructuredBuffer<uint32_t> outOverflow,
           uint32_t slotStride, uint32_t blocksPerFrame, uint32_t nframes,
           uint32_t frameBytesLo, uint32_t frameBytesHi, uint32_t blockBytesArg,
-          uint32_t dstCapLo, uint32_t dstCapHi,
+          uint32_t dstCapLo, uint32_t dstCapHi, uint32_t maxSubs,
           uint32_t numBlocks, uint32_t tgOffset,
           uint2 groupId2 : SV_GroupID, uint32_t t : SV_GroupThreadID)
 {
@@ -60,10 +62,31 @@ void main(StructuredBuffer<uint8_t> inSlots,
 
     if (nb > 0u)
     {
-        const uint32_t srcBase = b * slotStride;
-        const uint32_t dstBase = dstOff + hdrLen + 4u;
-        for (uint32_t i = t; i < csize; i += 256u)
-            outDst[dstBase + i] = inSlots[srcBase + i];
+        if (maxSubs == 0u || meta.totalLits == 1u)
+        {
+            const uint32_t srcBase = b * slotStride;
+            const uint32_t dstBase = dstOff + hdrLen + 4u;
+            for (uint32_t i = t; i < csize; i += 256u)
+                outDst[dstBase + i] = inSlots[srcBase + i];
+        }
+        else
+        {
+            const uint32_t numSubs = meta.numZstdBlocks;
+            const uint32_t blkSlotBase = b * slotStride;
+            uint32_t dstCur = dstOff + hdrLen + 4u;
+            for (uint32_t s = 0u; s < numSubs; ++s)
+            {
+                const uint32_t sSz = inSubSizes[b * maxSubs + s];
+                if (sSz > 0u)
+                {
+                    const uint32_t srcBase = blkSlotBase +
+                        ((s == 0u) ? 0u : (inSubMeta[b * maxSubs + s].subStart + s * 256u));
+                    for (uint32_t i = t; i < sSz; i += 256u)
+                        outDst[dstCur + i] = inSlots[srcBase + i];
+                    dstCur += sSz;
+                }
+            }
+        }
     }
 
     if (t < tailBytes)

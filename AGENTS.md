@@ -229,4 +229,9 @@ zstd, the subset pac-zstd emits). Vulkan backend later (behind
 
 ## ESRF L40S measurements (T17-T19)
 
-The ESRF L40S results for T17-T19 are in `docs/dev/reports/T17-T19.md`.
+The prior ESRF L40S results for T17-T19 are in `docs/dev/reports/T17-T19.md`.
+After updating `PacParse`, `ZstdEncodeBlocks`, and `ChunkCompact` (`SBZ_KERNELS_ID`
+`c99eb38ae6adabb2`), please re-run on an idle L40S (`gpu-run` / Slurm):
+1. `sbz build` (rebuild `sm_89` kernels + `libslabitz.so`) and `sbz build-sm35 && sbz build-fatbins`.
+2. `--bench` for `tests/run_encode_stages.py`, `tests/run_lz4_encode.py`, `tests/run_zstd_encode.py`, plus `SLABITZ_PROFILE=1` stage breakdown for `silicon_u16` (248k ZSTD & 56k LZ4) and `ceo2_u32` (248k ZSTD & 56k LZ4).
+3. `tests/run_zstd_encode.py`, `sbz test`, `sbz test-kernels`, and `sbatch bench/gate.sbatch --compare`.
