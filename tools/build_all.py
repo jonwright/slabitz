@@ -61,6 +61,8 @@ KERNEL_MAP = [
     ("FinalizeStatus", "status", "status.cubin"),
     ("BitShuffleEncode", "bshuf_enc", "bshuf_enc.cubin"),
     ("PacParse", "pacparse", "pacparse.cubin"),
+    ("Lz4EncodeBlocks", "lz4enc", "lz4enc.cubin"),
+    ("ChunkCompact", "ccompact", "ccompact.cubin"),
 ]
 
 
