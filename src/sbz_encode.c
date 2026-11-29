@@ -39,6 +39,7 @@ struct sbz_ectx {
     uint8_t *stage[4];
     size_t stage_cap[4];
     int stage_slot;
+    uint32_t queued_since_sync;
     uint32_t nblocks;
     uint32_t seq_stride;
     size_t total_bytes;
@@ -76,6 +77,9 @@ static int ensure_stage(sbz_ectx *ec, int slot, size_t bytes, void **out)
     size_t want = bytes ? bytes : 4;
     if (want > ec->stage_cap[slot]) {
         if (ec->stage[slot]) {
+            if (ec->be->ops->sync_done(ec->be) != SBZ_OK)
+                return fail(ec, SBZ_ERR_BACKEND, "sync_done: %s", ec->be->err);
+            ec->queued_since_sync = 0u;
             ec->be->ops->host_free(ec->be, ec->stage[slot]);
             ec->stage[slot] = NULL;
             ec->stage_cap[slot] = 0;
@@ -227,10 +231,12 @@ static int encode_args_valid(uint32_t elem_size, uint32_t block_bytes, uint64_t 
 uint64_t sbz_bshuf_encode_bound(uint32_t elem_size, uint32_t block_bytes,
                                 uint32_t nframes, uint64_t frame_bytes)
 {
-    uint64_t blocks, zbound, lbound, per, per_frame;
+    uint64_t blocks, zbound, lbound, per, per_frame, hdr_tail;
     if (!encode_args_valid(elem_size, block_bytes, frame_bytes))
         return 0;
-    if (nframes == 0u)
+    if (nframes == 0u || frame_bytes == 0u)
+        return 0;
+    if (frame_bytes > UINT64_MAX - block_bytes)
         return 0;
     blocks = frame_bytes / block_bytes + 1u;
     zbound = (uint64_t)block_bytes + ((uint64_t)block_bytes >> 8u) +
@@ -238,10 +244,37 @@ uint64_t sbz_bshuf_encode_bound(uint32_t elem_size, uint32_t block_bytes,
     lbound = (uint64_t)block_bytes + (uint64_t)block_bytes / 255u + 16u;
     per = lbound > zbound ? lbound : zbound;
     per += 256u + 3u * ((uint64_t)block_bytes >> 17u);
-    per_frame = 12u + blocks * (4u + per) + 8u * (uint64_t)elem_size;
+    hdr_tail = 12u + 8u * (uint64_t)elem_size;
+    if (blocks > (UINT64_MAX - hdr_tail) / (4u + per))
+        return 0;
+    per_frame = hdr_tail + blocks * (4u + per);
     if (per_frame > UINT64_MAX / nframes)
         return 0;
     return (uint64_t)nframes * per_frame;
+}
+
+static int validate_encode_geom(sbz_ectx *ec, uint32_t nframes, uint64_t frame_bytes,
+                                uint32_t block_bytes, uint32_t max_subs,
+                                uint64_t *out_total_bytes, uint32_t *out_bpf,
+                                uint32_t *out_nblocks)
+{
+    uint64_t total_bytes_64, bpf_64, nblocks_64;
+    if (nframes >= UINT32_MAX)
+        return fail(ec, SBZ_ERR_LIMIT, "nframes %u exceeds limit", nframes);
+    if (nframes > 0u && frame_bytes > (uint64_t)UINT32_MAX / nframes)
+        return fail(ec, SBZ_ERR_LIMIT, "total_bytes exceeds 4 GiB");
+    total_bytes_64 = (uint64_t)nframes * frame_bytes;
+    bpf_64 = (frame_bytes + (uint64_t)block_bytes - 1u) / block_bytes;
+    nblocks_64 = (uint64_t)nframes * bpf_64;
+    if (nblocks_64 == 0u || nblocks_64 >= 0x7fff0000ull)
+        return fail(ec, SBZ_ERR_LIMIT, "nblocks %llu exceeds limit",
+                    (unsigned long long)nblocks_64);
+    if (max_subs > 0u && nblocks_64 > (uint64_t)UINT32_MAX / max_subs)
+        return fail(ec, SBZ_ERR_LIMIT, "nblocks * max_subs exceeds 32-bit limit");
+    *out_total_bytes = total_bytes_64;
+    *out_bpf = (uint32_t)bpf_64;
+    *out_nblocks = (uint32_t)nblocks_64;
+    return SBZ_OK;
 }
 
 static void fill_meta(sbz_enc_block_meta *meta, uint32_t nframes, uint64_t frame_bytes,
@@ -275,6 +308,7 @@ int sbz_ectx_transpose_and_parse_device(sbz_ectx *ec, uint64_t dev_src,
 {
     uint64_t total_bytes_64;
     uint32_t blocks_per_frame, nblocks, plane, piece, max_pieces, seq_stride;
+    int rc;
 
     if (!ec)
         return SBZ_ERR_ARGS;
@@ -283,16 +317,14 @@ int sbz_ectx_transpose_and_parse_device(sbz_ectx *ec, uint64_t dev_src,
     if (codec != SBZ_ENC_CODEC_LZ4 && codec != SBZ_ENC_CODEC_ZSTD)
         return fail(ec, SBZ_ERR_ARGS, "invalid codec %d", codec);
 
-    total_bytes_64 = (uint64_t)nframes * frame_bytes;
-    if (total_bytes_64 > (uint64_t)UINT32_MAX)
-        return fail(ec, SBZ_ERR_LIMIT, "total_bytes exceeds 4 GiB");
-
     if (nframes == 0u || frame_bytes == 0u) {
         ec->nblocks = 0;
         ec->seq_stride = 0;
         ec->total_bytes = 0;
         return SBZ_OK;
     }
+    if (!dev_src)
+        return fail(ec, SBZ_ERR_ARGS, "dev_src must be nonzero");
 
     plane = block_bytes / (8u * elem_size);
     piece = plane < ZSTD_BLOCKSIZE_MAX ? plane : ZSTD_BLOCKSIZE_MAX;
@@ -300,9 +332,12 @@ int sbz_ectx_transpose_and_parse_device(sbz_ectx *ec, uint64_t dev_src,
     if (max_pieces > ENC_MAX_PIECES)
         return fail(ec, SBZ_ERR_LIMIT, "max_pieces %u > %u", max_pieces, ENC_MAX_PIECES);
 
+    rc = validate_encode_geom(ec, nframes, frame_bytes, block_bytes, 0u,
+                              &total_bytes_64, &blocks_per_frame, &nblocks);
+    if (rc != SBZ_OK)
+        return rc;
+
     seq_stride = block_bytes / 4u + max_pieces + 2u;
-    blocks_per_frame = (uint32_t)((frame_bytes + block_bytes - 1u) / block_bytes);
-    nblocks = nframes * blocks_per_frame;
 
     if (ensure_buf(ec, &ec->dev_transposed, (size_t)total_bytes_64) != SBZ_OK)
         return SBZ_ERR_BACKEND;
@@ -369,11 +404,12 @@ int sbz_ectx_transpose_and_parse(sbz_ectx *ec, const void *host_src,
                                  uint32_t elem_size, uint32_t block_bytes,
                                  int codec, int narrow)
 {
-    uint64_t total_bytes_64 = (uint64_t)nframes * frame_bytes;
+    uint64_t total_bytes_64;
     if (!ec)
         return SBZ_ERR_ARGS;
-    if (total_bytes_64 > (uint64_t)UINT32_MAX)
+    if (nframes > 0u && frame_bytes > (uint64_t)UINT32_MAX / nframes)
         return fail(ec, SBZ_ERR_LIMIT, "total_bytes exceeds 4 GiB");
+    total_bytes_64 = (uint64_t)nframes * frame_bytes;
     if (total_bytes_64 == 0)
         return sbz_ectx_transpose_and_parse_device(ec, 0, nframes, frame_bytes,
                                                    elem_size, block_bytes, codec, narrow);
@@ -393,7 +429,7 @@ static int encode_device_async_common(sbz_ectx *ec, int codec, uint32_t elem_siz
                                       uint64_t dev_dst, uint64_t dst_capacity,
                                       uint64_t dev_chunk_offs, void *stream)
 {
-    uint64_t total_bytes_64;
+    uint64_t total_bytes_64, bound;
     uint32_t blocks_per_frame, nblocks, plane, piece, max_pieces, max_subs, seq_stride, slot_stride;
     uint32_t lit_scratch_stride = 0u;
     uint32_t ps_tg, ps_groups, narrow;
@@ -401,22 +437,18 @@ static int encode_device_async_common(sbz_ectx *ec, int codec, uint32_t elem_siz
     void *stg = NULL;
     sbz_devptr offs_ptr;
     size_t offs_bytes;
-    int rc;
+    int rc, launched = 0;
 
     if (!ec)
         return SBZ_ERR_ARGS;
     if (!encode_args_valid(elem_size, block_bytes, frame_bytes))
         return fail(ec, SBZ_ERR_ARGS, "invalid elem_size/block_bytes/frame_bytes");
     if (nframes == 0u)
-        return SBZ_OK;
+        return fail(ec, SBZ_ERR_ARGS, "nframes must be nonzero");
     if (!dev_src || !dev_dst)
         return fail(ec, SBZ_ERR_ARGS, "dev_src and dev_dst must be nonzero");
     if (frame_bytes == 0u)
         return fail(ec, SBZ_ERR_ARGS, "frame_bytes must be nonzero");
-
-    total_bytes_64 = (uint64_t)nframes * frame_bytes;
-    if (total_bytes_64 > (uint64_t)UINT32_MAX)
-        return fail(ec, SBZ_ERR_LIMIT, "total_bytes exceeds 4 GiB");
 
     plane = block_bytes / (8u * elem_size);
     piece = plane < ZSTD_BLOCKSIZE_MAX ? plane : ZSTD_BLOCKSIZE_MAX;
@@ -433,13 +465,27 @@ static int encode_device_async_common(sbz_ectx *ec, int codec, uint32_t elem_siz
         max_subs = 0u;
         slot_stride = block_bytes + block_bytes / 255u + 16u;
     }
-    blocks_per_frame = (uint32_t)((frame_bytes + block_bytes - 1u) / block_bytes);
-    nblocks = nframes * blocks_per_frame;
+
+    rc = validate_encode_geom(ec, nframes, frame_bytes, block_bytes, max_subs,
+                              &total_bytes_64, &blocks_per_frame, &nblocks);
+    if (rc != SBZ_OK)
+        return rc;
+
+    bound = sbz_bshuf_encode_bound(elem_size, block_bytes, nframes, frame_bytes);
+    if (bound == 0u || bound > (uint64_t)UINT32_MAX)
+        return fail(ec, SBZ_ERR_LIMIT, "encoded output bound exceeds 4 GiB");
+
     ps_tg = sbz_kernel_table[SBZK_PrefixSum].block_x;
     ps_groups = (nblocks + ps_tg - 1u) / ps_tg;
 
     env_narrow = getenv("SLABITZ_ENC_NARROW");
     narrow = (env_narrow && atoi(env_narrow) == 0) ? 0u : 1u;
+
+    if (ec->queued_since_sync >= 4u) {
+        if (ec->be->ops->sync_done(ec->be) != SBZ_OK)
+            return fail(ec, SBZ_ERR_BACKEND, "sync_done: %s", ec->be->err);
+        ec->queued_since_sync = 0u;
+    }
 
     ec->stage_slot = (ec->stage_slot + 1) & 3;
     if (ec->be->ops->set_stream(ec->be, stream, 0) != SBZ_OK)
@@ -480,8 +526,11 @@ static int encode_device_async_common(sbz_ectx *ec, int codec, uint32_t elem_siz
     fill_meta((sbz_enc_block_meta *)stg, nframes, frame_bytes, block_bytes, blocks_per_frame, elem_size);
 
     if (ec->be->ops->upload(ec->be, ec->dev_meta.ptr, stg,
-                            (size_t)nblocks * sizeof(sbz_enc_block_meta)) != SBZ_OK)
-        return fail(ec, SBZ_ERR_BACKEND, "upload meta: %s", ec->be->err);
+                            (size_t)nblocks * sizeof(sbz_enc_block_meta)) != SBZ_OK) {
+        rc = fail(ec, SBZ_ERR_BACKEND, "upload meta: %s", ec->be->err);
+        goto fail_launch;
+    }
+    launched = 1;
 
     /* 1. BitShuffleEncode */
     {
@@ -495,7 +544,7 @@ static int encode_device_async_common(sbz_ectx *ec, int codec, uint32_t elem_siz
         rc = launch_checked(ec, SBZK_BitShuffleEncode, nblocks,
                             bnames, bptrs, bbytes, 5, snames, svals, 4);
         if (rc != SBZ_OK)
-            return rc;
+            goto fail_launch;
     }
 
     /* 2. PacParse */
@@ -510,15 +559,19 @@ static int encode_device_async_common(sbz_ectx *ec, int codec, uint32_t elem_siz
         rc = launch_checked(ec, SBZK_PacParse, nblocks,
                             bnames, bptrs, bbytes, 4, snames, svals, 6);
         if (rc != SBZ_OK)
-            return rc;
+            goto fail_launch;
     }
 
     /* 3. Block encoder */
     if (codec == SBZ_ENC_CODEC_ZSTD) {
-        if (ec->be->ops->fill32(ec->be, ec->dev_blk_sizes.ptr, 0u, nblocks) != SBZ_OK)
-            return fail(ec, SBZ_ERR_BACKEND, "fill32 blk_sizes: %s", ec->be->err);
-        if (ec->be->ops->fill32(ec->be, ec->dev_blk_offs.ptr, 0u, nblocks) != SBZ_OK)
-            return fail(ec, SBZ_ERR_BACKEND, "fill32 blk_offs: %s", ec->be->err);
+        if (ec->be->ops->fill32(ec->be, ec->dev_blk_sizes.ptr, 0u, nblocks) != SBZ_OK) {
+            rc = fail(ec, SBZ_ERR_BACKEND, "fill32 blk_sizes: %s", ec->be->err);
+            goto fail_launch;
+        }
+        if (ec->be->ops->fill32(ec->be, ec->dev_blk_offs.ptr, 0u, nblocks) != SBZ_OK) {
+            rc = fail(ec, SBZ_ERR_BACKEND, "fill32 blk_offs: %s", ec->be->err);
+            goto fail_launch;
+        }
         const char *bnames[] = { "inTransposed", "inMeta", "inSubMeta", "inoutSeqs",
                                  "inoutLitScratch", "outSlots", "outSubSizes",
                                  "outBlockSizes", "outRecSizes" };
@@ -535,7 +588,7 @@ static int encode_device_async_common(sbz_ectx *ec, int codec, uint32_t elem_siz
         rc = launch_checked(ec, SBZK_ZstdEncodeBlocks, nblocks * max_subs,
                             bnames, bptrs, bbytes, 9, snames, svals, 8);
         if (rc != SBZ_OK)
-            return rc;
+            goto fail_launch;
     } else {
         const char *bnames[] = { "inTransposed", "inMeta", "inSeqs",
                                  "outSlots", "outBlockSizes", "outRecSizes" };
@@ -548,12 +601,14 @@ static int encode_device_async_common(sbz_ectx *ec, int codec, uint32_t elem_siz
         rc = launch_checked(ec, SBZK_Lz4EncodeBlocks, nblocks,
                             bnames, bptrs, bbytes, 6, snames, svals, 5);
         if (rc != SBZ_OK)
-            return rc;
+            goto fail_launch;
     }
 
     /* 4. PrefixSum over outRecSizes -> exclusive byte offsets */
-    if (ec->be->ops->fill32(ec->be, ec->dev_lookback.ptr, 0u, ps_groups) != SBZ_OK)
-        return fail(ec, SBZ_ERR_BACKEND, "fill32 lookback: %s", ec->be->err);
+    if (ec->be->ops->fill32(ec->be, ec->dev_lookback.ptr, 0u, ps_groups) != SBZ_OK) {
+        rc = fail(ec, SBZ_ERR_BACKEND, "fill32 lookback: %s", ec->be->err);
+        goto fail_launch;
+    }
     {
         const char *bnames[] = { "inoutInCountsOutPrefix", "inoutInCountsOutPrefixLookback",
                                  "inDispatchArgs", "inCounters" };
@@ -566,12 +621,14 @@ static int encode_device_async_common(sbz_ectx *ec, int codec, uint32_t elem_siz
         rc = launch_checked(ec, SBZK_PrefixSum, ps_groups,
                             bnames, bptrs, bbytes, 4, snames, svals, 3);
         if (rc != SBZ_OK)
-            return rc;
+            goto fail_launch;
     }
 
     /* 5. ChunkCompact */
-    if (ec->be->ops->fill32(ec->be, ec->dev_overflow.ptr, 0u, 1u) != SBZ_OK)
-        return fail(ec, SBZ_ERR_BACKEND, "fill32 overflow: %s", ec->be->err);
+    if (ec->be->ops->fill32(ec->be, ec->dev_overflow.ptr, 0u, 1u) != SBZ_OK) {
+        rc = fail(ec, SBZ_ERR_BACKEND, "fill32 overflow: %s", ec->be->err);
+        goto fail_launch;
+    }
     {
         const char *bnames[] = { "inSlots", "inTransposed", "inMeta", "inSubMeta", "inSubSizes",
                                  "inBlockSizes", "inBlockOffs",
@@ -595,16 +652,24 @@ static int encode_device_async_common(sbz_ectx *ec, int codec, uint32_t elem_siz
         rc = launch_checked(ec, SBZK_ChunkCompact, nblocks,
                             bnames, bptrs, bbytes, 10, snames, svals, 11);
         if (rc != SBZ_OK)
-            return rc;
+            goto fail_launch;
     }
 
     if (ec->be->ops->record_done(ec->be) != SBZ_OK)
         return fail(ec, SBZ_ERR_BACKEND, "record_done: %s", ec->be->err);
 
+    ec->queued_since_sync++;
     ec->nblocks = nblocks;
     ec->seq_stride = seq_stride;
     ec->total_bytes = (size_t)total_bytes_64;
     return SBZ_OK;
+
+fail_launch:
+    if (launched) {
+        (void)ec->be->ops->record_done(ec->be);
+        ec->queued_since_sync++;
+    }
+    return rc;
 }
 
 int sbz_ectx_encode_lz4_device_async(sbz_ectx *ec, uint32_t elem_size,
@@ -636,7 +701,10 @@ int sbz_ectx_wait_encode(sbz_ectx *ec)
         return SBZ_ERR_ARGS;
     if (ec->be->ops->sync_done(ec->be) != SBZ_OK)
         return fail(ec, SBZ_ERR_BACKEND, "sync_done: %s", ec->be->err);
+    ec->queued_since_sync = 0u;
     if (ec->dev_overflow.ptr) {
+        if (ec->be->ops->set_stream(ec->be, NULL, 1) != SBZ_OK)
+            return fail(ec, SBZ_ERR_BACKEND, "set_stream: %s", ec->be->err);
         if (ec->be->ops->download(ec->be, &ov, ec->dev_overflow.ptr, sizeof(ov)) != SBZ_OK)
             return fail(ec, SBZ_ERR_BACKEND, "download overflow: %s", ec->be->err);
         if (ec->be->ops->sync(ec->be) != SBZ_OK)

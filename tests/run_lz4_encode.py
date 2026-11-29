@@ -206,9 +206,9 @@ def load_matrix_cases():
     ex = os.environ.get("SLABITZ_EXAMPLES", "")
     needed = ["silicon_u16_zstd2_256k.h5", "ceo2_u32_zstd2_256k.h5", "thaumatin_9_1_000001.h5", "mask.h5"]
     if not ex or not all(os.path.isfile(os.path.join(ex, fn)) for fn in needed):
-        if os.environ.get("SLABITZ_REQUIRE_DATA") == "1":
-            raise SystemExit("FAIL: SLABITZ_EXAMPLES missing required files (%s)" % ex)
-        print("note: SLABITZ_EXAMPLES missing; skipping 12-case matrix")
+        if os.environ.get("SLABITZ_REQUIRE_DATA") in ("1", "true", "TRUE", "yes"):
+            raise RuntimeError("SLABITZ_EXAMPLES missing required files (%s)" % ex)
+        print("matrix: not run (SLABITZ_EXAMPLES unset or incomplete)")
         return []
 
     with h5py.File(os.path.join(ex, "mask.h5"), "r") as f:

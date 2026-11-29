@@ -27,7 +27,12 @@ import pac_ref  # noqa: E402
 
 LIB = os.path.join(ROOT, "build", "libslabitz.so")
 KDIR = os.environ.get("SLABITZ_KERNEL_DIR", os.path.join(ROOT, "build"))
-PAC_ROOT = os.path.join(os.path.dirname(ROOT), "pac-zstd")
+_PAC_LIB_ENV = os.environ.get("PAC_LIB", "")
+PAC_ROOT = (
+    os.path.dirname(os.path.dirname(os.path.abspath(_PAC_LIB_ENV)))
+    if _PAC_LIB_ENV
+    else os.path.join(os.path.dirname(ROOT), "pac-zstd")
+)
 CHECK_RFC = os.path.join(PAC_ROOT, "build", "check_rfc")
 VERIFY_152 = os.path.join(PAC_ROOT, "build-compat", "verify_bshuf_zstd_1.5.2")
 VERIFY_GO = os.path.join(PAC_ROOT, "build-compat", "verify_go")
@@ -172,6 +177,9 @@ def load_matrix_cases():
     ex = os.environ.get("SLABITZ_EXAMPLES", "")
     needed = ["mask.h5", "silicon_u16_zstd2_256k.h5", "ceo2_u32_zstd2_256k.h5", "thaumatin_9_1_000001.h5"]
     if not (ex and all(os.path.isfile(os.path.join(ex, fn)) for fn in needed)):
+        if os.environ.get("SLABITZ_REQUIRE_DATA") in ("1", "true", "TRUE", "yes"):
+            raise RuntimeError("SLABITZ_EXAMPLES missing required files (%s)" % ex)
+        print("matrix: not run (SLABITZ_EXAMPLES unset or incomplete)")
         return []
     with h5py.File(os.path.join(ex, "mask.h5"), "r") as f:
         mask4m = f["mask"][:].astype(bool)
@@ -296,6 +304,22 @@ def run_tests(fast=False):
         cases.append(("incomp_131072", rng.integers(0, 256, size=131072, dtype=np.uint8), 131072, False))
         cases.append(("small_tail_u32", rng.integers(0, 1000, size=5, dtype=np.uint32), 8192, False))
 
+        # CF-05 adversarial: dense 4-byte matches at plane offset P with 1-byte random literals
+        import bitshuffle
+        def make_adversarial_dense_match(dt, blk):
+            e = np.dtype(dt).itemsize
+            plane = blk // (8 * e)
+            t = bytearray(rng.integers(0, 256, size=blk, dtype=np.uint8).tobytes())
+            # Fill planes 1.. with alternating 4-byte match from -plane and 1-byte random literal
+            for pos in range(plane, blk - 4, 5):
+                t[pos : pos + 4] = t[pos - plane : pos - plane + 4]
+            raw = np.frombuffer(bytes(t), dtype=dt)
+            return bitshuffle.bitunshuffle(raw, blk // e)
+
+        for dt, blk in ((np.uint16, 8192), (np.uint32, 57344)) + (() if fast else ((np.uint32, 253952),)):
+            cases.append(("cf05_dense_match_%s_b%d" % (np.dtype(dt).name, blk),
+                          make_adversarial_dense_match(dt, blk), blk, False))
+
         corpus_records = []
         total_chunks = 0
         total_gpu_bytes = 0
@@ -345,14 +369,21 @@ def run_tests(fast=False):
                 assert matrix_gpu_total <= matrix_pac_total * 1.05, "Matrix total exceeded +5%% (%+.2f%%)" % tot_ratio
 
         # 4. External RFC 8878 + zstd 1.5.2 + Go validators
+        skip_ext = os.environ.get("SLABITZ_SKIP_EXTERNAL") in ("1", "true", "TRUE", "yes")
+        ran_validators = []
         with tempfile.NamedTemporaryFile(suffix=".bin", delete=False) as tf:
             cpath = tf.name
         try:
             write_pacc_corpus(cpath, corpus_records)
-            for tool in (CHECK_RFC, VERIFY_152, VERIFY_GO):
+            for vname, tool in (("check_rfc", CHECK_RFC), ("zstd-1.5.2", VERIFY_152), ("Go", VERIFY_GO)):
                 if os.path.isfile(tool):
                     res = subprocess.run([tool, cpath], capture_output=True, text=True)
                     assert res.returncode == 0, "%s failed:\n%s\n%s" % (tool, res.stdout, res.stderr)
+                    ran_validators.append(vname)
+                elif not skip_ext:
+                    raise RuntimeError("external validator missing: %s (set SLABITZ_SKIP_EXTERNAL=1 to skip)" % tool)
+                else:
+                    print("%s: not run (missing %s)" % (vname, tool))
         finally:
             if os.path.exists(cpath):
                 os.unlink(cpath)
@@ -393,7 +424,8 @@ def run_tests(fast=False):
                 assert np.array_equal(got2[0], batch[0]) and np.array_equal(got2[1], batch[1])
 
         assert total_chunks > 0 and total_gpu_bytes > 0
-        print("T19 PASS: %d chunks, %d compressed bytes compared (check_rfc, zstd-1.5.2, Go, hdf5plugin, slabitz RT, overflow, zero-alloc)" % (total_chunks, total_gpu_bytes))
+        checks = ran_validators + ["hdf5plugin", "slabitz RT", "overflow", "zero-alloc"]
+        print("T19 PASS: %d chunks, %d compressed bytes compared (%s)" % (total_chunks, total_gpu_bytes, ", ".join(checks)))
     finally:
         pac.pac_free(enc)
         lib.sbz_ctx_destroy(ctx)

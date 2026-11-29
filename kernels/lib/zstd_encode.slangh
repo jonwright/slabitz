@@ -173,14 +173,18 @@ struct ZstdBitWriter
     uint32_t bitCount;
     uint32_t pos;
     uint32_t startPos;
+    uint32_t limit;
+    uint32_t overflow;
 };
 
-void zbw_init(out ZstdBitWriter bw, uint32_t startPos)
+void zbw_init(out ZstdBitWriter bw, uint32_t startPos, uint32_t limit)
 {
     bw.bitBuf = 0ull;
     bw.bitCount = 0u;
     bw.pos = startPos;
     bw.startPos = startPos;
+    bw.limit = limit;
+    bw.overflow = 0u;
 }
 
 void zbw_add_bits(inout ZstdBitWriter bw, uint32_t val, uint32_t nbits)
@@ -196,7 +200,10 @@ void zbw_flush(inout ZstdBitWriter bw, RWStructuredBuffer<uint8_t> dst)
 {
     while (bw.bitCount >= 8u)
     {
-        dst[bw.pos++] = uint8_t(bw.bitBuf & 0xffull);
+        if (bw.pos < bw.limit)
+            dst[bw.pos++] = uint8_t(bw.bitBuf & 0xffull);
+        else
+            bw.overflow = 1u;
         bw.bitBuf >>= 8u;
         bw.bitCount -= 8u;
     }
@@ -206,8 +213,15 @@ void zbw_flush32(inout ZstdBitWriter bw, RWStructuredBuffer<uint8_t> dst)
 {
     if (bw.bitCount >= 32u)
     {
-        zstd_put_le32(dst, bw.pos, uint32_t(bw.bitBuf & 0xffffffffull));
-        bw.pos += 4u;
+        if (bw.pos + 4u <= bw.limit)
+        {
+            zstd_put_le32(dst, bw.pos, uint32_t(bw.bitBuf & 0xffffffffull));
+            bw.pos += 4u;
+        }
+        else
+        {
+            bw.overflow = 1u;
+        }
         bw.bitBuf >>= 32u;
         bw.bitCount -= 32u;
     }
@@ -219,7 +233,10 @@ uint32_t zbw_close(inout ZstdBitWriter bw, RWStructuredBuffer<uint8_t> dst)
     zbw_flush(bw, dst);
     if (bw.bitCount > 0u)
     {
-        dst[bw.pos++] = uint8_t(bw.bitBuf & 0xffull);
+        if (bw.pos < bw.limit)
+            dst[bw.pos++] = uint8_t(bw.bitBuf & 0xffull);
+        else
+            bw.overflow = 1u;
         bw.bitBuf = 0ull;
         bw.bitCount = 0u;
     }

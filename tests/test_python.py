@@ -55,7 +55,7 @@ def _read_real_chunks(fname, limit):
     examples = os.environ.get("SLABITZ_EXAMPLES", "")
     path = os.path.join(examples, fname) if examples else ""
     if not path or not os.path.isfile(path):
-        if data_required():
+        if data_required(path or fname):
             pytest.fail("required example file missing: %s" % (path or fname))
         print("skip %s: missing (set SLABITZ_EXAMPLES)" % fname)
         pytest.skip("missing example data %s" % fname)
@@ -411,3 +411,138 @@ def test_corrupt_zstd_256k_batch_preserves_last_chunk():
             for idx in (0, 2, 3):
                 assert np.array_equal(got[idx], ref[idx]), (fname, mode, idx)
         print("%s corrupt-batch regression (magic + len): d_err=[0, -5, 0, 0], frames 0/2/3 exact" % fname)
+
+
+def _h5_decode_chunk(chunk_bytes, shape, dtype, codec, block_bytes):
+    e = np.dtype(dtype).itemsize
+    cname = "lz4" if codec == slabitz.LZ4 else "zstd"
+    with h5py.File("mem_py_enc.h5", "w", driver="core", backing_store=False) as f:
+        ds = f.create_dataset(
+            "d", shape=shape, dtype=dtype, chunks=shape,
+            **hdf5plugin.Bitshuffle(nelems=block_bytes // e, cname=cname)
+        )
+        ds.id.write_direct_chunk((0,) * len(shape), chunk_bytes)
+        return ds[:]
+
+
+@pytest.mark.gpu
+def test_encode_python_api():
+    rng = np.random.default_rng(1902)
+    with slabitz.Decoder(device=0) as dec:
+        # Independent hdf5plugin decode for single/batch, tails, constant, incompressible
+        for cname, blk in ((slabitz.LZ4, 8192), (slabitz.ZSTD, 8192)):
+            fr_tail = rng.integers(0, 200, size=(20005,), dtype=np.uint16)
+            fr_const = np.full((16384,), 42, dtype=np.uint16)
+            fr_incomp = rng.integers(0, 65536, size=(16384,), dtype=np.uint16)
+
+            c_single = dec.encode(fr_tail, codec=cname, block_bytes=blk)
+            got_single = _h5_decode_chunk(c_single, fr_tail.shape, fr_tail.dtype, cname, blk)
+            assert np.array_equal(got_single, fr_tail)
+
+            batch = [fr_const, fr_incomp]
+            chunks = dec.encode(batch, codec=cname, block_bytes=blk)
+            assert len(chunks) == 2
+            for want, ch in zip(batch, chunks):
+                got = _h5_decode_chunk(ch, want.shape, want.dtype, cname, blk)
+                assert np.array_equal(got, want)
+
+        # CF-06.1: reject bytes / bytearray / memoryview / str / non-ndarray items
+        for bad in (b"1234", bytearray(b"1234"), memoryview(b"1234"), "1234", [b"1234"]):
+            with pytest.raises(TypeError):
+                dec.encode(bad)
+
+        # CF-06.10: encode_bound raises ValueError on invalid args
+        for args in ((3, 8192, 1, 16384), (2, 8192, 0, 16384), (2, 8192, -1, 16384), (2, 8192, 1, 0)):
+            with pytest.raises(ValueError):
+                slabitz.encode_bound(*args)
+
+        # CF-06.2 & CF-06.3: encode_device raw dst without dst_capacity & short src
+        d_src = drv.empty((1024,), np.uint16)
+        d_dst = drv.empty((65536,), np.uint8)
+        with pytest.raises(ValueError):
+            dec.encode_device(d_src, d_dst.ptr, nframes=1, block_bytes=8192)
+        with pytest.raises(ValueError):
+            dec.encode_device(d_src, d_dst, nframes=2, frame_bytes=2048, block_bytes=8192)
+
+        # CF-06.3: decode_device chunk span exceeding src
+        d_csrc = drv.empty((64,), np.uint8)
+        d_cout = drv.empty((1024,), np.uint16)
+        geom = slabitz.Geom(2, 2048, 8192)
+        with pytest.raises(ValueError):
+            dec.decode_device(d_csrc, [0], [128], d_cout, codec=slabitz.ZSTD, geom=geom)
+
+
+@pytest.mark.gpu
+def test_python_stream_and_validation():
+    cases = _load_pac_fixtures()
+    meta, _idx, _blob, chunks = cases[0]
+    want_codec = slabitz.ZSTD if meta["codec"] == "zstd" else slabitz.LZ4
+    dt = np.dtype(_DTYPE_BY_ELEM[meta["elem_size"]])
+    geom = slabitz.geom_from_chunk(chunks[0], dt)
+    npix = geom.chunk_bytes // geom.elem_size
+
+    with slabitz.Decoder(device=0) as dec:
+        # CF-06.4: decode(stream=...) with non-default stream and growing batch (_d_slab grows)
+        s1 = drv.Stream()
+        growing = [chunks[:1], chunks[:4], chunks * 2]
+        expected_hashes = (
+            [f["sha256"] for f in meta["frames"][:1]],
+            [f["sha256"] for f in meta["frames"][:4]],
+            [f["sha256"] for f in meta["frames"]] * 2,
+        )
+        for batch, want_shas in zip(growing, expected_hashes):
+            out, err = dec.decode(batch, want_codec, dt, (npix,), stream=s1)
+            dec.wait()
+            assert (err.get(stream=s1) == 0).all()
+            arr = out.get(stream=s1)
+            for i, want_sha in enumerate(want_shas):
+                assert hashlib.sha256(arr[i].tobytes()).hexdigest() == want_sha
+
+        # CF-06.5: CAI v3 stream sync across distinct streams
+        rng = np.random.default_rng(1906)
+        fr = rng.integers(0, 500, size=(8192,), dtype=np.uint16)
+        s_prod = drv.Stream()
+        s_cons = drv.Stream()
+        d_in = drv.empty(fr.shape, fr.dtype)
+        d_in.set(fr, stream=s_prod)
+
+        class _CaiProxy(object):
+            def __init__(self, arr, stream_obj):
+                cai = dict(arr.__cuda_array_interface__)
+                cai["stream"] = int(stream_obj.handle.value)
+                self.__cuda_array_interface__ = cai
+
+        bound = slabitz.encode_bound(2, 8192, 1, fr.nbytes)
+        d_dst = drv.empty((bound,), np.uint8)
+        d_offs = drv.empty((2,), np.uint64)
+        dec.encode_device(
+            _CaiProxy(d_in, s_prod), d_dst, chunk_offs=d_offs,
+            codec=slabitz.ZSTD, block_bytes=8192, nframes=1, stream=s_cons,
+        )
+        # CF-06.9: query() returns bool cleanly
+        q = dec.query()
+        assert isinstance(q, bool)
+        dec.wait()
+        assert dec.query() is True
+        offs = d_offs.get(stream=s_cons)
+        cbytes = d_dst.get(stream=s_cons)[: int(offs[1])].tobytes()
+        assert np.array_equal(_h5_decode_chunk(cbytes, fr.shape, fr.dtype, slabitz.ZSTD, 8192), fr)
+
+        # CF-06.6: encode() with Stream.use() active
+        s_use = drv.Stream()
+        s_use.use()
+        try:
+            c_use = dec.encode(fr, codec=slabitz.ZSTD, block_bytes=8192)
+            assert np.array_equal(_h5_decode_chunk(c_use, fr.shape, fr.dtype, slabitz.ZSTD, 8192), fr)
+        finally:
+            drv._tls.stream = None
+
+        # CF-06.10: dtype checks on err and chunk_offs
+        d_bad_err = drv.empty((1,), np.int64)
+        d_csrc = drv.empty((64,), np.uint8)
+        d_cout = drv.empty((1024,), np.uint16)
+        with pytest.raises(ValueError, match="err must have dtype int32"):
+            dec.decode_device(d_csrc, [0], [16], d_cout, codec=slabitz.ZSTD, geom=geom, err=d_bad_err)
+        d_bad_offs = drv.empty((2,), np.int32)
+        with pytest.raises(ValueError, match="chunk_offs must have dtype uint64"):
+            dec.encode_device(d_in, d_dst, chunk_offs=d_bad_offs, codec=slabitz.ZSTD, block_bytes=8192, nframes=1)

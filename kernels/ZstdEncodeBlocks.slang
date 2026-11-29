@@ -692,7 +692,7 @@ uint32_t ze_write_huf_weights(RWStructuredBuffer<uint8_t> dst, uint32_t pos, uin
         const uint32_t ncPos = pos + 1u;
         const uint32_t ncBytes = ze_fse_write_ncount(dst, ncPos, wNormBase, maxW, tableLog);
         ZstdBitWriter bw;
-        zbw_init(bw, ncPos + ncBytes);
+        zbw_init(bw, ncPos + ncBytes, pos + 1u + 128u);
 
         uint32_t st0, st1;
         if ((maxSym & 1u) != 0u)
@@ -719,7 +719,7 @@ uint32_t ze_write_huf_weights(RWStructuredBuffer<uint8_t> dst, uint32_t pos, uin
         zbw_add_bits(bw, st0 - tableSize, tableLog);
         const uint32_t bsBytes = zbw_close(bw, dst);
         const uint32_t fsePayload = ncBytes + bsBytes;
-        if (fsePayload < 128u && (1u + fsePayload) < directSize)
+        if (bw.overflow == 0u && fsePayload < 128u && (1u + fsePayload) < directSize)
         {
             dst[pos] = uint8_t(fsePayload);
             return 1u + fsePayload;
@@ -1153,11 +1153,22 @@ void main(StructuredBuffer<uint8_t> inTransposed,
 
     if (t == 0u)
     {
+        // Slot bound invariant (CF-05): sub-block s owns [subSlotBase, subSlotBase + ub + 256)
+        // in outSlots (blkPayloadStart <= 12, literals <= blkPayloadStart + ub + 5, FSE seq
+        // headers <= 154 bytes only when p + 4 < maxCompPos, and the sequence bitwriter is
+        // clamped to slotLimit = subSlotBase + maxCompPos <= subSlotBase + ub + 12).
         uint32_t p = pAfterLit;
+        uint32_t seqOverflow = 0u;
+        const uint32_t maxCompPos = blkPayloadStart + ub;
+        const uint32_t slotLimit = subSlotBase + maxCompPos;
         if (nbSeq == 0u)
         {
             outSlots[subSlotBase + p] = 0u;
             p += 1u;
+        }
+        else if (p + 4u >= maxCompPos)
+        {
+            seqOverflow = 1u;
         }
         else
         {
@@ -1296,55 +1307,69 @@ void main(StructuredBuffer<uint8_t> inTransposed,
 
             outSlots[modesPos] = uint8_t((mLL << 6u) | (mOF << 4u) | (mML << 2u));
 
-            ZstdBitWriter bw;
-            zbw_init(bw, subSlotBase + p);
-
-            uint32_t fseLL = 0u, fseOF = 0u, fseML = 0u;
-            for (int32_t q = int32_t(dIdx) - 1; q >= int32_t(sStart); --q)
+            if (p >= maxCompPos)
             {
-                const SbzEncSeq s = inoutSeqs[seqBase + uint32_t(q)];
-                uint32_t cLL, bLL, eLL, cML, bML, eML, cOF, bOF, eOF;
-                zstd_ll_code(sbz_seq_lit(s), cLL, bLL, eLL);
-                zstd_ml_code(sbz_seq_ml(s), cML, bML, eML);
-                zstd_of_code(sbz_seq_off(s), cOF, bOF, eOF);
-
-                if (q == int32_t(dIdx) - 1)
-                {
-                    fseLL = (mLL == 1u) ? 0u : gp_get_u8(ctabLLBase + 112u, cLL);
-                    fseOF = (mOF == 1u) ? 0u : gp_get_u8(ctabOFBase + 112u, cOF);
-                    fseML = (mML == 1u) ? 0u : gp_get_u8(ctabMLBase + 112u, cML);
-                }
-                else
-                {
-                    if (mOF != 1u)
-                        ze_fse_encode_sym(bw, fseOF, cOF, ctabOFBase);
-                    if (mML != 1u)
-                        ze_fse_encode_sym(bw, fseML, cML, ctabMLBase);
-                    if (mLL != 1u)
-                        ze_fse_encode_sym(bw, fseLL, cLL, ctabLLBase);
-                    zbw_flush32(bw, outSlots);
-                }
-
-                zbw_add_bits(bw, eLL, bLL);
-                zbw_add_bits(bw, eML, bML);
-                zbw_flush32(bw, outSlots);
-                zbw_add_bits(bw, eOF, bOF);
-                zbw_flush32(bw, outSlots);
+                seqOverflow = 1u;
             }
+            else
+            {
+                ZstdBitWriter bw;
+                zbw_init(bw, subSlotBase + p, slotLimit);
 
-            if (mML != 1u)
-                zbw_add_bits(bw, fseML - (1u << logML), logML);
-            if (mOF != 1u)
-                zbw_add_bits(bw, fseOF - (1u << logOF), logOF);
-            zbw_flush32(bw, outSlots);
-            if (mLL != 1u)
-                zbw_add_bits(bw, fseLL - (1u << logLL), logLL);
+                uint32_t fseLL = 0u, fseOF = 0u, fseML = 0u;
+                for (int32_t q = int32_t(dIdx) - 1; q >= int32_t(sStart); --q)
+                {
+                    const SbzEncSeq s = inoutSeqs[seqBase + uint32_t(q)];
+                    uint32_t cLL, bLL, eLL, cML, bML, eML, cOF, bOF, eOF;
+                    zstd_ll_code(sbz_seq_lit(s), cLL, bLL, eLL);
+                    zstd_ml_code(sbz_seq_ml(s), cML, bML, eML);
+                    zstd_of_code(sbz_seq_off(s), cOF, bOF, eOF);
 
-            p += zbw_close(bw, outSlots);
+                    if (q == int32_t(dIdx) - 1)
+                    {
+                        fseLL = (mLL == 1u) ? 0u : gp_get_u8(ctabLLBase + 112u, cLL);
+                        fseOF = (mOF == 1u) ? 0u : gp_get_u8(ctabOFBase + 112u, cOF);
+                        fseML = (mML == 1u) ? 0u : gp_get_u8(ctabMLBase + 112u, cML);
+                    }
+                    else
+                    {
+                        if (mOF != 1u)
+                            ze_fse_encode_sym(bw, fseOF, cOF, ctabOFBase);
+                        if (mML != 1u)
+                            ze_fse_encode_sym(bw, fseML, cML, ctabMLBase);
+                        if (mLL != 1u)
+                            ze_fse_encode_sym(bw, fseLL, cLL, ctabLLBase);
+                        zbw_flush32(bw, outSlots);
+                    }
+
+                    zbw_add_bits(bw, eLL, bLL);
+                    zbw_add_bits(bw, eML, bML);
+                    zbw_flush32(bw, outSlots);
+                    zbw_add_bits(bw, eOF, bOF);
+                    zbw_flush32(bw, outSlots);
+                    if (bw.overflow != 0u)
+                        break;
+                }
+
+                if (bw.overflow == 0u)
+                {
+                    if (mML != 1u)
+                        zbw_add_bits(bw, fseML - (1u << logML), logML);
+                    if (mOF != 1u)
+                        zbw_add_bits(bw, fseOF - (1u << logOF), logOF);
+                    zbw_flush32(bw, outSlots);
+                    if (mLL != 1u)
+                        zbw_add_bits(bw, fseLL - (1u << logLL), logLL);
+
+                    p += zbw_close(bw, outSlots);
+                }
+                if (bw.overflow != 0u)
+                    seqOverflow = 1u;
+            }
         }
 
         const uint32_t csize = p - blkPayloadStart;
-        if (csize < ub && csize < SBZ_ZSTD_BLOCKSIZE_MAX && !(litCount == 0u && nbSeq == 0u))
+        if (seqOverflow == 0u && csize < ub && csize < SBZ_ZSTD_BLOCKSIZE_MAX && !(litCount == 0u && nbSeq == 0u))
         {
             zstd_write_bh(outSlots, subSlotBase + pos, isLastSub, 2u, csize);
             pos = p;
