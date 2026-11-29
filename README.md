@@ -148,6 +148,27 @@ synchronises after each stage.
 - `sbz_bshuf_decode(...)` and `sbz_zstd_decode(...)`: host-walked bitshuffle and plain zstd decoders.
 - `sbz_ctx_wait(ctx)` / `sbz_ctx_query(ctx)`: checks completion and replays on the slow path if zstd scratch capacities overflowed.
 
+## Python package (`slabitz/`)
+
+`slabitz` wraps `include/slabitz.h` with `ctypes` and a pure driver-API device array (`__cuda_array_interface__` v3 and `__dlpack__`):
+
+```python
+import numpy as np
+import slabitz
+
+dec = slabitz.Decoder(device=0)
+codec = slabitz.codec_of_chunk(chunks[0])
+geom = slabitz.geom_from_chunk(chunks[0], np.uint16)
+
+# Standalone: uploads via pinned staging and returns device arrays (out, err)
+out, err = dec.decode(chunks, codec, np.uint16, (2162, 2068))
+dec.wait()              # raises CorruptChunk / Unsupported on bad chunks
+frames = out.get()      # numpy array; or cupy.from_dlpack(out) / torch.from_dlpack(out)
+
+# Backend: caller-owned device buffers and CUDA stream, zero hot-path allocations
+dec.decode_device(d_src, offsets, lengths, d_out, codec=codec, geom=geom, err=d_err, stream=stream)
+```
+
 ## License
 
 MIT, Copyright (c) 2026 European Synchrotron Radiation Facility (ESRF) and Jon Wright; see

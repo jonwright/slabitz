@@ -1,11 +1,616 @@
-"""GPU zstd decompressor compiled from Slang to CUDA.
+"""GPU decoders for bitshuffle-zstd and bitshuffle-LZ4 HDF5 chunks.
 
-The kernels are authored in Slang (transcribed from Microsoft's DirectStorage
-HLSL decoder, MIT) and lowered to CUDA through slangc + nvcc, then loaded with
-the CUDA Driver API via :mod:`slabitz.loader`.  Device arrays are exchanged
-zero-copy with PyTorch through ``__cuda_array_interface__`` / DLPack.
+Standalone usage::
+
+    dec = slabitz.Decoder(device=0)
+    out, err = dec.decode(chunks, slabitz.ZSTD, np.uint16, (2162, 2068))
+    dec.wait()
+    frames = out.get()
+
+Backend usage (caller-owned device buffers and CUDA stream, zero hot-path
+allocations, no stream synchronization)::
+
+    dec.decode_device(src, offsets, lengths, out, codec=slabitz.ZSTD,
+                      geom=geom, err=err, stream=stream)
 """
 
-from . import loader
+from __future__ import absolute_import, division, print_function
 
-__all__ = ["loader"]
+import collections
+import ctypes
+import os
+import struct
+
+import numpy as np
+
+from . import _lib
+
+LZ4 = _lib.SBZ_CODEC_LZ4
+ZSTD = _lib.SBZ_CODEC_ZSTD
+DEFAULT_BLOCK_BYTES = 8192
+
+_ZSTD_MAGIC = b"\x28\xb5\x2f\xfd"
+_CHUNK_DTYPE = np.dtype([("offs", "<u8"), ("size", "<u8")])
+
+Geom = collections.namedtuple("Geom", ("elem_size", "chunk_bytes", "block_bytes"))
+
+_cu_mod = None
+_cuEventSynchronize = None
+
+
+def _cu():
+    """Import the CUDA driver backend lazily so CPU-only helpers need no GPU."""
+    global _cu_mod, _cuEventSynchronize
+    if _cu_mod is None:
+        from . import _backend_drv
+
+        _cu_mod = _backend_drv
+        _cuEventSynchronize = _cu_mod._sig("cuEventSynchronize", _cu_mod._P)
+    return _cu_mod
+
+
+class SlabitzError(RuntimeError):
+    """Base exception for slabitz errors."""
+
+
+class CorruptChunk(SlabitzError):
+    """One or more compressed chunks are corrupt or truncated."""
+
+    def __init__(self, message, indices=(), codes=None):
+        super(CorruptChunk, self).__init__(message)
+        self.indices = tuple(int(i) for i in indices)
+        self.codes = codes
+
+
+class Unsupported(SlabitzError):
+    """Valid compressed data uses a feature not supported by slabitz."""
+
+    def __init__(self, message, indices=()):
+        super(Unsupported, self).__init__(message)
+        self.indices = tuple(int(i) for i in indices)
+
+
+class LimitError(SlabitzError):
+    """Input or output exceeds decoder limits."""
+
+
+def _decode_str(s):
+    if s is None:
+        return ""
+    if isinstance(s, bytes):
+        return s.decode("utf-8", "replace")
+    return s
+
+
+def version():
+    """Return the slabitz C library version string."""
+    return _decode_str(_lib.load_library().sbz_version())
+
+
+def _as_u8_view(buf):
+    """Return a flat uint8 memoryview/ndarray without copying."""
+    if isinstance(buf, np.ndarray):
+        arr = np.ascontiguousarray(buf).reshape(-1).view(np.uint8)
+        return arr
+    return np.frombuffer(buf, np.uint8)
+
+
+def codec_of_chunk(buf):
+    """Detect LZ4 or ZSTD from a bitshuffle chunk's first block payload magic."""
+    mv = memoryview(_as_u8_view(buf))
+    if len(mv) < 16:
+        raise ValueError("chunk shorter than 16 bytes (%d)" % len(mv))
+    cs = struct.unpack_from(">I", mv, 12)[0]
+    if cs == 0 or 16 + cs > len(mv):
+        raise ValueError("invalid first block length %d in %d-byte chunk" % (cs, len(mv)))
+    if len(mv) >= 20 and bytes(mv[16:20]) == _ZSTD_MAGIC:
+        return ZSTD
+    return LZ4
+
+
+def geom_from_chunk(buf, dtype):
+    """Read uniform bitshuffle geometry (elem_size, chunk_bytes, block_bytes) from a chunk."""
+    mv = memoryview(_as_u8_view(buf))
+    if len(mv) < 12:
+        raise ValueError("chunk shorter than 12-byte header (%d)" % len(mv))
+    total, block_bytes = struct.unpack_from(">QI", mv, 0)
+    if block_bytes == 0:
+        block_bytes = DEFAULT_BLOCK_BYTES
+    elem_size = int(np.dtype(dtype).itemsize)
+    if elem_size <= 0 or elem_size > 8:
+        raise ValueError("unsupported element size %d" % elem_size)
+    if total % elem_size:
+        raise ValueError("chunk bytes %d not a multiple of elem_size %d" % (total, elem_size))
+    if block_bytes % elem_size or (block_bytes // elem_size) % 8:
+        raise ValueError(
+            "block_bytes %d not a multiple of 8 * elem_size (%d)" % (block_bytes, elem_size)
+        )
+    return Geom(elem_size, int(total), int(block_bytes))
+
+
+def _coerce_codec(codec):
+    if codec == LZ4 or codec == "lz4":
+        return LZ4
+    if codec == ZSTD or codec == "zstd":
+        return ZSTD
+    raise ValueError("codec must be slabitz.LZ4, slabitz.ZSTD, 'lz4', or 'zstd' (got %r)" % (codec,))
+
+
+def _coerce_geom(geom):
+    if isinstance(geom, _lib.Geom):
+        return geom
+    if isinstance(geom, Geom):
+        return _lib.Geom(int(geom.elem_size), int(geom.chunk_bytes), int(geom.block_bytes))
+    if len(geom) == 3:
+        return _lib.Geom(int(geom[0]), int(geom[1]), int(geom[2]))
+    raise TypeError("geom must be a Geom or (elem_size, chunk_bytes, block_bytes) tuple")
+
+
+def _cai_ptr_nbytes(obj, name, writable=False):
+    """Extract (device_ptr, nbytes) from __cuda_array_interface__ without synchronizing."""
+    cai = getattr(obj, "__cuda_array_interface__", None)
+    if cai is None:
+        raise TypeError("%s must implement __cuda_array_interface__" % name)
+    shape = tuple(int(s) for s in cai["shape"])
+    dt = np.dtype(cai["typestr"])
+    strides = cai.get("strides")
+    if strides is not None:
+        expected = tuple(
+            int(np.prod(shape[k + 1 :], dtype=np.int64)) * dt.itemsize
+            for k in range(len(shape))
+        )
+        if tuple(int(s) for s in strides) != expected:
+            raise ValueError("%s must be C-contiguous" % name)
+    data = cai["data"]
+    if writable and data[1]:
+        raise ValueError("%s is read-only" % name)
+    nbytes = int(np.prod(shape, dtype=np.int64)) * dt.itemsize
+    return int(data[0]), nbytes
+
+
+def _raise_rc(rc, msg, indices=(), codes=None):
+    if rc == _lib.SBZ_ERR_CORRUPT:
+        raise CorruptChunk(msg, indices=indices, codes=codes)
+    if rc == _lib.SBZ_ERR_UNSUPPORTED:
+        raise Unsupported(msg, indices=indices)
+    if rc == _lib.SBZ_ERR_LIMIT:
+        raise LimitError(msg)
+    if rc == _lib.SBZ_ERR_ARGS:
+        raise ValueError(msg)
+    raise SlabitzError("%s (rc=%d)" % (msg, rc))
+
+
+class Decoder(object):
+    """Non-blocking GPU decoder for bitshuffle-LZ4 and bitshuffle-zstd chunks."""
+
+    def __init__(self, device=0, kernel_dir=None):
+        cu = _cu()
+        self._cu = cu
+        self._dev = cu.device_id() if device is None else int(device)
+        cu.use_device(self._dev)
+        self._lib = _lib.load_library()
+
+        kdir = kernel_dir
+        if kdir is None and not os.environ.get("SLABITZ_KERNEL_DIR"):
+            libdir = os.path.dirname(os.path.abspath(self._lib.path))
+            if os.path.isfile(os.path.join(libdir, "kernels", "sbz_kernels.id")):
+                kdir = None
+            elif os.path.isfile(os.path.join(libdir, "sbz_kernels.id")):
+                kdir = libdir
+
+        kdir_arg = None
+        if kdir is not None:
+            kdir_arg = kdir if isinstance(kdir, bytes) else str(kdir).encode("utf-8")
+
+        errbuf = ctypes.create_string_buffer(512)
+        self._ctx = self._lib.sbz_ctx_create(self._dev, kdir_arg, errbuf, ctypes.sizeof(errbuf))
+        if not self._ctx:
+            raise SlabitzError(
+                "sbz_ctx_create(device=%d) failed: %s"
+                % (self._dev, _decode_str(errbuf.value))
+            )
+
+        self._chunks_buf = None
+        self._chunks_cap = 0
+
+        self._ring_h = [None, None, None, None]
+        self._ring_cap = [0, 0, 0, 0]
+        self._ring_ev = [None, None, None, None]
+        self._ring_idx = 0
+        self._d_slab = None
+        self._d_slab_cap = 0
+
+        self._last_err_ptr = 0
+        self._last_err_obj = None
+        self._last_n = 0
+        self._last_stream_h = 0
+
+    @property
+    def device(self):
+        return self._dev
+
+    @property
+    def alloc_count(self):
+        """Total device memory allocations performed by the underlying C context."""
+        if not self._ctx:
+            return 0
+        return int(self._lib.sbz_ctx_alloc_count(self._ctx))
+
+    def _ensure_chunks(self, n):
+        if n > self._chunks_cap:
+            cap = max(n, self._chunks_cap * 2 if self._chunks_cap else 16)
+            self._chunks_buf = np.empty(cap, dtype=_CHUNK_DTYPE)
+            self._chunks_cap = cap
+        return self._chunks_buf
+
+    def _ctx_err(self):
+        return _decode_str(self._lib.sbz_ctx_error(self._ctx))
+
+    def decode_device(
+        self,
+        src,
+        offsets,
+        lengths,
+        out,
+        codec=None,
+        geom=None,
+        stride=None,
+        err=None,
+        stream=None,
+    ):
+        """Queue decode of chunks already in GPU memory without syncing or hot-path allocs."""
+        if not self._ctx:
+            raise SlabitzError("Decoder is closed")
+        if codec is None:
+            raise ValueError("codec is required for decode_device")
+        if geom is None:
+            raise ValueError("geom is required for decode_device")
+
+        c_codec = _coerce_codec(codec)
+        c_geom = _coerce_geom(geom)
+
+        cu = self._cu
+        cu.use_device(self._dev)
+
+        src_ptr, _src_bytes = _cai_ptr_nbytes(src, "src", writable=False)
+        dst_ptr, dst_cap = _cai_ptr_nbytes(out, "out", writable=True)
+
+        offs = np.asarray(offsets, dtype=np.uint64).ravel()
+        lens = np.asarray(lengths, dtype=np.uint64).ravel()
+        if offs.shape[0] != lens.shape[0]:
+            raise ValueError(
+                "offsets (%d) and lengths (%d) must have the same length"
+                % (offs.shape[0], lens.shape[0])
+            )
+        n = int(offs.shape[0])
+
+        err_ptr = 0
+        if err is not None:
+            err_ptr, err_bytes = _cai_ptr_nbytes(err, "err", writable=True)
+            if err_bytes < n * 4:
+                raise ValueError("err buffer (%d bytes) smaller than %d int32s" % (err_bytes, n))
+
+        if n == 0:
+            self._last_err_ptr = err_ptr
+            self._last_err_obj = err
+            self._last_n = 0
+            return err
+
+        cbuf = self._ensure_chunks(n)
+        cbuf["offs"][:n] = offs
+        cbuf["size"][:n] = lens
+        c_chunks = cbuf.ctypes.data_as(ctypes.POINTER(_lib.Chunk))
+
+        stream_h = cu._stream_handle(stream)
+        c_stream = ctypes.c_void_p(stream_h) if stream_h else None
+        stride_bytes = 0 if stride is None else int(stride)
+
+        rc = self._lib.sbz_bshuf_decode_device(
+            self._ctx,
+            c_codec,
+            ctypes.byref(c_geom),
+            src_ptr,
+            c_chunks,
+            n,
+            dst_ptr,
+            stride_bytes,
+            dst_cap,
+            err_ptr,
+            c_stream,
+        )
+        if rc != _lib.SBZ_OK:
+            _raise_rc(rc, self._ctx_err() or "sbz_bshuf_decode_device failed")
+
+        self._last_err_ptr = err_ptr
+        self._last_err_obj = err
+        self._last_n = n
+        self._last_stream_h = stream_h
+        return err
+
+    def decode(
+        self,
+        chunks,
+        codec,
+        dtype,
+        shape,
+        stream=None,
+        out=None,
+        offsets=None,
+        lengths=None,
+    ):
+        """Upload host chunks via pinned staging and queue GPU decode onto `stream`.
+
+        `chunks` may be a sequence of bytes-like chunks, a `(buf, offsets, lengths)`
+        3-tuple, or a single buffer `buf` with `offsets` and `lengths` arguments.
+        Returns `(out, err)` device arrays without synchronizing.
+        """
+        if not self._ctx:
+            raise SlabitzError("Decoder is closed")
+
+        cu = self._cu
+        cu.use_device(self._dev)
+
+        if offsets is not None or lengths is not None:
+            if offsets is None or lengths is None:
+                raise ValueError("both offsets and lengths must be provided together")
+            buf_view = _as_u8_view(chunks)
+            offs_arr = np.asarray(offsets, dtype=np.int64).ravel()
+            lens_arr = np.asarray(lengths, dtype=np.int64).ravel()
+            if offs_arr.shape[0] != lens_arr.shape[0]:
+                raise ValueError("offsets and lengths must have the same length")
+            views = []
+            for o, l in zip(offs_arr, lens_arr):
+                o_i, l_i = int(o), int(l)
+                if o_i < 0 or l_i < 0 or o_i + l_i > buf_view.size:
+                    raise ValueError("chunk slice [%d:%d] out of range (%d)" % (o_i, o_i + l_i, buf_view.size))
+                views.append(buf_view[o_i : o_i + l_i])
+        elif (
+            isinstance(chunks, tuple)
+            and len(chunks) == 3
+            and isinstance(chunks[0], (bytes, bytearray, memoryview, np.ndarray))
+        ):
+            buf_view = _as_u8_view(chunks[0])
+            offs_arr = np.asarray(chunks[1], dtype=np.int64).ravel()
+            lens_arr = np.asarray(chunks[2], dtype=np.int64).ravel()
+            if offs_arr.shape[0] != lens_arr.shape[0]:
+                raise ValueError("offsets and lengths must have the same length")
+            views = []
+            for o, l in zip(offs_arr, lens_arr):
+                o_i, l_i = int(o), int(l)
+                if o_i < 0 or l_i < 0 or o_i + l_i > buf_view.size:
+                    raise ValueError("chunk slice [%d:%d] out of range (%d)" % (o_i, o_i + l_i, buf_view.size))
+                views.append(buf_view[o_i : o_i + l_i])
+        else:
+            views = [_as_u8_view(c) for c in chunks]
+
+        n = len(views)
+        if n == 0:
+            raise ValueError("chunks must not be empty")
+
+        dt = np.dtype(dtype)
+        frame_shape = tuple(int(s) for s in shape)
+        frame_elems = int(np.prod(frame_shape, dtype=np.int64))
+        frame_bytes = frame_elems * dt.itemsize
+
+        if codec is None:
+            for v in views:
+                if v.size >= 20:
+                    try:
+                        codec = codec_of_chunk(v)
+                        break
+                    except ValueError:
+                        pass
+            if codec is None:
+                raise ValueError("cannot infer codec from chunks")
+        c_codec = _coerce_codec(codec)
+
+        if stream is None:
+            stream_h = cu._stream_handle(cu._current_stream())
+        else:
+            stream_h = cu._stream_handle(stream)
+        c_stream = ctypes.c_void_p(stream_h) if stream_h else None
+
+        lens = np.array([int(v.size) for v in views], dtype=np.uint64)
+        ends = np.cumsum(lens)
+        offs = ends - lens
+        total_bytes = int(ends[-1])
+
+        slot = self._ring_idx % 4
+        if self._ring_ev[slot] is not None:
+            cu._check(_cuEventSynchronize(self._ring_ev[slot]))
+        if total_bytes > self._ring_cap[slot]:
+            cap = max(total_bytes, self._ring_cap[slot] * 2 if self._ring_cap[slot] else 4096)
+            self._ring_h[slot] = cu.pinned(cap)
+            self._ring_cap[slot] = cap
+
+        h_slab = self._ring_h[slot]
+        if total_bytes > 0:
+            dst_arr = np.frombuffer(h_slab, np.uint8, total_bytes)
+            for v, o, l in zip(views, offs, lens):
+                o_i, l_i = int(o), int(l)
+                if l_i:
+                    dst_arr[o_i : o_i + l_i] = v
+
+        if total_bytes > self._d_slab_cap:
+            d_cap = max(total_bytes, self._d_slab_cap * 2 if self._d_slab_cap else 4096)
+            self._d_slab = cu.empty(d_cap, np.uint8)
+            self._d_slab_cap = d_cap
+
+        if total_bytes > 0:
+            cu._check(
+                cu.cuMemcpyHtoDAsync(
+                    self._d_slab.ptr, ctypes.addressof(h_slab), total_bytes, c_stream
+                )
+            )
+            if self._ring_ev[slot] is None:
+                ev = cu._P()
+                cu._check(cu.cuEventCreate(ctypes.byref(ev), cu.CU_EVENT_DISABLE_TIMING))
+                self._ring_ev[slot] = ev
+            cu._check(cu.cuEventRecord(self._ring_ev[slot], c_stream))
+        self._ring_idx += 1
+
+        if out is None:
+            out = cu.empty((n,) + frame_shape, dt)
+            dst_ptr, dst_cap = out.ptr, out.nbytes
+        else:
+            dst_ptr, dst_cap = _cai_ptr_nbytes(out, "out", writable=True)
+            need = n * frame_bytes
+            if dst_cap < need:
+                raise ValueError("out (%d bytes) smaller than %d frames (%d bytes)" % (dst_cap, n, need))
+
+        err = cu.empty((n,), np.int32)
+        err_ptr = err.ptr
+
+        cbuf = self._ensure_chunks(n)
+        cbuf["offs"][:n] = offs
+        cbuf["size"][:n] = lens
+        c_chunks = cbuf.ctypes.data_as(ctypes.POINTER(_lib.Chunk))
+
+        # Inspect 12-byte headers: if all valid headers match frame_bytes and share
+        # a single block_bytes, use the device-walk path so corrupt chunks flag
+        # err[i] without aborting valid neighbours in the batch.
+        block_bytes_set = set()
+        use_device_walk = True
+        for v in views:
+            if v.size < 12:
+                continue
+            tot_i, bb_i = struct.unpack_from(">QI", memoryview(v), 0)
+            if bb_i == 0:
+                bb_i = DEFAULT_BLOCK_BYTES
+            if tot_i != frame_bytes:
+                use_device_walk = False
+                break
+            block_bytes_set.add(int(bb_i))
+            if len(block_bytes_set) > 1:
+                use_device_walk = False
+                break
+
+        if use_device_walk and len(block_bytes_set) == 1:
+            bb = next(iter(block_bytes_set))
+            c_geom = _lib.Geom(dt.itemsize, frame_bytes, bb)
+            rc = self._lib.sbz_bshuf_decode_device(
+                self._ctx,
+                c_codec,
+                ctypes.byref(c_geom),
+                self._d_slab.ptr if self._d_slab is not None else 0,
+                c_chunks,
+                n,
+                dst_ptr,
+                0,
+                dst_cap,
+                err_ptr,
+                c_stream,
+            )
+            if rc != _lib.SBZ_OK:
+                _raise_rc(rc, self._ctx_err() or "sbz_bshuf_decode_device failed")
+        else:
+            h_ptr = ctypes.addressof(h_slab) if total_bytes > 0 else 0
+            d_ptr = self._d_slab.ptr if self._d_slab is not None else 0
+            rc = self._lib.sbz_bshuf_decode(
+                self._ctx,
+                c_codec,
+                dt.itemsize,
+                h_ptr,
+                d_ptr,
+                c_chunks,
+                n,
+                dst_ptr,
+                0,
+                dst_cap,
+                err_ptr,
+                c_stream,
+            )
+            if rc != _lib.SBZ_OK:
+                _raise_rc(rc, self._ctx_err() or "sbz_bshuf_decode failed")
+
+        self._last_err_ptr = err_ptr
+        self._last_err_obj = err
+        self._last_n = n
+        self._last_stream_h = stream_h
+        return out, err
+
+    def _raise_wait_error(self, rc):
+        msg = self._ctx_err() or ("slabitz wait failed (rc=%d)" % rc)
+        if rc in (_lib.SBZ_ERR_CORRUPT, _lib.SBZ_ERR_UNSUPPORTED) and self._last_err_ptr and self._last_n > 0:
+            cu = self._cu
+            cu.use_device(self._dev)
+            host_err = np.empty(self._last_n, dtype=np.int32)
+            cu._check(
+                cu.cuMemcpyDtoHAsync(
+                    host_err.ctypes.data,
+                    self._last_err_ptr,
+                    self._last_n * 4,
+                    None,
+                )
+            )
+            cu._check(cu.cuStreamSynchronize(None))
+            bad = [int(i) for i in np.flatnonzero(host_err != 0)]
+            _raise_rc(rc, msg, indices=bad, codes=host_err)
+        _raise_rc(rc, msg)
+
+    def wait(self):
+        """Wait for the last queued decode on this Decoder and raise on error."""
+        if not self._ctx:
+            raise SlabitzError("Decoder is closed")
+        rc = self._lib.sbz_ctx_wait(self._ctx)
+        if rc != _lib.SBZ_OK:
+            self._raise_wait_error(rc)
+
+    def query(self):
+        """Non-blocking check: True if complete, False if busy; raises on error."""
+        if not self._ctx:
+            raise SlabitzError("Decoder is closed")
+        rc = self._lib.sbz_ctx_query(self._ctx)
+        if rc == _lib.SBZ_OK:
+            return True
+        if rc == _lib.SBZ_ERR_BUSY:
+            return False
+        self._raise_wait_error(rc)
+
+    def close(self):
+        """Release the underlying C context and pinned staging events."""
+        cu = getattr(self, "_cu", None)
+        if cu is not None and getattr(self, "_ring_ev", None) is not None:
+            for i, ev in enumerate(self._ring_ev):
+                if ev is not None:
+                    try:
+                        cu._in_context(cu._context(self._dev), cu.cuEventDestroy, ev)
+                    except Exception:
+                        pass
+                    self._ring_ev[i] = None
+        if getattr(self, "_ctx", None):
+            lib = getattr(self, "_lib", None)
+            if lib is not None:
+                try:
+                    lib.sbz_ctx_destroy(self._ctx)
+                except Exception:
+                    pass
+            self._ctx = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+    def __del__(self):
+        try:
+            self.close()
+        except Exception:
+            pass
+
+
+__all__ = [
+    "LZ4",
+    "ZSTD",
+    "DEFAULT_BLOCK_BYTES",
+    "Geom",
+    "SlabitzError",
+    "CorruptChunk",
+    "Unsupported",
+    "LimitError",
+    "Decoder",
+    "version",
+    "codec_of_chunk",
+    "geom_from_chunk",
+]
