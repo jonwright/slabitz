@@ -56,7 +56,7 @@ and `decode_device`, median of 5 repetitions after warmup, LZ4 `56 KiB` blocks,
 ZSTD `248 KiB` blocks; 4,021,115,200 bytes verified byte-exact).
 
 | Dataset | Dtype | Mask | Batch | Ratio (LZ4 / ZSTD) | LZ4 Enc (GB/s, fps) | LZ4 Dec (GB/s, fps) | ZSTD Enc (GB/s, fps) | ZSTD Dec (GB/s, fps) |
-|---|---|---|---:|---:|---:|---:|---:|---:|---:|
+|---|---|---:|---:|---:|---:|---:|---:|---:|
 | `silicon` | `u16` | `mask0` | 16 | 68.9x / 289.1x | 9.43 GB/s (1,055) | 33.80 GB/s (3,780) | 7.25 GB/s (811) | 23.75 GB/s (2,656) |
 | `silicon` | `u16` | `maskmax-1` | 16 | 44.5x / 160.5x | 8.21 GB/s (918) | 21.29 GB/s (2,381) | 5.67 GB/s (634) | 14.65 GB/s (1,639) |
 | `silicon` | `u32` | `mask0` | 11 | 106.8x / 542.3x | 15.38 GB/s (860) | 35.15 GB/s (1,965) | 12.89 GB/s (721) | 28.79 GB/s (1,610) |
