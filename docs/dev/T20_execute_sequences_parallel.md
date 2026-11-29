@@ -1,6 +1,6 @@
 # T20: ExecuteSequences parallelism
 
-Status: in-progress
+Status: closed 2026-11-29 (no kernel change; approach 2 prototyped and slower, approach 1 left untested, see reports/T20.md)
 Executor: Claude
 Depends on: T03 (gate), T04 (the answers to the open performance questions),
 T04a (what costs the stock ExecuteSequences time)
