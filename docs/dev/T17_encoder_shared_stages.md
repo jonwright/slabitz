@@ -1,6 +1,6 @@
 # T17: Encoder shared stages: GPU bitshuffle and plane-aware parse
 
-Status: todo
+Status: review (sm_61 done; L40S bench & gate pending)
 Executor: Claude (kernel design and buffer contracts); the reference oracle
 may be worker-drafted
 Depends on: T03 (gate, for timing discipline). Independent of T06-T16.

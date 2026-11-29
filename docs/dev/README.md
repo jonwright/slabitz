@@ -40,7 +40,7 @@ correctness (T06-T11), API (T12-T16), performance (T04a, T20-T21) and encoder
 | T14 | [Python package `slabitz`](T14_python_package.md) | worker | T13 | review (sm_61 done; cupy/torch venv pending) |
 | T15 | [bslz4_to_sparse decoder hook (other repo)](T15_bslz4_to_sparse_hook.md) | Claude + worker | T14 | todo |
 | T16 | [Wheel](T16_wheel.md) | worker | T05, T14 | todo |
-| T17 | [Encoder shared stages: GPU bitshuffle and plane-aware parse](T17_encoder_shared_stages.md) | Claude | T03 | todo |
+| T17 | [Encoder shared stages: GPU bitshuffle and plane-aware parse](T17_encoder_shared_stages.md) | Claude | T03 | review (sm_61 done; L40S bench & gate pending) |
 | T18 | [LZ4 encoder](T18_lz4_encoder.md) | worker (after T17 contracts) | T17 | todo |
 | T19 | [zstd encoder](T19_zstd_encoder.md) | Claude | T18, T07 | todo |
 | T20 | [ExecuteSequences parallelism](T20_execute_sequences_parallel.md) | Claude | T03, T04, T04a | closed 2026-11-29 (no kernel change; see reports/T20.md) |
