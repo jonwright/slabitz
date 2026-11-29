@@ -646,6 +646,15 @@ def test_encode_api(lib, cu):
     finally:
         lib.sbz_ctx_destroy(ctx)
 
+    import platform
+    import subprocess
+    subprocess.run(["make", "-s", "build/fuzz_encode"], cwd=ROOT, check=True)
+    fuzz_bin = os.path.join(ROOT, "build", "fuzz_encode")
+    fuzz_cmd = ["setarch", platform.machine(), "-R", fuzz_bin]
+    r = subprocess.run(fuzz_cmd, cwd=ROOT, timeout=60, capture_output=True, text=True)
+    assert r.returncode == 0, f"fuzz_encode failed (rc={r.returncode}):\n{r.stdout}\n{r.stderr}"
+    print(r.stdout.strip())
+
 
 if __name__ == "__main__":
     raise SystemExit(main())
