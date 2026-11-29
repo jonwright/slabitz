@@ -662,6 +662,38 @@ def patch_no_fcs(text):
     return text
 
 
+# Rejected (non-zstd) frames in ParseFrames must still count toward Counters.Frames,
+# otherwise FinaliseSequenceOffsets (binary search over [0, Counters.Frames)) and
+# ExecuteSequences (frameIdx >= Counters.Frames) drop the last K frames of a batch
+# whenever K frames are rejected.
+NOT_ZSTD_FRAME_COUNT_PATCHES = [
+    ("                srt.inoutPerFrameBlockCountRAW[threadId] = 0;\n"
+     "                srt.inoutPerFrameBlockCountRLE[threadId] = 0;\n"
+     "                srt.inoutPerFrameBlockCountCMP[threadId] = 0;\n"
+     "                srt.inoutPerFrameBlockCountAll[threadId] = 0;\n"
+     "            }\n",
+     "                srt.inoutPerFrameBlockCountRAW[threadId] = 0;\n"
+     "                srt.inoutPerFrameBlockCountRLE[threadId] = 0;\n"
+     "                srt.inoutPerFrameBlockCountCMP[threadId] = 0;\n"
+     "                srt.inoutPerFrameBlockCountAll[threadId] = 0;\n"
+     "                const uint32_t badFrameCount = WaveActiveCountBits(true);\n"
+     "                if (WaveIsFirstLane())\n"
+     "                {\n"
+     "                    InterlockedAdd(srt.inoutCounters[0].Frames, badFrameCount);\n"
+     "                }\n"
+     "            }\n"),
+]
+
+
+def patch_not_zstd_frame_count(text):
+    for idx, (old, new) in enumerate(NOT_ZSTD_FRAME_COUNT_PATCHES):
+        n = text.count(old)
+        if n != 1:
+            raise SystemExit("NOT_ZSTD_FRAME_COUNT patch %d: expected 1 match, found %d" % (idx, n))
+        text = text.replace(old, new)
+    return text
+
+
 def strip_dxc_pragmas(text):
     return re.sub(r"^#pragma dxc.*$", "", text, flags=re.M)
 
@@ -814,6 +846,8 @@ def main(argv=None):
             print("  patched ExecuteSequences frame bounds (T09):", rel)
             text = patch_no_fcs(text)
             print("  accepted frames without a content size (T10):", rel)
+            text = patch_not_zstd_frame_count(text)
+            print("  counted rejected frames in Counters.Frames:", rel)
         if rel == "zstdgpu_shared_structs.h" or rel.startswith("srt_headers/"):
             text = patch_typed_buffer_types(text)
             print("  typed byte/halfword buffers as native elements:", rel)

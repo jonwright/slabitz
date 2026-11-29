@@ -378,3 +378,36 @@ def test_torch_interop():
         assert (err.get() == 0).all()
         t = torch.from_dlpack(out)
         assert np.array_equal(t.cpu().numpy(), out.get())
+
+
+@pytest.mark.gpu
+def test_corrupt_zstd_256k_batch_preserves_last_chunk():
+    """Corrupt chunk in a multi-frame-per-chunk (256 kB) zstd batch must not drop trailing chunks."""
+    for fname in ("silicon_u16_zstd2_256k.h5", "ceo2_u32_zstd2_256k.h5"):
+        chunks, dt, frame_shape, ref = _read_real_chunks(fname, 4)
+        geom = slabitz.geom_from_chunk(chunks[0], dt)
+        for mode in ("magic", "len"):
+            bad = bytearray(chunks[1])
+            if mode == "magic":
+                bad[16:20] = b"\x00\x00\x00\x00"
+            else:
+                bad[12:16] = struct.pack(">I", len(bad))
+            mixed = [chunks[0], bytes(bad), chunks[2], chunks[3]]
+            blob, offs, lens = _pack_chunks(mixed)
+
+            with slabitz.Decoder(device=0) as dec:
+                stream = drv.Stream()
+                d_src = drv.asarray(np.frombuffer(blob, dtype=np.uint8))
+                d_out = drv.zeros((4,) + frame_shape, dt)
+                d_err = drv.empty((4,), np.int32)
+                dec.decode_device(
+                    d_src, offs, lens, d_out, codec=slabitz.ZSTD, geom=geom, err=d_err, stream=stream
+                )
+                with pytest.raises(slabitz.CorruptChunk):
+                    dec.wait()
+                err = d_err.get()
+                got = d_out.get()
+            assert err.tolist() == [0, -5, 0, 0], (fname, mode, err.tolist())
+            for idx in (0, 2, 3):
+                assert np.array_equal(got[idx], ref[idx]), (fname, mode, idx)
+        print("%s corrupt-batch regression (magic + len): d_err=[0, -5, 0, 0], frames 0/2/3 exact" % fname)
