@@ -87,6 +87,29 @@ def version():
     return _decode_str(_lib.load_library().sbz_version())
 
 
+def encode_bound(elem_size, block_bytes, nframes, frame_bytes):
+    """Return worst-case compressed output buffer size in bytes for `nframes`."""
+    if not isinstance(elem_size, (int, np.integer)):
+        elem_size = np.dtype(elem_size).itemsize
+    elem_i = int(elem_size)
+    blk_i = int(block_bytes)
+    nf_i = int(nframes)
+    fb_i = int(frame_bytes)
+    if elem_i not in (1, 2, 4, 8):
+        raise ValueError("elem_size must be 1, 2, 4, or 8, got %d" % elem_i)
+    if blk_i <= 0 or blk_i > 0xFFFFFFFF:
+        raise ValueError("block_bytes out of range: %d" % blk_i)
+    if nf_i <= 0 or nf_i > 0xFFFFFFFF:
+        raise ValueError("nframes out of range: %d" % nf_i)
+    if fb_i <= 0:
+        raise ValueError("frame_bytes must be > 0, got %d" % fb_i)
+    lib = _lib.load_library()
+    res = int(lib.sbz_bshuf_encode_bound(elem_i, blk_i, nf_i, fb_i))
+    if res == 0:
+        raise ValueError("invalid encode_bound arguments (elem_size=%d, block_bytes=%d, nframes=%d, frame_bytes=%d)" % (elem_i, blk_i, nf_i, fb_i))
+    return res
+
+
 def _as_u8_view(buf):
     """Return a flat uint8 memoryview/ndarray without copying."""
     if isinstance(buf, np.ndarray):
@@ -146,8 +169,30 @@ def _coerce_geom(geom):
     raise TypeError("geom must be a Geom or (elem_size, chunk_bytes, block_bytes) tuple")
 
 
-def _cai_ptr_nbytes(obj, name, writable=False):
-    """Extract (device_ptr, nbytes) from __cuda_array_interface__ without synchronizing."""
+def _alloc_on_stream(cu, shape, dtype, c_stream, stream_obj=None):
+    """Allocate a device ndarray on `c_stream`, retaining `stream_obj` if recorded."""
+    shape_t = tuple(int(s) for s in (shape if isinstance(shape, (tuple, list)) else (shape,)))
+    dt = np.dtype(dtype)
+    n = int(np.prod(shape_t, dtype=np.int64)) * dt.itemsize
+    arr = cu.ndarray(shape_t, dt, cu._Alloc(n, c_stream))
+    if c_stream is not None and stream_obj is not None:
+        arr.record_stream(c_stream)
+        arr._alloc._stream_ref = stream_obj
+    return arr
+
+
+def _check_dev_ordinal(cu, dev, ptr, name):
+    """Verify a non-null device pointer belongs to `dev` (when driver supports it)."""
+    if not ptr:
+        return
+    d = ctypes.c_int()
+    if cu.cuPointerGetAttribute(ctypes.byref(d), cu.CU_POINTER_ATTRIBUTE_DEVICE_ORDINAL, int(ptr)) == 0:
+        if d.value != dev:
+            raise ValueError("%s is on GPU %d, this Decoder is on GPU %d" % (name, d.value, dev))
+
+
+def _cai_ptr_nbytes(obj, name, writable=False, cu=None, dev=None, c_stream=None):
+    """Extract (device_ptr, nbytes) from __cuda_array_interface__, checking device and stream."""
     cai = getattr(obj, "__cuda_array_interface__", None)
     if cai is None:
         raise TypeError("%s must implement __cuda_array_interface__" % name)
@@ -164,8 +209,19 @@ def _cai_ptr_nbytes(obj, name, writable=False):
     data = cai["data"]
     if writable and data[1]:
         raise ValueError("%s is read-only" % name)
+    ptr = int(data[0])
+    if cu is not None and dev is not None and ptr != 0:
+        _check_dev_ordinal(cu, dev, ptr, name)
+    cai_stream = cai.get("stream")
+    if cu is not None and cai_stream is not None and int(cai_stream) != 0:
+        s_val = int(cai_stream)
+        prod_stream = None if s_val == 1 else cu._P(s_val)
+        cons_h = c_stream.value if hasattr(c_stream, "value") else int(c_stream or 0)
+        prod_h = 0 if prod_stream is None else s_val
+        if prod_h != cons_h:
+            cu._wait(c_stream, prod_stream)
     nbytes = int(np.prod(shape, dtype=np.int64)) * dt.itemsize
-    return int(data[0]), nbytes
+    return ptr, nbytes
 
 
 def _raise_rc(rc, msg, indices=(), codes=None):
@@ -219,6 +275,7 @@ class Decoder(object):
         self._ring_idx = 0
         self._d_slab = None
         self._d_slab_cap = 0
+        self._d_slab_ev = None
 
         self._last_err_ptr = 0
         self._last_err_obj = None
@@ -272,21 +329,39 @@ class Decoder(object):
         cu = self._cu
         cu.use_device(self._dev)
 
-        src_ptr, _src_bytes = _cai_ptr_nbytes(src, "src", writable=False)
-        dst_ptr, dst_cap = _cai_ptr_nbytes(out, "out", writable=True)
+        stream_h = cu._stream_handle(stream)
+        c_stream = ctypes.c_void_p(stream_h) if stream_h else None
 
-        offs = np.asarray(offsets, dtype=np.uint64).ravel()
-        lens = np.asarray(lengths, dtype=np.uint64).ravel()
+        src_ptr, _src_bytes = _cai_ptr_nbytes(
+            src, "src", writable=False, cu=cu, dev=self._dev, c_stream=c_stream
+        )
+        dst_ptr, dst_cap = _cai_ptr_nbytes(
+            out, "out", writable=True, cu=cu, dev=self._dev, c_stream=c_stream
+        )
+
+        offs_raw = np.asarray(offsets)
+        lens_raw = np.asarray(lengths)
+        if np.any(offs_raw < 0) or np.any(lens_raw < 0):
+            raise ValueError("offsets and lengths must be non-negative")
+        offs = np.asarray(offs_raw, dtype=np.uint64).ravel()
+        lens = np.asarray(lens_raw, dtype=np.uint64).ravel()
         if offs.shape[0] != lens.shape[0]:
             raise ValueError(
                 "offsets (%d) and lengths (%d) must have the same length"
                 % (offs.shape[0], lens.shape[0])
             )
         n = int(offs.shape[0])
+        if n > 0 and (np.any(offs > _src_bytes) or np.any(lens > _src_bytes - offs)):
+            raise ValueError("chunk span exceeds src buffer (%d bytes)" % _src_bytes)
 
         err_ptr = 0
         if err is not None:
-            err_ptr, err_bytes = _cai_ptr_nbytes(err, "err", writable=True)
+            err_ptr, err_bytes = _cai_ptr_nbytes(
+                err, "err", writable=True, cu=cu, dev=self._dev, c_stream=c_stream
+            )
+            err_dt = np.dtype(err.__cuda_array_interface__["typestr"])
+            if err_dt != np.int32:
+                raise ValueError("err must have dtype int32, got %s" % err_dt)
             if err_bytes < n * 4:
                 raise ValueError("err buffer (%d bytes) smaller than %d int32s" % (err_bytes, n))
 
@@ -301,8 +376,6 @@ class Decoder(object):
         cbuf["size"][:n] = lens
         c_chunks = cbuf.ctypes.data_as(ctypes.POINTER(_lib.Chunk))
 
-        stream_h = cu._stream_handle(stream)
-        c_stream = ctypes.c_void_p(stream_h) if stream_h else None
         stride_bytes = 0 if stride is None else int(stride)
 
         rc = self._lib.sbz_bshuf_decode_device(
@@ -405,8 +478,10 @@ class Decoder(object):
         c_codec = _coerce_codec(codec)
 
         if stream is None:
-            stream_h = cu._stream_handle(cu._current_stream())
+            stream_obj = getattr(cu._tls, "stream", None)
+            stream_h = cu._stream_handle(stream_obj)
         else:
+            stream_obj = None if isinstance(stream, (int, np.integer, ctypes.c_void_p)) else stream
             stream_h = cu._stream_handle(stream)
         c_stream = ctypes.c_void_p(stream_h) if stream_h else None
 
@@ -432,9 +507,13 @@ class Decoder(object):
                     dst_arr[o_i : o_i + l_i] = v
 
         if total_bytes > self._d_slab_cap:
+            if self._d_slab_ev is not None:
+                cu._check(_cuEventSynchronize(self._d_slab_ev))
             d_cap = max(total_bytes, self._d_slab_cap * 2 if self._d_slab_cap else 4096)
-            self._d_slab = cu.empty(d_cap, np.uint8)
+            self._d_slab = _alloc_on_stream(cu, (d_cap,), np.uint8, c_stream)
             self._d_slab_cap = d_cap
+        elif self._d_slab is not None and self._d_slab_ev is not None and self._last_stream_h != stream_h:
+            cu._check(cu.cuStreamWaitEvent(c_stream, self._d_slab_ev, 0))
 
         if total_bytes > 0:
             cu._check(
@@ -450,15 +529,17 @@ class Decoder(object):
         self._ring_idx += 1
 
         if out is None:
-            out = cu.empty((n,) + frame_shape, dt)
+            out = _alloc_on_stream(cu, (n,) + frame_shape, dt, c_stream, stream_obj=stream_obj)
             dst_ptr, dst_cap = out.ptr, out.nbytes
         else:
-            dst_ptr, dst_cap = _cai_ptr_nbytes(out, "out", writable=True)
+            dst_ptr, dst_cap = _cai_ptr_nbytes(
+                out, "out", writable=True, cu=cu, dev=self._dev, c_stream=c_stream
+            )
             need = n * frame_bytes
             if dst_cap < need:
                 raise ValueError("out (%d bytes) smaller than %d frames (%d bytes)" % (dst_cap, n, need))
 
-        err = cu.empty((n,), np.int32)
+        err = _alloc_on_stream(cu, (n,), np.int32, c_stream, stream_obj=stream_obj)
         err_ptr = err.ptr
 
         cbuf = self._ensure_chunks(n)
@@ -523,11 +604,186 @@ class Decoder(object):
             if rc != _lib.SBZ_OK:
                 _raise_rc(rc, self._ctx_err() or "sbz_bshuf_decode failed")
 
+        if self._d_slab_ev is None:
+            ev = cu._P()
+            cu._check(cu.cuEventCreate(ctypes.byref(ev), cu.CU_EVENT_DISABLE_TIMING))
+            self._d_slab_ev = ev
+        cu._check(cu.cuEventRecord(self._d_slab_ev, c_stream))
+
         self._last_err_ptr = err_ptr
         self._last_err_obj = err
         self._last_n = n
         self._last_stream_h = stream_h
         return out, err
+
+    def encode_device(
+        self,
+        src,
+        dst,
+        chunk_offs=None,
+        codec=ZSTD,
+        elem_size=None,
+        block_bytes=None,
+        nframes=1,
+        frame_bytes=None,
+        stream=None,
+        dst_capacity=None,
+    ):
+        """Queue GPU bitshuffle-LZ4 or -ZSTD encode of `nframes` device frames without syncing."""
+        if not self._ctx:
+            raise SlabitzError("Decoder is closed")
+
+        c_codec = _coerce_codec(codec)
+        if not block_bytes:
+            block_bytes = 57344 if c_codec == LZ4 else 253952
+        blk_i = int(block_bytes)
+        if blk_i <= 0 or blk_i > 0xFFFFFFFF:
+            raise ValueError("block_bytes out of range: %d" % blk_i)
+
+        nframes_i = int(nframes)
+        if nframes_i <= 0 or nframes_i > 0xFFFFFFFF:
+            raise ValueError("nframes out of range: %d" % nframes_i)
+
+        cu = self._cu
+        cu.use_device(self._dev)
+        stream_h = cu._stream_handle(stream)
+        c_stream = ctypes.c_void_p(stream_h) if stream_h else None
+
+        if isinstance(src, (int, np.integer)):
+            src_ptr = int(src)
+            _check_dev_ordinal(cu, self._dev, src_ptr, "src")
+            if elem_size is None or frame_bytes is None:
+                raise ValueError("elem_size and frame_bytes are required when src is a raw pointer")
+            fb_i = int(frame_bytes)
+            if fb_i <= 0:
+                raise ValueError("frame_bytes must be > 0, got %d" % fb_i)
+        else:
+            src_ptr, src_bytes = _cai_ptr_nbytes(
+                src, "src", writable=False, cu=cu, dev=self._dev, c_stream=c_stream
+            )
+            if elem_size is None:
+                elem_size = np.dtype(src.__cuda_array_interface__["typestr"]).itemsize
+            if frame_bytes is None:
+                if (src_bytes % nframes_i) != 0:
+                    raise ValueError("src bytes (%d) not divisible by nframes (%d)" % (src_bytes, nframes_i))
+                fb_i = src_bytes // nframes_i
+            else:
+                fb_i = int(frame_bytes)
+            if fb_i <= 0:
+                raise ValueError("frame_bytes must be > 0, got %d" % fb_i)
+            if src_bytes < nframes_i * fb_i:
+                raise ValueError("src (%d bytes) smaller than %d frames * %d bytes" % (src_bytes, nframes_i, fb_i))
+
+        if isinstance(dst, (int, np.integer)):
+            dst_ptr = int(dst)
+            _check_dev_ordinal(cu, self._dev, dst_ptr, "dst")
+            if dst_capacity is None or int(dst_capacity) <= 0:
+                raise ValueError("dst_capacity > 0 is required when dst is a raw pointer")
+            dst_cap = int(dst_capacity)
+        else:
+            dst_ptr, dst_cap = _cai_ptr_nbytes(
+                dst, "dst", writable=True, cu=cu, dev=self._dev, c_stream=c_stream
+            )
+            if dst_capacity is not None:
+                req_cap = int(dst_capacity)
+                if req_cap <= 0 or req_cap > dst_cap:
+                    raise ValueError("dst_capacity (%d) out of range for dst (%d bytes)" % (req_cap, dst_cap))
+                dst_cap = req_cap
+
+        if chunk_offs is None:
+            offs_ptr = 0
+        elif isinstance(chunk_offs, (int, np.integer)):
+            offs_ptr = int(chunk_offs)
+            _check_dev_ordinal(cu, self._dev, offs_ptr, "chunk_offs")
+        else:
+            offs_ptr, offs_bytes = _cai_ptr_nbytes(
+                chunk_offs, "chunk_offs", writable=True, cu=cu, dev=self._dev, c_stream=c_stream
+            )
+            offs_dt = np.dtype(chunk_offs.__cuda_array_interface__["typestr"])
+            if offs_dt != np.uint64:
+                raise ValueError("chunk_offs must have dtype uint64, got %s" % offs_dt)
+            if offs_bytes < (nframes_i + 1) * 8:
+                raise ValueError("chunk_offs (%d bytes) smaller than %d uint64s" % (offs_bytes, nframes_i + 1))
+
+        rc = self._lib.sbz_bshuf_encode_device(
+            self._ctx,
+            c_codec,
+            int(elem_size),
+            blk_i,
+            src_ptr,
+            nframes_i,
+            fb_i,
+            dst_ptr,
+            int(dst_cap),
+            offs_ptr,
+            c_stream,
+        )
+        if rc != _lib.SBZ_OK:
+            _raise_rc(rc, self._ctx_err() or "sbz_bshuf_encode_device failed")
+
+        self._last_err_ptr = 0
+        self._last_err_obj = None
+        self._last_n = 0
+        self._last_stream_h = stream_h
+
+    def encode(self, frames, codec=ZSTD, block_bytes=None):
+        """Encode a numpy array (or sequence of same-shape/dtype arrays) into bitshuffle chunk bytes."""
+        if not self._ctx:
+            raise SlabitzError("Decoder is closed")
+
+        if isinstance(frames, (bytes, bytearray, memoryview, str)):
+            raise TypeError("frames must be an ndarray or a sequence of ndarrays, not %s" % type(frames).__name__)
+
+        single = isinstance(frames, np.ndarray)
+        if single:
+            arrs = [np.ascontiguousarray(frames)]
+        else:
+            items = list(frames)
+            if not items:
+                raise ValueError("frames must not be empty")
+            for f in items:
+                if not isinstance(f, np.ndarray):
+                    raise TypeError("each frame must be a numpy.ndarray, got %s" % type(f).__name__)
+            arrs = [np.ascontiguousarray(f) for f in items]
+        dt = arrs[0].dtype
+        fb = arrs[0].nbytes
+        if any(a.dtype != dt or a.nbytes != fb for a in arrs):
+            raise ValueError("all frames in a batch must have the same dtype and byte size")
+
+        c_codec = _coerce_codec(codec)
+        if not block_bytes:
+            block_bytes = 57344 if c_codec == LZ4 else 253952
+
+        nframes = len(arrs)
+        bound = encode_bound(dt.itemsize, block_bytes, nframes, fb)
+        cu = self._cu
+        cu.use_device(self._dev)
+        c_stream = cu._current_stream()
+
+        d_src = _alloc_on_stream(cu, (max(nframes * fb, 4),), np.uint8, c_stream)
+        d_dst = _alloc_on_stream(cu, (max(bound, 16),), np.uint8, c_stream)
+        d_offs = _alloc_on_stream(cu, (nframes + 1,), np.uint64, c_stream)
+        raw = np.frombuffer(b"".join(a.tobytes() for a in arrs), dtype=np.uint8)
+        cu._check(cu.cuMemcpyHtoDAsync(d_src.ptr, raw.ctypes.data, raw.nbytes, c_stream))
+        self.encode_device(
+            d_src.ptr,
+            d_dst.ptr,
+            chunk_offs=d_offs.ptr,
+            codec=c_codec,
+            elem_size=dt.itemsize,
+            block_bytes=block_bytes,
+            nframes=nframes,
+            frame_bytes=fb,
+            stream=c_stream,
+            dst_capacity=bound,
+        )
+        self.wait()
+
+        offs = [int(x) for x in d_offs.get()]
+        total_out = offs[nframes]
+        blob = d_dst.get()[:total_out].tobytes() if total_out > 0 else b""
+        chunks = [blob[offs[i] : offs[i + 1]] for i in range(nframes)]
+        return chunks[0] if single else chunks
 
     def _raise_wait_error(self, rc):
         msg = self._ctx_err() or ("slabitz wait failed (rc=%d)" % rc)
@@ -570,6 +826,22 @@ class Decoder(object):
     def close(self):
         """Release the underlying C context and pinned staging events."""
         cu = getattr(self, "_cu", None)
+        if cu is not None and getattr(self, "_d_slab_ev", None) is not None:
+            ev = self._d_slab_ev
+            self._d_slab_ev = None
+            try:
+                cu._in_context(cu._context(self._dev), _cuEventSynchronize, ev)
+            except Exception:
+                pass
+            self._d_slab = None
+            self._d_slab_cap = 0
+            try:
+                cu._in_context(cu._context(self._dev), cu.cuEventDestroy, ev)
+            except Exception:
+                pass
+        else:
+            self._d_slab = None
+            self._d_slab_cap = 0
         if cu is not None and getattr(self, "_ring_ev", None) is not None:
             for i, ev in enumerate(self._ring_ev):
                 if ev is not None:
@@ -611,6 +883,7 @@ __all__ = [
     "LimitError",
     "Decoder",
     "version",
+    "encode_bound",
     "codec_of_chunk",
     "geom_from_chunk",
 ]

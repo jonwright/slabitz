@@ -150,6 +150,31 @@ def load_library(path=None):
         _U64,
         _P,
     )
+    _sig(
+        lib,
+        "sbz_bshuf_encode_bound",
+        _U64,
+        _U32,
+        _U32,
+        _U32,
+        _U64,
+    )
+    _sig(
+        lib,
+        "sbz_bshuf_encode_device",
+        _I32,
+        _P,
+        _I32,
+        _U32,
+        _U32,
+        _U64,
+        _U32,
+        _U64,
+        _U64,
+        _U64,
+        _U64,
+        _P,
+    )
     _sig(lib, "sbz_ctx_wait", _I32, _P)
     _sig(lib, "sbz_ctx_query", _I32, _P)
     _sig(lib, "sbz_ctx_alloc_count", _U64, _P)

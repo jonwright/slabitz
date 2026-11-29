@@ -1,6 +1,6 @@
 # T18: LZ4 encoder (bitshuffle-LZ4 chunks on the GPU)
 
-Status: todo
+Status: done (merged with T19, 2026-11-29)
 Executor: worker (DeepSeek), once T17's data contract is merged; Claude
 reviews and owns the compaction kernel if the worker struggles
 Depends on: T17
@@ -98,3 +98,12 @@ bug.
   the block lengths, decode each block with the `lz4.block.decompress`
   Python binding (or a small C call to `LZ4_decompress_safe`), and compare
   with `bitshuffle` CPU decode.
+
+## Future optimizations
+
+- **Fused LZ4 parse + emit (`PacParse` + `Lz4EncodeBlocks`):** Keeping
+  `BitShuffleEncode` separate, fusing `pac_parse_piece_warp` and LZ4 block
+  emission into a single kernel would eliminate `dev_seqs` completely for LZ4
+  (`~2x total_bytes` VRAM saved after the 8-byte `SbzEncSeq` packing, plus
+  one fewer global-memory pass and kernel launch). Deferred to keep the LZ4
+  and Zstd pipelines sharing `PacParse` cleanly.

@@ -1,0 +1,246 @@
+// Shared device constants and scalar helpers for GPU bitshuffle-zstd encoding (T19).
+#ifndef SBZ_ZSTD_ENCODE_SLANGH
+#define SBZ_ZSTD_ENCODE_SLANGH
+
+#include "encode.slangh"
+
+// Predefined FSE normalized counts (RFC 8878 Appendix A / zstd_internal.h)
+static const int32_t kLLDefaultNorm[36] = {
+     4, 3, 2, 2, 2, 2, 2, 2,
+     2, 2, 2, 2, 2, 1, 1, 1,
+     2, 2, 2, 2, 2, 2, 2, 2,
+     2, 3, 2, 1, 1, 1, 1, 1,
+    -1,-1,-1,-1
+};
+
+static const int32_t kOFDefaultNorm[29] = {
+     1, 1, 1, 1, 1, 1, 2, 2,
+     2, 1, 1, 1, 1, 1, 1, 1,
+     1, 1, 1, 1, 1, 1, 1, 1,
+    -1,-1,-1,-1,-1
+};
+
+static const int32_t kMLDefaultNorm[53] = {
+     1, 4, 3, 2, 2, 2, 2, 2,
+     2, 1, 1, 1, 1, 1, 1, 1,
+     1, 1, 1, 1, 1, 1, 1, 1,
+     1, 1, 1, 1, 1, 1, 1, 1,
+     1, 1, 1, 1, 1, 1, 1, 1,
+     1, 1, 1, 1, 1, 1,-1,-1,
+    -1,-1,-1,-1,-1
+};
+
+// Literals_Length extra bits & baselines (RFC 8878 §3.1.1.3.2.1.1)
+static const uint32_t kLLBaseline[36] = {
+    0u, 1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u, 9u, 10u, 11u, 12u, 13u, 14u, 15u,
+    16u, 18u, 20u, 22u, 24u, 28u, 32u, 40u, 48u, 64u, 128u, 256u, 512u,
+    1024u, 2048u, 4096u, 8192u, 16384u, 32768u, 65536u
+};
+static const uint32_t kLLBits[36] = {
+    0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u,
+    1u, 1u, 1u, 1u, 2u, 2u, 3u, 3u, 4u, 6u, 7u, 8u, 9u, 10u, 11u, 12u,
+    13u, 14u, 15u, 16u
+};
+
+// Match_Length extra bits & baselines (RFC 8878 §3.1.1.3.2.1.2)
+static const uint32_t kMLBaseline[53] = {
+    3u, 4u, 5u, 6u, 7u, 8u, 9u, 10u, 11u, 12u, 13u, 14u, 15u, 16u, 17u, 18u,
+    19u, 20u, 21u, 22u, 23u, 24u, 25u, 26u, 27u, 28u, 29u, 30u, 31u, 32u, 33u, 34u,
+    35u, 37u, 39u, 41u, 43u, 47u, 51u, 59u, 67u, 83u, 99u, 131u, 259u, 515u,
+    1027u, 2051u, 4099u, 8195u, 16387u, 32771u, 65539u
+};
+static const uint32_t kMLBits[53] = {
+    0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u,
+    0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u,
+    1u, 1u, 1u, 1u, 2u, 2u, 3u, 3u, 4u, 4u, 5u, 7u, 8u, 9u, 10u, 11u,
+    12u, 13u, 14u, 15u, 16u
+};
+
+uint32_t zstd_highbit32(uint32_t v)
+{
+    return (v == 0u) ? 0u : uint32_t(firstbithigh(v));
+}
+
+void zstd_put_le16(RWStructuredBuffer<uint8_t> dst, uint32_t pos, uint32_t v)
+{
+    dst[pos] = uint8_t(v & 0xffu);
+    dst[pos + 1u] = uint8_t((v >> 8u) & 0xffu);
+}
+
+void zstd_put_le24(RWStructuredBuffer<uint8_t> dst, uint32_t pos, uint32_t v)
+{
+    dst[pos] = uint8_t(v & 0xffu);
+    dst[pos + 1u] = uint8_t((v >> 8u) & 0xffu);
+    dst[pos + 2u] = uint8_t((v >> 16u) & 0xffu);
+}
+
+void zstd_put_le32(RWStructuredBuffer<uint8_t> dst, uint32_t pos, uint32_t v)
+{
+    dst[pos] = uint8_t(v & 0xffu);
+    dst[pos + 1u] = uint8_t((v >> 8u) & 0xffu);
+    dst[pos + 2u] = uint8_t((v >> 16u) & 0xffu);
+    dst[pos + 3u] = uint8_t((v >> 24u) & 0xffu);
+}
+
+// Write pac's Zstd frame header: magic, Single_Segment=1, FCS 1/2/4 bytes.
+uint32_t zstd_write_fh(RWStructuredBuffer<uint8_t> dst, uint32_t pos, uint32_t n)
+{
+    const uint32_t fcsCode = (n >= 256u ? 1u : 0u) + (n >= (65536u + 256u) ? 1u : 0u);
+    const uint32_t fhd = (1u << 5u) | (fcsCode << 6u);
+    zstd_put_le32(dst, pos, 0xFD2FB528u);
+    dst[pos + 4u] = uint8_t(fhd);
+    if (fcsCode == 0u)
+    {
+        dst[pos + 5u] = uint8_t(n & 0xffu);
+        return 6u;
+    }
+    if (fcsCode == 1u)
+    {
+        zstd_put_le16(dst, pos + 5u, n - 256u);
+        return 7u;
+    }
+    zstd_put_le32(dst, pos + 5u, n);
+    return 9u;
+}
+
+uint32_t zstd_write_bh(RWStructuredBuffer<uint8_t> dst, uint32_t pos,
+                       uint32_t last, uint32_t btype, uint32_t bsize)
+{
+    zstd_put_le24(dst, pos, (last & 1u) | ((btype & 3u) << 1u) | (bsize << 3u));
+    return 3u;
+}
+
+float zstd_binary_entropy(float p)
+{
+    if (p <= 1e-6f || p >= 1.0f - 1e-6f)
+        return 0.0f;
+    return (-p * log2(p)) - ((1.0f - p) * log2(1.0f - p));
+}
+
+// Sequence code mapping (RFC 8878 §3.1.1.3.2.1)
+void zstd_ll_code(uint32_t ll, out uint32_t code, out uint32_t extraBits, out uint32_t extraVal)
+{
+    if (ll < 16u)
+    {
+        code = ll;
+        extraBits = 0u;
+        extraVal = 0u;
+        return;
+    }
+    const uint32_t c = (ll < 24u) ? (16u + ((ll - 16u) >> 1u)) :
+                       (ll < 32u) ? (20u + ((ll - 24u) >> 2u)) :
+                       (ll < 48u) ? (22u + ((ll - 32u) >> 3u)) :
+                       (ll < 64u) ? 24u :
+                                    (19u + zstd_highbit32(ll));
+    code = c;
+    extraBits = kLLBits[c];
+    extraVal = ll - kLLBaseline[c];
+}
+
+void zstd_ml_code(uint32_t ml, out uint32_t code, out uint32_t extraBits, out uint32_t extraVal)
+{
+    const uint32_t m = ml - 3u;
+    if (m < 32u)
+    {
+        code = m;
+        extraBits = 0u;
+        extraVal = 0u;
+        return;
+    }
+    const uint32_t c = (m < 40u) ? (32u + ((m - 32u) >> 1u)) :
+                       (m < 48u) ? (36u + ((m - 40u) >> 2u)) :
+                       (m < 64u) ? (38u + ((m - 48u) >> 3u)) :
+                       (m < 96u) ? (40u + ((m - 64u) >> 4u)) :
+                       (m < 128u) ? 42u :
+                                    (36u + zstd_highbit32(m));
+    code = c;
+    extraBits = kMLBits[c];
+    extraVal = ml - kMLBaseline[c];
+}
+
+void zstd_of_code(uint32_t offsetValue, out uint32_t code, out uint32_t extraBits, out uint32_t extraVal)
+{
+    const uint32_t hb = zstd_highbit32(offsetValue);
+    code = hb;
+    extraBits = hb;
+    extraVal = offsetValue - (1u << hb);
+}
+
+// Backward bitstream writer state
+struct ZstdBitWriter
+{
+    uint64_t bitBuf;
+    uint32_t bitCount;
+    uint32_t pos;
+    uint32_t startPos;
+    uint32_t limit;
+    uint32_t overflow;
+};
+
+void zbw_init(out ZstdBitWriter bw, uint32_t startPos, uint32_t limit)
+{
+    bw.bitBuf = 0ull;
+    bw.bitCount = 0u;
+    bw.pos = startPos;
+    bw.startPos = startPos;
+    bw.limit = limit;
+    bw.overflow = 0u;
+}
+
+void zbw_add_bits(inout ZstdBitWriter bw, uint32_t val, uint32_t nbits)
+{
+    if (nbits == 0u)
+        return;
+    const uint64_t mask = (nbits >= 32u) ? 0xffffffffull : ((1ull << nbits) - 1ull);
+    bw.bitBuf |= (uint64_t(val) & mask) << bw.bitCount;
+    bw.bitCount += nbits;
+}
+
+void zbw_flush(inout ZstdBitWriter bw, RWStructuredBuffer<uint8_t> dst)
+{
+    while (bw.bitCount >= 8u)
+    {
+        if (bw.pos < bw.limit)
+            dst[bw.pos++] = uint8_t(bw.bitBuf & 0xffull);
+        else
+            bw.overflow = 1u;
+        bw.bitBuf >>= 8u;
+        bw.bitCount -= 8u;
+    }
+}
+
+void zbw_flush32(inout ZstdBitWriter bw, RWStructuredBuffer<uint8_t> dst)
+{
+    if (bw.bitCount >= 32u)
+    {
+        if (bw.pos + 4u <= bw.limit)
+        {
+            zstd_put_le32(dst, bw.pos, uint32_t(bw.bitBuf & 0xffffffffull));
+            bw.pos += 4u;
+        }
+        else
+        {
+            bw.overflow = 1u;
+        }
+        bw.bitBuf >>= 32u;
+        bw.bitCount -= 32u;
+    }
+}
+
+uint32_t zbw_close(inout ZstdBitWriter bw, RWStructuredBuffer<uint8_t> dst)
+{
+    zbw_add_bits(bw, 1u, 1u);
+    zbw_flush(bw, dst);
+    if (bw.bitCount > 0u)
+    {
+        if (bw.pos < bw.limit)
+            dst[bw.pos++] = uint8_t(bw.bitBuf & 0xffull);
+        else
+            bw.overflow = 1u;
+        bw.bitBuf = 0ull;
+        bw.bitCount = 0u;
+    }
+    return bw.pos - bw.startPos;
+}
+
+#endif // SBZ_ZSTD_ENCODE_SLANGH

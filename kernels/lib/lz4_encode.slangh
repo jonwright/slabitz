@@ -1,0 +1,108 @@
+// Shared device stage functions for GPU bitshuffle-LZ4 encoding and chunk compaction (T18).
+// Not an entry point: KERNEL_MAP in tools/build_all.py does not list this file.
+#ifndef SBZ_LZ4_ENCODE_SLANGH
+#define SBZ_LZ4_ENCODE_SLANGH
+
+#include "encode.slangh"
+
+uint32_t lz4_extra_len_bytes(uint32_t rem)
+{
+    return rem / 255u + 1u;
+}
+
+void lz4_write_len(RWStructuredBuffer<uint8_t> dst, uint32_t pos, uint32_t rem)
+{
+    while (rem >= 255u)
+    {
+        dst[pos] = uint8_t(255u);
+        pos += 1u;
+        rem -= 255u;
+    }
+    dst[pos] = uint8_t(rem);
+}
+
+void chunk_write_be32(RWStructuredBuffer<uint8_t> dst, uint32_t pos, uint32_t v)
+{
+    dst[pos + 0u] = uint8_t((v >> 24u) & 0xffu);
+    dst[pos + 1u] = uint8_t((v >> 16u) & 0xffu);
+    dst[pos + 2u] = uint8_t((v >> 8u) & 0xffu);
+    dst[pos + 3u] = uint8_t(v & 0xffu);
+}
+
+void chunk_write_be64(RWStructuredBuffer<uint8_t> dst, uint32_t pos, uint64_t v)
+{
+    chunk_write_be32(dst, pos, uint32_t(v >> 32u));
+    chunk_write_be32(dst, pos + 4u, uint32_t(v & 0xffffffffu));
+}
+
+// Warp-parallel port of pac_emit_lz4 (pac.c:650-689).
+// All 32 lanes of the warp must execute together with identical block arguments.
+uint32_t lz4_encode_block_warp(StructuredBuffer<uint8_t> inTransposed, uint32_t inBase, uint32_t n,
+                               StructuredBuffer<SbzEncSeq> inSeqs, uint32_t seqBase, uint32_t seqCount,
+                               RWStructuredBuffer<uint8_t> outSlots, uint32_t slotBase,
+                               uint32_t lane)
+{
+    uint32_t anchor = 0u;
+    uint32_t ip = 0u;
+    uint32_t op = 0u;
+
+    for (uint32_t k = 0u; k < seqCount; ++k)
+    {
+        const SbzEncSeq s = inSeqs[seqBase + k];
+        const uint32_t orig = sbz_seq_ml(s);
+        uint32_t m = orig;
+        ip += sbz_seq_lit(s);
+        if (orig == 0u)
+            continue;
+        if (ip + m + 5u > n)
+            m = (ip + 5u < n) ? (n - 5u - ip) : 0u;
+        if (m < 4u || ip + 12u > n)
+        {
+            ip += orig;
+            continue;
+        }
+
+        const uint32_t lit = ip - anchor;
+        const uint32_t ml = m - 4u;
+        const uint32_t tok = ((lit < 15u ? lit : 15u) << 4u) | (ml < 15u ? ml : 15u);
+        const uint32_t litExtra = (lit >= 15u) ? lz4_extra_len_bytes(lit - 15u) : 0u;
+        const uint32_t mlExtra = (ml >= 15u) ? lz4_extra_len_bytes(ml - 15u) : 0u;
+
+        if (lane == 0u)
+        {
+            outSlots[slotBase + op] = uint8_t(tok);
+            if (lit >= 15u)
+                lz4_write_len(outSlots, slotBase + op + 1u, lit - 15u);
+            const uint32_t offPos = slotBase + op + 1u + litExtra + lit;
+            const uint32_t seqOff = sbz_seq_off(s);
+            outSlots[offPos] = uint8_t(seqOff & 0xffu);
+            outSlots[offPos + 1u] = uint8_t((seqOff >> 8u) & 0xffu);
+            if (ml >= 15u)
+                lz4_write_len(outSlots, offPos + 2u, ml - 15u);
+        }
+
+        const uint32_t litOut = slotBase + op + 1u + litExtra;
+        for (uint32_t c = lane; c < lit; c += 32u)
+            outSlots[litOut + c] = inTransposed[inBase + anchor + c];
+
+        op += 1u + litExtra + lit + 2u + mlExtra;
+        anchor = ip + m;
+        ip += orig;
+    }
+
+    const uint32_t tailLit = n - anchor;
+    const uint32_t tailExtra = (tailLit >= 15u) ? lz4_extra_len_bytes(tailLit - 15u) : 0u;
+    if (lane == 0u)
+    {
+        outSlots[slotBase + op] = uint8_t((tailLit < 15u ? tailLit : 15u) << 4u);
+        if (tailLit >= 15u)
+            lz4_write_len(outSlots, slotBase + op + 1u, tailLit - 15u);
+    }
+    const uint32_t tailOut = slotBase + op + 1u + tailExtra;
+    for (uint32_t c = lane; c < tailLit; c += 32u)
+        outSlots[tailOut + c] = inTransposed[inBase + anchor + c];
+
+    return op + 1u + tailExtra + tailLit;
+}
+
+#endif // SBZ_LZ4_ENCODE_SLANGH

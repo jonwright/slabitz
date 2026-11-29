@@ -30,6 +30,7 @@ from run_bshuf_chain import (LIB, KDIR, find_chunked, data_required)  # noqa: E4
 SBZ_OK = 0
 SBZ_ERR_ARGS = -3
 SBZ_ERR_CORRUPT = -5
+SBZ_ERR_LIMIT = -6
 SBZ_ERR_UNSUPPORTED = -7
 SBZ_ERR_BUSY = -8
 SBZ_CODEC_LZ4 = 1
@@ -71,6 +72,11 @@ def load_lib():
     lib.sbz_zstd_decode.argtypes = [
         ct.c_void_p, ct.c_char_p, ct.c_size_t, ct.c_uint64, ct.POINTER(Chunk), ct.c_uint32,
         ct.c_uint64, ct.c_uint64, ct.c_uint64, ct.c_void_p]
+    lib.sbz_bshuf_encode_bound.argtypes = [ct.c_uint32, ct.c_uint32, ct.c_uint32, ct.c_uint64]
+    lib.sbz_bshuf_encode_bound.restype = ct.c_uint64
+    lib.sbz_bshuf_encode_device.argtypes = [
+        ct.c_void_p, ct.c_int, ct.c_uint32, ct.c_uint32, ct.c_uint64, ct.c_uint32,
+        ct.c_uint64, ct.c_uint64, ct.c_uint64, ct.c_uint64, ct.c_void_p]
     return lib
 
 
@@ -550,8 +556,104 @@ def main():
     lib.sbz_ctx_destroy(c1)
 
     assert compared > 0
+    test_encode_api(lib, cu)
     print(f"PASS: {compared} B compared, 0 failed")
     return 0
+
+
+def test_encode_api(lib, cu):
+    import numpy as np
+    ctx = lib.sbz_ctx_create(0, KDIR.encode(), None, 0)
+    assert ctx
+    try:
+        # sbz_bshuf_encode_bound valid & invalid args
+        assert lib.sbz_bshuf_encode_bound(2, 8192, 1, 16384) > 16384
+        assert lib.sbz_bshuf_encode_bound(2, 8192, 1, 0) == 0
+        assert lib.sbz_bshuf_encode_bound(3, 8192, 1, 16384) == 0
+        assert lib.sbz_bshuf_encode_bound(2, 8192, 0, 16384) == 0
+        assert lib.sbz_bshuf_encode_bound(2, 8192, 0xFFFFFFFF, 1 << 40) == 0
+
+        # Argument / overflow rejections
+        assert lib.sbz_bshuf_encode_device(ctx, SBZ_CODEC_ZSTD, 2, 8192, 1, 0, 16384, 1, 32768, 0, None) == SBZ_ERR_ARGS
+        assert lib.sbz_bshuf_encode_device(ctx, SBZ_CODEC_ZSTD, 2, 8192, 1, 1, 0, 1, 32768, 0, None) == SBZ_ERR_ARGS
+        assert lib.sbz_bshuf_encode_device(ctx, SBZ_CODEC_ZSTD, 2, 8192, 0, 1, 16384, 1, 32768, 0, None) == SBZ_ERR_ARGS
+        assert lib.sbz_bshuf_encode_device(ctx, SBZ_CODEC_ZSTD, 2, 8192, 1, 1, 16384, 0, 32768, 0, None) == SBZ_ERR_ARGS
+        # CF-04a: wrapped 64-bit product (2^31 * 2^33 == 0 mod 2^64)
+        assert lib.sbz_bshuf_encode_device(ctx, SBZ_CODEC_ZSTD, 1, 8192, 1, 1 << 31, 1 << 33, 1, 1 << 30, 0, None) == SBZ_ERR_LIMIT
+        # CF-04b: input <= 4 GiB whose encoded output bound exceeds 4 GiB
+        assert lib.sbz_bshuf_encode_device(ctx, SBZ_CODEC_ZSTD, 2, 8192, 1, 16, 256 * 1024 * 1024, 1, 1 << 32, 0, None) == SBZ_ERR_LIMIT
+
+        # CF-04c: 5 queued encodes without wait(), then one wait()
+        rng = np.random.default_rng(1901)
+        fb = 32768
+        blk = 8192
+        cap = lib.sbz_bshuf_encode_bound(2, blk, 1, fb)
+        frames = [rng.integers(0, 500, size=fb // 2, dtype=np.uint16) for _ in range(5)]
+        d_srcs = [d_alloc(cu, fb) for _ in range(5)]
+        d_dsts = [d_alloc(cu, cap) for _ in range(5)]
+        d_offs = [d_alloc(cu, 16) for _ in range(5)]
+        d_dec = d_alloc(cu, fb)
+        try:
+            for i in range(5):
+                assert cu.cuMemcpyHtoD_v2(d_srcs[i], frames[i].ctypes.data, fb) == 0
+                assert lib.sbz_bshuf_encode_device(
+                    ctx, SBZ_CODEC_ZSTD, 2, blk, d_srcs[i], 1, fb, d_dsts[i], cap, d_offs[i], None
+                ) == SBZ_OK
+            assert lib.sbz_ctx_wait(ctx) == SBZ_OK
+            csizes = []
+            for i in range(5):
+                offs = (ct.c_uint64 * 2)()
+                assert cu.cuMemcpyDtoH_v2(offs, d_offs[i], 16) == 0
+                csize = offs[1] - offs[0]
+                assert 12 < csize <= cap
+                csizes.append(csize)
+                sp = Chunk(0, csize)
+                g = Geom(2, fb, blk)
+                assert lib.sbz_bshuf_decode_device(
+                    ctx, SBZ_CODEC_ZSTD, ct.byref(g), d_dsts[i], ct.byref(sp), 1, d_dec, 0, fb, 0, None
+                ) == SBZ_OK
+                assert lib.sbz_ctx_wait(ctx) == SBZ_OK
+                got = d_to_bytes(cu, d_dec, fb)
+                assert got == frames[i].tobytes(), f"5-queued encode frame {i} mismatch"
+
+            # CF-06.7: encode_device + decode_device + single sbz_ctx_wait()
+            assert lib.sbz_bshuf_encode_device(
+                ctx, SBZ_CODEC_LZ4, 2, blk, d_srcs[0], 1, fb, d_dsts[0], cap, d_offs[0], None
+            ) == SBZ_OK
+            g = Geom(2, fb, blk)
+            sp0 = Chunk(0, csizes[1])
+            assert lib.sbz_bshuf_decode_device(
+                ctx, SBZ_CODEC_ZSTD, ct.byref(g), d_dsts[1], ct.byref(sp0), 1, d_dec, 0, fb, 0, None
+            ) == SBZ_OK
+            assert lib.sbz_ctx_wait(ctx) == SBZ_OK
+            assert d_to_bytes(cu, d_dec, fb) == frames[1].tobytes()
+
+            # CF-06.8: encode error then decode error -> sbz_ctx_error reflects decode error
+            assert lib.sbz_bshuf_encode_device(
+                ctx, SBZ_CODEC_ZSTD, 2, blk, d_srcs[0], 1, fb, d_dsts[0], 8, d_offs[0], None
+            ) == SBZ_OK
+            assert lib.sbz_ctx_wait(ctx) == SBZ_ERR_LIMIT
+            assert len(lib.sbz_ctx_error(ctx)) > 0
+            assert lib.sbz_bshuf_decode_device(
+                ctx, 99, ct.byref(g), d_dsts[1], ct.byref(sp0), 1, d_dec, 0, fb, 0, None
+            ) == SBZ_ERR_ARGS
+            err_msg = lib.sbz_ctx_error(ctx).decode()
+            assert "unknown codec" in err_msg, f"unexpected error msg: {err_msg!r}"
+        finally:
+            for p in d_srcs + d_dsts + d_offs + [d_dec]:
+                cu.cuMemFree_v2(p)
+        print("encode C API (bounds, overflow, 5-queued, mixed wait, error attr): PASS")
+    finally:
+        lib.sbz_ctx_destroy(ctx)
+
+    import platform
+    import subprocess
+    subprocess.run(["make", "-s", "build/fuzz_encode"], cwd=ROOT, check=True)
+    fuzz_bin = os.path.join(ROOT, "build", "fuzz_encode")
+    fuzz_cmd = ["setarch", platform.machine(), "-R", fuzz_bin]
+    r = subprocess.run(fuzz_cmd, cwd=ROOT, timeout=60, capture_output=True, text=True)
+    assert r.returncode == 0, f"fuzz_encode failed (rc={r.returncode}):\n{r.stdout}\n{r.stderr}"
+    print(r.stdout.strip())
 
 
 if __name__ == "__main__":

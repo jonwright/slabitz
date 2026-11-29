@@ -122,7 +122,10 @@ Tool overrides: `SLANGC`, `NVCC`, `CUDA_ARCH`, `BUILD_DIR`;
 `SLABITZ_DS_DIR` builds against an upstream DirectStorage checkout instead of
 the vendored headers. At run time `CUDA_DRIVER` selects the driver library,
 `SLABITZ_KERNEL_DIR` the cubin directory, and `SLABITZ_DEBUG_SYNC=1`
-synchronises after each stage.
+synchronises after each stage. For encoder tests, `PAC_LIB` points to
+`pac-zstd/build/libpac.so` (parity/ratio checks) and `SLABITZ_SKIP_EXTERNAL=1`
+skips `pac-zstd`'s external `check_rfc` / `build-compat` validators in
+`tests/run_zstd_encode.py` when they are not built.
 
 ## Layout
 

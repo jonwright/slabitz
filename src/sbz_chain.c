@@ -14,6 +14,7 @@
 #include <string.h>
 
 #include "sbz_chain.h"
+#include "sbz_encode.h"
 #include "sbz_kernels.h"
 #include "host_walk.h"
 
@@ -2692,6 +2693,9 @@ int sbz_dctx_read_buffer(sbz_dctx *dc, const char *name, void *dst, size_t *byte
 
 struct sbz_ctx {
     sbz_dctx *dc;
+    sbz_ectx *ec;
+    int pending_encode;
+    int last_was_encode;
 };
 
 const char *sbz_version(void)
@@ -2719,13 +2723,16 @@ void sbz_ctx_destroy(sbz_ctx *ctx)
 {
     if (!ctx)
         return;
+    sbz_ectx_destroy(ctx->ec);
     sbz_dctx_destroy(ctx->dc);
     free(ctx);
 }
 
 const char *sbz_ctx_error(const sbz_ctx *ctx)
 {
-    return ctx ? sbz_dctx_error(ctx->dc) : "null context";
+    if (!ctx)
+        return "null context";
+    return (ctx->last_was_encode && ctx->ec) ? sbz_ectx_error(ctx->ec) : sbz_dctx_error(ctx->dc);
 }
 
 uint64_t sbz_ctx_alloc_count(const sbz_ctx *ctx)
@@ -2887,6 +2894,7 @@ int sbz_bshuf_decode_device(sbz_ctx *ctx, int codec, const sbz_bshuf_geom *geom,
     int rc;
     if (!ctx || !ctx->dc || !geom || !dev_src || !chunks || n == 0 || !dev_dst)
         return SBZ_ERR_ARGS;
+    ctx->last_was_encode = 0;
     if (codec != SBZ_CODEC_LZ4 && codec != SBZ_CODEC_ZSTD)
         return fail(ctx->dc, SBZ_ERR_ARGS, "unknown codec %d", codec);
     dc = ctx->dc;
@@ -2940,6 +2948,7 @@ int sbz_bshuf_decode(sbz_ctx *ctx, int codec, uint32_t elem_size, const void *ho
     int rc;
     if (!ctx || !ctx->dc || !host_src || !chunks || n == 0 || !dev_dst)
         return SBZ_ERR_ARGS;
+    ctx->last_was_encode = 0;
     if (codec != SBZ_CODEC_LZ4 && codec != SBZ_CODEC_ZSTD)
         return fail(ctx->dc, SBZ_ERR_ARGS, "unknown codec %d", codec);
     dc = ctx->dc;
@@ -2994,6 +3003,7 @@ int sbz_zstd_decode(sbz_ctx *ctx, const void *host_src, size_t src_size, uint64_
     int rc;
     if (!ctx || !ctx->dc || !host_src || src_size == 0 || !dev_dst)
         return SBZ_ERR_ARGS;
+    ctx->last_was_encode = 0;
     dc = ctx->dc;
 
     dc->stage_slot = (dc->stage_slot + 1) & 3;
@@ -3056,11 +3066,56 @@ int sbz_zstd_decode(sbz_ctx *ctx, const void *host_src, size_t src_size, uint64_
     return rc;
 }
 
-int sbz_ctx_wait(sbz_ctx *ctx)
+int sbz_bshuf_encode_device(sbz_ctx *ctx, int codec, uint32_t elem_size,
+                            uint32_t block_bytes, uint64_t dev_src, uint32_t nframes,
+                            uint64_t frame_bytes, uint64_t dev_dst, uint64_t dst_capacity,
+                            uint64_t dev_chunk_offs, void *stream)
 {
+    int rc;
     if (!ctx || !ctx->dc)
         return SBZ_ERR_ARGS;
-    return sbz_dctx_wait(ctx->dc);
+    if (codec != SBZ_CODEC_LZ4 && codec != SBZ_CODEC_ZSTD)
+        return SBZ_ERR_ARGS;
+    if (!ctx->ec) {
+        ctx->ec = sbz_ectx_create(ctx->dc->be, 0);
+        if (!ctx->ec)
+            return SBZ_ERR_NOMEM;
+    }
+    ctx->last_was_encode = 1;
+    if (codec == SBZ_CODEC_ZSTD)
+        rc = sbz_ectx_encode_zstd_device_async(ctx->ec, elem_size, block_bytes, dev_src,
+                                               nframes, frame_bytes, dev_dst, dst_capacity,
+                                               dev_chunk_offs, stream);
+    else
+        rc = sbz_ectx_encode_lz4_device_async(ctx->ec, elem_size, block_bytes, dev_src,
+                                              nframes, frame_bytes, dev_dst, dst_capacity,
+                                              dev_chunk_offs, stream);
+    if (rc == SBZ_OK && nframes > 0u)
+        ctx->pending_encode = 1;
+    return rc;
+}
+
+int sbz_ctx_wait(sbz_ctx *ctx)
+{
+    int had_enc, rc_enc = SBZ_OK, rc_dec = SBZ_OK;
+    if (!ctx || !ctx->dc)
+        return SBZ_ERR_ARGS;
+    had_enc = ctx->pending_encode;
+    if (had_enc) {
+        ctx->pending_encode = 0;
+        rc_enc = sbz_ectx_wait_encode(ctx->ec);
+    }
+    if (!had_enc || ctx->dc->pending)
+        rc_dec = sbz_dctx_wait(ctx->dc);
+    if (rc_enc != SBZ_OK) {
+        ctx->last_was_encode = 1;
+        return rc_enc;
+    }
+    if (rc_dec != SBZ_OK) {
+        ctx->last_was_encode = 0;
+        return rc_dec;
+    }
+    return SBZ_OK;
 }
 
 int sbz_ctx_query(sbz_ctx *ctx)
@@ -3071,5 +3126,5 @@ int sbz_ctx_query(sbz_ctx *ctx)
     rc = ctx->dc->be->ops->query_done(ctx->dc->be);
     if (rc != SBZ_OK)
         return rc;
-    return sbz_dctx_wait(ctx->dc);
+    return sbz_ctx_wait(ctx);
 }

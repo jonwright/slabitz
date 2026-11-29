@@ -16,7 +16,7 @@ BUILD   := build
 PREFIX  ?= /usr/local
 
 HOST_OBJ := $(BUILD)/host_walk.o
-LIB_OBJ  := $(HOST_OBJ) $(BUILD)/sbz_cuda.o $(BUILD)/sbz_chain.o
+LIB_OBJ  := $(HOST_OBJ) $(BUILD)/sbz_cuda.o $(BUILD)/sbz_chain.o $(BUILD)/sbz_encode.o
 
 .PHONY: all clean install
 
@@ -36,10 +36,17 @@ $(BUILD)/fuzz_host_walk: tests/fuzz_host_walk.c src/host_walk.c src/host_walk.h 
 	$(CC) -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all \
 	    -Isrc -Iinclude -o $@ tests/fuzz_host_walk.c src/host_walk.c
 
+$(BUILD)/fuzz_encode: tests/fuzz_encode.c src/sbz_encode.c src/sbz_encode.h src/sbz_backend.h src/sbz_kernels.h src/sbz_kernels_gen.h include/slabitz.h | $(BUILD)
+	$(CC) -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all $(WARN) \
+	    -Isrc -Iinclude -o $@ tests/fuzz_encode.c src/sbz_encode.c
+
 $(BUILD)/sbz_cuda.o: src/sbz_cuda.c include/slabitz.h src/sbz_backend.h src/sbz_kernels.h src/sbz_kernels_gen.h | $(BUILD)
 	$(CC) $(CFLAGS) $(XFLAGS) -c -o $@ $<
 
-$(BUILD)/sbz_chain.o: src/sbz_chain.c include/slabitz.h src/sbz_chain.h src/sbz_backend.h src/sbz_kernels.h src/sbz_kernels_gen.h src/host_walk.h | $(BUILD)
+$(BUILD)/sbz_chain.o: src/sbz_chain.c include/slabitz.h src/sbz_chain.h src/sbz_encode.h src/sbz_backend.h src/sbz_kernels.h src/sbz_kernels_gen.h src/host_walk.h | $(BUILD)
+	$(CC) $(CFLAGS) $(XFLAGS) -c -o $@ $<
+
+$(BUILD)/sbz_encode.o: src/sbz_encode.c src/sbz_encode.h include/slabitz.h src/sbz_backend.h src/sbz_kernels.h src/sbz_kernels_gen.h | $(BUILD)
 	$(CC) $(CFLAGS) $(XFLAGS) -c -o $@ $<
 
 # No RPATH in the libraries: they need only libc and libdl. A conda compiler
@@ -64,4 +71,4 @@ install: $(BUILD)/libslabitz.so include/slabitz.h
 	install -m 755 $(BUILD)/libslabitz.so $(DESTDIR)$(PREFIX)/lib/libslabitz.so
 
 clean:
-	rm -f $(BUILD)/*.o $(BUILD)/libslabitz.so $(BUILD)/fuzz_host_walk
+	rm -f $(BUILD)/*.o $(BUILD)/libslabitz.so $(BUILD)/fuzz_host_walk $(BUILD)/fuzz_encode

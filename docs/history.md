@@ -300,6 +300,19 @@ output element by element with the reference and the oracle.
     inputs went from 310 silent overruns and 81 GPU faults to 0 and 11
     with T09; the rest is T11b, and a literal over-read found by memcheck
     is T11a.
+35. **GPU encoders** (2026-11-29, branch `t19-zstd-encoder`). T17: GPU
+    bitshuffle and pac's plane-aware parse as shared encoder stages. T18
+    (drafted by the DeepSeek worker): bitshuffle-LZ4 chunks byte-identical to
+    pac. T19: bitshuffle-zstd chunks 0.78% smaller than pac over the 12-case
+    matrix, decoded byte-exact by slabitz, hdf5plugin, pac's `check_rfc` and
+    libzstd 18d02cbf, 1.4.7, 1.5.2 and 1.6.0; hardened after review (CF-02
+    to CF-06: slot bounds, host C overflow checks, an ASan encode fuzz,
+    Python wrapper checks). L40S tuning went step by step: the vectorised
+    BitShuffleEncode and 128-byte parse scan that helped the GTX 1050 Ti
+    were slower on the L40S, and were replaced by a tiled register transpose
+    and reverted. The decode gate passed. Still open: a test that reaches
+    the exactly-131072-byte compressed-block guard (a mutation removing it
+    was not caught).
 
 ## Publication snapshot
 
