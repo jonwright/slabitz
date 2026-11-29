@@ -176,7 +176,8 @@ def main():
     cu = cuda()
     ver = lib.sbz_version().decode()
     print("sbz_version:", ver)
-    assert ver == "0.1.0"
+    import slabitz
+    assert ver == slabitz.__version__
 
     # Check dladdr fallback when SLABITZ_KERNEL_DIR is unset and build/kernels exists
     k_fat = os.path.join(ROOT, "build", "kernels")

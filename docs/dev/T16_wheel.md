@@ -1,20 +1,20 @@
 # T16: Wheel
 
-Status: todo
+Status: review (`sm_61` fresh-install + `test_python.py` + corrupt-ID check passed 2026-11-29; L40S / `crunch` wheel install pending)
 Executor: worker (DeepSeek), reviewed by Claude
 Depends on: T05 (the kernel sets verified on old cards), T14
 Branch: `t16-wheel`
 
 ## Goal
 
-`pip install slabitz-*.whl` gives a working decoder on any card from sm_35
-to sm_90, and on newer cards through PTX. Nothing has to be built on the
-user's side. This is P4 step 5 of `docs/archive/plan_p4_api.md`.
+`pip install slabitz-*.whl` gives a working GPU decoder and encoder on any card
+from sm_35 to sm_90, and on newer cards through PTX. Nothing has to be built on
+the user's side. This is P4 step 5 of `docs/archive/plan_p4_api.md`.
 
 ## Background
 
-- **The fatbins.** `build/kernels/` holds 22 fatbins, one per kernel
-  (5.1 MB), covering sm_35, sm_50..sm_90 and compute_90 PTX. They are
+- **The fatbins.** `build/kernels/` holds 30 fatbins, one per kernel
+  (~6 MB), covering sm_35, sm_50..sm_90 and compute_90 PTX. They are
   built by `sbz build-sm35 && sbz build-fatbins`.
 - **One module per kernel** is intentional (`AGENTS.md` rules). If one
   distribution file is wanted later, it must be a host-side bundle loaded
@@ -44,7 +44,7 @@ user's side. This is P4 step 5 of `docs/archive/plan_p4_api.md`.
 ## Acceptance
 
 1. `sbz wheel` produces `dist/slabitz-<ver>-py3-none-manylinux_2_28_x86_64.whl`.
-2. `unzip -l` lists `libslabitz.so`, 22 fatbins and `sbz_kernels.id`.
+2. `unzip -l` lists `libslabitz.so`, 30 fatbins and `sbz_kernels.id`.
 3. `readelf -d libslabitz.so | grep -i -E "rpath|runpath"` prints nothing.
    `ldd` shows no conda paths.
 4. **Fresh-venv test.** Make a venv in

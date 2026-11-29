@@ -1,0 +1,3 @@
+# Pinned: MkDocs 2.0 is an incompatible rewrite not supported by mkdocs-material.
+mkdocs==1.6.1
+mkdocs-material==9.7.7

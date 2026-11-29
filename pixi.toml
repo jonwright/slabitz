@@ -48,6 +48,7 @@ build-fatbins = "bash tools/sbz.sh build-fatbins"
 test = "bash tools/sbz.sh test"
 test-kernels = "bash tools/sbz.sh test-kernels"
 pytest = "bash tools/sbz.sh pytest"
+wheel = "bash tools/sbz.sh wheel"
 
 # Kepler (sm_35) kernels: CUDA 12 dropped sm_35, so they are compiled with
 # NVRTC from CUDA 11.8 (no host compiler needed). Separate environment because

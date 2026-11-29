@@ -308,6 +308,7 @@ case "$sub" in
     test) cmd_test "$@" ;;
     test-kernels) cmd_build; bash tests/run_kernel_scripts.sh ;;  # T01; not part of `test` (slower)
     pytest) require_env; cmd_build; timeout "${SBZ_TEST_TIMEOUT:-3600}" python3 -m pytest tests "$@" ;;
+    wheel) cmd_build "$@"; cmd_build_fatbins; python3 "$REPO/tools/build_wheel.py" ;;
     gate) optional gate bench/gate.py "$@" ;;
     where) cmd_where "$@" ;;
     key) require_env; key ;;

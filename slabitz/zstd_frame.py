@@ -34,7 +34,11 @@ class ZstdBlock:
         self.data = data
 
     def __repr__(self):
-        return f"ZstdBlock(type={self.type_name}, last={self.last}, size={len(self.data)})"
+        return "ZstdBlock(type=%s, last=%r, size=%d)" % (
+            self.type_name,
+            self.last,
+            len(self.data),
+        )
 
 
 def _fcs_size(desc, single_seg):

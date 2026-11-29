@@ -6,7 +6,7 @@ report). Current status and next steps: `../AGENTS.md`.
 
 ## Who did what
 
-- **jonwright** (ESRF): goal and constraints (bitshuffle-zstd on the GPU, old
+- **jonwright**: goal and constraints (bitshuffle-zstd on the GPU, old
   cards must work), choice of DirectStorage as the source, test runs on the
   TITAN Black (sm_35) and other machines, accept/reject decisions.
 - **Architect: Claude (Opus 5.5)**: plans, briefs for the worker, root causes
@@ -16,6 +16,12 @@ report). Current status and next steps: `../AGENTS.md`.
   transcriptions, kernel ports, test harnesses, P1 kernels, drafts of P2
   stage 2, P3 and the benchmark harness. Ran unattended from written briefs in
   scratch clones; Claude reviewed and re-ran the tests before each commit.
+- **GPU encoder: Neon and Hydrogen** (running in Antigravity on Jon's home
+  computer with an NVIDIA GeForce GTX 1050 Ti): developed the GPU bitshuffle
+  transpose and plane-aware LZ4/zstd encoder kernels, host C integration,
+  hardening, and Python demos/docs.
+- **Code review & hardening audits: DeepSeek V4.1 Flash**: identified the
+  encoder safety, testing, and regression items fixed prior to merge.
 
 ## Method (unchanged throughout)
 
@@ -300,19 +306,45 @@ output element by element with the reference and the oracle.
     inputs went from 310 silent overruns and 81 GPU faults to 0 and 11
     with T09; the rest is T11b, and a literal over-read found by memcheck
     is T11a.
-35. **GPU encoders** (2026-11-29, branch `t19-zstd-encoder`). T17: GPU
-    bitshuffle and pac's plane-aware parse as shared encoder stages. T18
-    (drafted by the DeepSeek worker): bitshuffle-LZ4 chunks byte-identical to
-    pac. T19: bitshuffle-zstd chunks 0.78% smaller than pac over the 12-case
-    matrix, decoded byte-exact by slabitz, hdf5plugin, pac's `check_rfc` and
-    libzstd 18d02cbf, 1.4.7, 1.5.2 and 1.6.0; hardened after review (CF-02
-    to CF-06: slot bounds, host C overflow checks, an ASan encode fuzz,
-    Python wrapper checks). L40S tuning went step by step: the vectorised
-    BitShuffleEncode and 128-byte parse scan that helped the GTX 1050 Ti
-    were slower on the L40S, and were replaced by a tiled register transpose
-    and reverted. The decode gate passed. Still open: a test that reaches
-    the exactly-131072-byte compressed-block guard (a mutation removing it
-    was not caught).
+35. **No-FCS chunks, literal slack, device zstd walk, public C API and Python package**
+    (2026-11-28 to 2026-11-29, PRs #18–#25). T10 part 1 (`683fa3d`): zstd frames
+    without `Frame_Content_Size` inside bitshuffle chunks decode using the chunk's
+    block size (plain `.zst` streams without FCS remain deferred as T10 part 2).
+    T11a (`6ce3c34`): padded literal buffers with slack so valid frames are
+    memcheck-clean; the remaining 11 GPU faults on 2008 corrupt compressed-block
+    inputs are deferred as T11b (v1 hard limit: do not decode untrusted data).
+    T22 (`574858f`): Slang target survey at 23 kernels (SPIR-V and HLSL 23/23,
+    Metal 17/23, C++ 11/23). T12 (`0200ed8`): device-only zstd chunk walk
+    (`BshufWalkChunksZstd`) so `sbz_bshuf_decode_device` needs no host pass over
+    compressed bytes. T13 (`12ccaf2`): public C API `include/slabitz.h` (`sbz_ctx`,
+    `sbz_bshuf_decode_device`, `sbz_ctx_wait`/`query`, `sbz_ctx_alloc_count`).
+    T14 (`9386871`): pure-ctypes `slabitz/` Python package with `_backend_drv.py`
+    (`__cuda_array_interface__` v3 and `__dlpack__`), `Decoder`, `decode`, and
+    `decode_device` (zero hot-path allocations, non-blocking stream).
+36. **Decoder performance follow-ups and T20 closure** (2026-11-29, PRs #26–#31).
+    T21e (`32bc476`): `bench/stream_pipeline.py` overlaps H2D upload with decode on
+    L40S (`0.64–1.08x` of `max(upload, device)`). T21f (`1e1cd31`): eliminated the
+    redundant second host block walk in `src/sbz_chain.c` for stock LZ4 (64-frame
+    per-frame wall `<=` 16-frame wall). T21d (`11c7966`): 1,024-dword LDS + 64-bit
+    shift-register Huffman decoder gave -13% `Literals` on `sm_61` and was neutral
+    on L40S. T20 (`f52b8e6`): closed with no kernel change after testing two
+    parallel `ExecuteSequences` prototypes (`docs/archive/dev/reports/T20.md`).
+37. **GPU encoders** (2026-11-29, PR #32 `3f25856`). T17: GPU bitshuffle and
+    pac's plane-aware parse as shared encoder stages. T18 (drafted by the DeepSeek
+    worker): bitshuffle-LZ4 chunks byte-identical to pac. T19: bitshuffle-zstd
+    chunks 0.78% smaller than pac over the 12-case matrix, decoded byte-exact by
+    slabitz, hdf5plugin, pac's `check_rfc` and libzstd `18d02cbf`, `1.4.7`, `1.5.2`,
+    and `1.6.0`; hardened after review (`CF-02` to `CF-06`: slot bounds, host C
+    overflow checks, 50k-case ASan `fuzz_encode`, Python stream/CAI/bounds checks).
+    L40S tuning went step by step: the vectorised `BitShuffleEncode` and 128-byte
+    parse scan that helped `sm_61` regressed on L40S and were replaced by a tiled
+    register transpose (`65.0 / 61.1 GB/s` ZSTD and `114.5 / 101.8 GB/s` LZ4 on
+    `silicon_u16` / `ceo2_u32`, 16 frames/call). Added the `erratum_csize_131072`
+    test + mutation check, passed the L40S decode gate (`bench/gate.py`), and
+    verified both encode and decode on the `sm_35` TITAN Black (driver 340).
+
+All completed task specifications and reports (`T-1` through `T22`, where done)
+are archived under `docs/archive/dev/` and `docs/archive/dev/reports/`.
 
 ## Publication snapshot
 

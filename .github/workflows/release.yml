@@ -1,0 +1,84 @@
+name: release
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+jobs:
+  build-wheel:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify release tag matches __version__
+        if: github.event_name == 'release'
+        run: |
+          python3 - <<'EOF'
+          import os, re
+          tag = os.environ["RELEASE_TAG"]
+          with open("slabitz/__init__.py", "r", encoding="utf-8") as f:
+              py_ver = re.search(r'^__version__\s*=\s*"([^"]+)"', f.read(), re.M).group(1)
+          with open("include/slabitz.h", "r", encoding="utf-8") as f:
+              c_ver = re.search(r'^#define\s+SBZ_VERSION_STRING\s+"([^"]+)"', f.read(), re.M).group(1)
+          assert py_ver == c_ver, f"__version__ ({py_ver}) != SBZ_VERSION_STRING ({c_ver})"
+          want_tag = f"v{py_ver}"
+          assert tag == want_tag, f"Release tag {tag!r} != {want_tag!r}"
+          print(f"Tag {tag} matches __version__ == {py_ver}")
+          EOF
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+      - uses: prefix-dev/setup-pixi@v0.8.1
+        with:
+          environments: "default kepler"
+          cache: true
+      - name: Fetch slangc
+        run: pixi run fetch-slangc
+      - name: Build kernels and x86_64 shared library
+        run: CUDA_ARCH=sm_89 pixi run build
+      - name: Build sm_35 Kepler cubins
+        run: pixi run -e kepler build-sm35
+      - name: Build portable fatbins
+        run: pixi run build-fatbins
+      - name: Build x86_64 wheel
+        run: pixi run wheel
+      - name: CPU-only x86_64 wheel smoke check
+        run: |
+          python3 -m venv /tmp/wheel-test
+          /tmp/wheel-test/bin/pip install --quiet --no-deps dist/*x86_64.whl
+          PYTHONPATH=/tmp/wheel-test/lib/python3.12/site-packages pixi run python3 -c "import slabitz; assert slabitz.version() == slabitz.__version__; print('slabitz', slabitz.__version__)"
+          PYTHONPATH=/tmp/wheel-test/lib/python3.12/site-packages pixi run python3 -m pytest tests/test_python.py -k test_codec_and_geom -v
+      - name: Set up QEMU for ppc64le
+        uses: docker/setup-qemu-action@v3
+        with:
+          platforms: ppc64le
+      - name: Cross-build ppc64le shared library and wheel
+        run: |
+          mkdir -p build/ppc64le
+          docker run --rm --platform linux/ppc64le -v "$PWD:/w" -w /w \
+            quay.io/pypa/manylinux_2_28_ppc64le bash -c "
+              set -e
+              gcc -O2 -Wall -Wextra -std=c99 -D_POSIX_C_SOURCE=200809L -Iinclude \
+                -fPIC -fvisibility=hidden -shared \
+                src/host_walk.c src/sbz_cuda.c src/sbz_chain.c src/sbz_encode.c \
+                -o build/ppc64le/libslabitz.so -ldl
+            "
+          pixi run python3 tools/build_wheel.py --lib build/ppc64le/libslabitz.so --arch ppc64le
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheels
+          path: dist/*.whl
+
+  publish-pypi:
+    needs: build-wheel
+    if: github.event_name == 'release'
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: wheels
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1
