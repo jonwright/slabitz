@@ -1,11 +1,11 @@
 # AGENTS.md: slabitz status, rules and plan pointer
 
-GPU decoders for bitshuffle-zstd and bitshuffle-LZ4 HDF5 chunks (filter 32008,
-e.g. pac output). Microsoft DirectStorage (DS) GPU zstd shaders (HLSL),
-transformed and compiled with Slang to CUDA, driven by a C host library
-through the CUDA driver API; the LZ4 path is a Slang port of the nvCOMP
-decoder used by bslz4_to_sparse. History and lessons: `docs/history.md`.
-Build: `README.md`.
+GPU decoders and encoders for bitshuffle-zstd and bitshuffle-LZ4 HDF5 chunks
+(filter 32008, e.g. pac output). Microsoft DirectStorage (DS) GPU zstd decode
+shaders (HLSL) transformed and compiled with Slang to CUDA, a Slang port of
+the nvCOMP LZ4 decoder, and Slang GPU bitshuffle + plane-aware LZ4/zstd
+encoders, driven by a C host library through the CUDA driver API.
+History and lessons: `docs/history.md`. Build and quickstart: `README.md`.
 
 ## Build and test
 
@@ -13,7 +13,7 @@ Agents work in the shared root `$SLABITZ_DEV_ROOT` (set in the user's
 `~/.bashrc`; maintainer: `/data/id11/jon/hdftest/slabitz`, on GPFS, visible
 from the login node, the Slurm GPU nodes and crunch). `$HOME` is nearly
 full: never put builds, environments, data or worktrees there. The layout
-and tools are defined in `docs/dev/T-1_agent_root.md`:
+and tools are defined in `docs/archive/dev/T-1_agent_root.md`:
 
 ```
 $SLABITZ_DEV_ROOT/AGENT_START.md    read first
@@ -31,43 +31,23 @@ in your worktree and `tmp/<task>`. Never run pixi, pip or conda, and never
 download: a missing dependency goes into QUESTIONS.txt. Do not search the
 filesystem for test data.
 
-Until T-1 is done, the old single workspace is
-`/data/id11/jon/hdftest/slabitz-workspace` (`. env.sh && cd slabitz &&
-CUDA_ARCH=sm_89 pixi run test`). Its `examples` link lacks the thaumatin
-files, which live in
-`/data/id11/jon/hdftest/zenodo_2412270_dls_i04_eiger2_16m_thaumatin/`.
-Outside ESRF, `tools/setup_workspace.sh` still makes a single-checkout
-workspace (see README.md).
+Outside ESRF, `tools/setup_workspace.sh` makes a single-checkout workspace
+(see `README.md`). Run every GPU test under `timeout`: a wave-divergence bug
+shows up as a hang.
 
-Run every GPU test under `timeout`: a wave-divergence bug shows up as a hang.
-
-## Status (2026-11-27)
+## Status (2026-11-29)
 
 | Area | State |
 |---|---|
-| All kernels on the decode path (22 Slang entries, incl. the 2 bit-unshuffle kernels, the 2 LZ4 kernels and the device LZ4 chunk walk; shared stage code in `kernels/lib/`) | ported, each validated vs CPU ref / oracle |
-| C chain: `sbz_dctx_decompress` (concatenated frames) | byte-exact vs libzstd, 11 cases |
-| `sbz_dctx_decompress_frames` (explicit frame list) | byte-exact, real hdf5plugin chunks |
-| `sbz_dctx_bshuf_decompress` (bitshuffle-zstd chunks) | matches hdf5plugin, u8-u64, 8k/248k/256k blocks, tails, corrupt input -> error |
-| `sbz_dctx_bslz4_decompress` (bitshuffle-LZ4 chunks, `kernels/Lz4DecodeBlocks.slang`, fused `kernels/Lz4DecodeUnshuffle.slang` for full blocks of at most 8 kB) | matches hdf5plugin, u8-u64, 8k-256k blocks, tails, corrupt input -> error, fused == unfused; L40S and TITAN Black. Phases 1-3 of `docs/archive/plan_lz4_slang.md` done; plane-aware match copy (runs as fills, plane repeats without a modulo; pac's idea, 3a94af2). L40S, 16 frames/call, device us/frame: silicon 20.4 vs reference 19.6, CeO2 53 vs 67; wall faster than the reference on both (silicon 0.54 ms per 16-frame call, 263 GB/s). `SLABITZ_LZ4_FUSED=0` forces the unfused path |
-| Real pac files (silicon u16, CeO2 u32), 16 frames/call | L40S 41 / 6.5 GB/s; TITAN Black 10 / 2.7 GB/s (`bench/old_cards.py`) |
-| Volta+ (sm_70 and newer) | works (tested on sm_89) |
-| Pre-Volta (sm_35 to sm_61) | works on the sm_35 TITAN Black (check_bshuf 17/17, all per-stage and chain tests) and on the sm_61 GTX 1050 Ti (2026-11-27, commit `bc43e16`, kernel ID `6446e283157f4598`: `run_suite_kernel_dir.sh` 9/9, `run_pac_fixtures.py` 7/7, all 15 `sbz test` scripts pass against `build/kernels`; `run_kernel_scripts.sh` 30/30 pass against `build/`); at kernel ID `4d6567704fd5ebec` (2026-11-28, main `bb081d1`, after T09) the TITAN Black passes the suite with `build/kernels` (9/9), `check_bshuf.py` 17/17 with `build/sm_35` and `run_pac_fixtures.py` 7/7 with both, and the sm_20 Quadro 600 fails cleanly with `SBZ_ERR_KERNEL` (CUresult 209); 1050 Ti rerun at that ID and sm_50 pending (`docs/dev/reports/T05.md`) |
-| Portable kernels (`pixi run -e kepler build-sm35 && pixi run build-fatbins` -> `build/kernels/`) | one fatbin per kernel: sm_35 (NVRTC 11.8), sm_50..sm_90 (nvcc 12.6), compute_90 PTX; 23 files (CheckSequenceOffsets since T09), 5.6 MB. At `4d6567704fd5ebec`: L40S and TITAN Black pass the suite (9/9) and the pac fixtures; the 1050 Ti passed at `6446e283157f4598` (rerun pending, T05) |
-| Other Slang targets (compile only, slangc 2026.22) | Survey 2026-11-28 at 23 kernels: SPIR-V and HLSL 23/23; Metal 17/23 - the same 6 failures as before: `WavePrefixCountBits` has no Metal lowering (PrefixSum, ComputePrefixSum, ParseCompressedBlocks, InitFseTable) and Metal lacks `GetDimensions` (BitUnshuffleSlow, BitUnshuffleWarp; pass byte counts as scalars instead). `BshufWalkChunks` builds for SPIR-V, HLSL and Metal. CPU target (`-target cpp`) compiles 11/23; 12 fail on `error[E36107]` over wave intrinsics (`WaveGetLaneCount` x8, `WaveActiveSum` x1, `WavePrefixSum` x1) and the group barrier (`AllMemoryBarrierWithGroupSync` x2, the 2 LZ4 kernels); groupshared/LDS itself compiles. `docs/dev/reports/T22.md`, `T22_targets.md` |
-| pac-written zstd (local clone of pac-zstd) | done on branch `pac-zstd` (`docs/archive/plan_pac_zstd.md`): verified byte-exact across the 12-case matrix (`bench/pac_matrix.py`: silicon/thaumatin/CeO2 x u16/u32 x mask=0/max-1, 648.9 MB compared) and real zstd files (`tests/run_bshuf_chain.py`). `ExecuteSequences` uses generic `uint4` fills (`off=1`), `uint4`/`uint32` aligned copies (`off=P`), fused short `off=1` fills, and `uint32` literal copies (`maskmax-1` `ExecuteSequences` 3.73x faster on `silicon_u32`); `InitHuffmanTableAndDecompressLiterals` overlaps `GS_PreInit`/`GS_HuffmanTable` (1614 -> 1292 dwords) and uses 1-search table expansion (`Literals` -21% to -24%) |
-| `src/host_walk.c` on corrupt input | bounds-checked: any input -> `SBZ_OK` / `SBZ_ERR_CORRUPT` / `SBZ_ERR_LIMIT` / `SBZ_ERR_UNSUPPORTED` (22 named cases, Block_Maximum_Size = min(window, 128 KiB); ASan/UBSan fuzz, `make build/fuzz_host_walk`, 200k mutants in the test). Compressed-block contents are still trusted by the GPU kernels |
-| Python wrapper, packaging | not started (a ctypes loader is in `slabitz/`) |
-| Test harness | `sbz pytest` runs every `sbz test` and `sbz test-kernels` script (generated from the lists; markers `gpu`, `slow`); `SLABITZ_REQUIRE_DATA=1` turns missing data into failures; `SLABITZ_SKIP_EXTERNAL=1` skips `pac-zstd`'s `check_rfc`/`build-compat` validators in `tests/run_zstd_encode.py` when not built; `PAC_LIB` points to `libpac.so`; committed pac fixtures `data/pac` (7 cases, 272 KB) checked by `tests/run_pac_fixtures.py`; `docs/dev/reports/T02.md` |
-| P4 streaming API | async LZ4 + zstd calls, device-input LZ4 (`sbz_dctx_*_async`, `_device`, `sbz_dctx_wait`); zstd device input, public header, per-chunk status: T12, T13 |
-| zstd feature matrix (T06) | `tests/run_features.py` (in `sbz test`): 366 frames (libzstd 1.5.7 plus hand-built RLE literals, RLE and raw blocks), every frame-header, literals and sequence-mode cell covered by a byte-exact decode, 46.6 MB compared per pass, per-entry and shared-context passes; no xfail (the `Dictionary_ID` 0 frame is an expected UNSUPPORTED since T09); `tests/run_roundtrip.py` (slow): 1362 cases, 657 MB; `docs/dev/reports/T06.md` |
-| zstd version coverage (T07) | `tests/run_compat.py` (in `sbz test`, 58 committed entries; `--full` on `data/compat/`, 283 entries, 2.06 GB compared): 9 zstd versions from bitshuffle 0.4.0's bundled zstd (`18d02cbf`, v1.4.7-403) to 1.6.0 plus 4 bitshuffle 0.4.0 chunks; every decode byte-exact, every expected reject (no FCS, window 2^30/2^31, dictionary) returns UNSUPPORTED and `--patch-from` frames CORRUPT (T09); `docs/dev/reports/T07.md` |
-| Per-kernel Python scripts | every launcher calls `tests/kparams.check_args` (signatures parsed from `src/sbz_kernels_gen.h`) before launch; `sbz test-kernels` runs 22 scripts + 8 modes, 30 pass with nonzero compared counts, 2 retired (`run_parse_blocks`, `smoke_initfsetable`); `docs/dev/reports/T01.md` |
-| Performance regression gate | `bench/gate.py`: 164 cells (decode), L40S baseline `bench/baselines/l40s.json` (node frcrg-gpu5l40s-01); `docs/dev/reports/T03.md`: T03. Encoder gate (`bench/encode_gate.py`) deferred to follow-up `T19b` (2026-11-29; current L40S encoder numbers in `docs/dev/reports/T19-L40S-steps.md` Step 4) |
-| Open performance questions (T04) | L40S, `docs/dev/reports/T04.md`: pac 0.2.0 frames are 3.5% faster than 0.1 frames on the current kernel (rechecked 2026-11-27 on GTX 1050 Ti in `docs/dev/reports/T05.md`: `b840caa/0.1` 8218.0 us vs `main/0.2` 7700.5 us, -6.3% - "+30% ExecuteSequences" did not reproduce); CeO2 zstd time per frame falls with frames per call (1 -> 64: 5-9x), stock LZ4 with host input rises beyond 16 frames (host side, device input does not); fused LZ4 never slower (1.05-2.69x); b840caa made ExecuteSequences 8-19% slower on stock zstd with many plane repeats (wall +5-7%): not the views but per-match code in front of the byte loop in a latency-bound one-wave-per-frame kernel, no fix in the transform keeps the pac gains (T04a), left to T20; T20 closed without a fix (`docs/dev/reports/T20.md`) |
-| Compression | bitshuffle-LZ4 and bitshuffle-zstd encoders on the GPU (`sbz_bshuf_encode_device`, `Decoder.encode`): LZ4 byte-identical to pac; zstd 0.78% smaller than pac over the 12-case matrix, decoded byte-exact by slabitz, hdf5plugin, check_rfc and libzstd 18d02cbf/1.4.7/1.5.2/1.6.0; L40S decode gate pass 2026-11-29; erratum-guard test done; pre-Volta runtime pending crunch; `docs/dev/reports/T17.md`, `T18.md`, `T19.md`, `T19-L40S-steps.md` |
-| Agent environment | shared root `$SLABITZ_DEV_ROOT`: one env, shared data and kernel cache, one worktree per task (`dev-root`, `sbz`, `gpu-run`); `AGENT_START.md`, `docs/dev/reports/T-1.md` |
-| Synthetic data | fitted generator `tools/synth` (version 2), twins of the 8 real files, 36 extensions, 24 worst cases in `data/synth/current` (= `v2`); compare 250 of 256 checks pass (6 misses, all accepted by the maintainer: al2o3 x3 as known; hplc class 2-3 and eiger4m_u32 zstd 3 byte split as near enough), GPU decode time of 5 twin/real pairs within 5%; `docs/dev/reports/T00.md` |
+| Kernels (`SBZ_KERNELS_ID` `27509e6a9e60e3e9`) | **30 Slang entries** (decode + encode, shared stage code in `kernels/lib/`). Portable fatbins (`build/kernels/`): sm_35 (NVRTC 11.8), sm_50..sm_90 (nvcc 12.6), compute_90 PTX |
+| Decoders | `sbz_zstd_decode`, `sbz_bshuf_decode`, `sbz_bshuf_decode_device` (LZ4 fused/unfused + zstd device chunk walk). Byte-exact vs libzstd (`18d02cbf`..`1.6.0`), hdf5plugin, and 366-frame feature matrix (`run_features.py`); u8–u64, 8k–256k blocks, tails, corrupt input -> per-chunk `dev_err` |
+| Encoders (T17–T19, merged `3f25856`) | `sbz_bshuf_encode_device` + `sbz_bshuf_encode_bound`: bitshuffle-LZ4 (byte-identical to pac) and bitshuffle-zstd (-0.78% vs pac across 12-case matrix, decoded by slabitz, hdf5plugin, `check_rfc`, libzstd `18d02cbf`..`1.6.0`). Hardened C/Python safety + 50k-case ASan `fuzz_encode` + `compute-sanitizer` memcheck clean (`0` errors). L40S 16 frames/call: ZSTD 65.0 / 61.1 GB/s, LZ4 114.5 / 101.8 GB/s (`silicon_u16` / `ceo2_u32`) |
+| Hardware verified | Volta+ (`sm_89` L40S), Pascal (`sm_61` GTX 1050 Ti), Kepler (`sm_35` TITAN Black, driver 340 — both decode and encode verified). `sm_50` GTX 960M pending (`T05`) |
+| Public C API & Python package | `include/slabitz.h` (non-blocking, caller-owned device buffers & CUDA streams) and `slabitz/` (`Decoder`, `decode`, `decode_device`, `encode`, `encode_device`, `encode_bound`, `__cuda_array_interface__` v3 & `__dlpack__`). Wheel (`T16`) todo; `bslz4_to_sparse` hook (`T15`) implemented on `slabitz-decoder` branch awaiting `T16` |
+| Examples & docs | `examples/` (`quickstart.py`, `hdf5_roundtrip.py`, `bench_simple.py`) and `docs/` + `mkdocs.yml` (MVP). GitHub CI / Pages deployment todo |
+| `src/host_walk.c` | Bounds-checked (`SBZ_OK` / `CORRUPT` / `LIMIT` / `UNSUPPORTED`, 200k-mutant ASan fuzz). Compressed-block contents still trusted by GPU decode kernels (`T11b` deferred) |
+| Test harness & gates | `sbz test` (21 scripts, incl. encode), `sbz test-kernels` (30 pass, 2 retired), `sbz pytest`. `SLABITZ_REQUIRE_DATA=1` enforces real/synth data; `SLABITZ_SKIP_EXTERNAL=1` skips unbuilt `pac-zstd` external validators. Decode gate: `bench/gate.py` (164 cells, L40S baseline). Encoder gate: deferred to `T19b` |
+| Slang targets (compile survey, `T22`) | Survey at 23 decode kernels: SPIR-V 23/23, HLSL 23/23, Metal 17/23, C++ 11/23 (`docs/archive/dev/reports/T22.md`) |
 
 Output lives on the device (`UnCompressedFramesData` / `BshufOutput`);
 `sbz_dctx_read_buffer` copies a named buffer back (also the debug hook for
@@ -188,10 +168,11 @@ to an output buffer.
 
 ## Plan and next steps
 
-The single actionable plan is `docs/dev/README.md`: an ordered task list
-(T01-T22, one file per task, each with measurable acceptance checks and
-reviewer checks), plus how to execute and how to verify a task. Start there.
-Finished and folded plans are in `docs/archive/` (history, not instructions).
+The single actionable plan is `docs/dev/README.md`: it tracks the remaining
+and deferred tasks (`T16` wheel, `T15` bslz4_to_sparse hook awaiting `T16`,
+`T19b` encoder gate, `T23` test harness speed, `T05` sm_50, optional `T21`,
+`T11b`). Completed task files and reports live in `docs/archive/dev/` and
+`docs/history.md`.
 
 Intended use, which every API and performance decision serves: frames arrive
 as a stream, the upload of batch n+1 overlaps the decode of batch n, decoded
@@ -223,6 +204,4 @@ kernel stops at the first fault, so that is not a proof. Do not decode
 untrusted data. Valid frames are memcheck-clean since T11a (literal slack).
 
 Out of scope for v1: dictionaries (rejected, UNSUPPORTED), GPU checksum verification
-(checksums are skipped). Compression: bitshuffle-LZ4 and bitshuffle-zstd
-encoders on the GPU (T17-T19, the subset pac-zstd emits). Vulkan backend later (behind
-`src/sbz_backend.h`).
+(checksums are skipped). Vulkan backend later (behind `src/sbz_backend.h`).

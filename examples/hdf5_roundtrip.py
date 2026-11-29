@@ -1,0 +1,135 @@
+#!/usr/bin/env python3
+"""HDF5 filter-32008 round-trip: GPU encode -> h5py/hdf5plugin -> CPU & GPU decode.
+
+Demonstrates writing GPU-compressed bitshuffle chunks directly into an HDF5
+dataset with `write_direct_chunk`, reading them back on CPU via `hdf5plugin`,
+and reading raw chunks back to decode on GPU via both `decode()` and
+`decode_device()`.
+"""
+
+import argparse
+import os
+import sys
+import tempfile
+
+import h5py
+import hdf5plugin
+import numpy as np
+
+_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
+
+import slabitz  # noqa: E402
+from slabitz import _backend_drv as drv  # noqa: E402
+
+
+def make_frames(nframes=4, shape=(512, 512), dtype=np.uint16, seed=123):
+    rng = np.random.default_rng(seed)
+    frames = rng.poisson(0.4, size=(nframes,) + shape).astype(dtype)
+    for i in range(nframes):
+        for _ in range(20):
+            y = int(rng.integers(4, shape[0] - 4))
+            x = int(rng.integers(4, shape[1] - 4))
+            frames[i, y - 1 : y + 2, x - 1 : x + 2] += 200
+    return frames
+
+
+def load_frames_from_h5(path, max_frames):
+    with h5py.File(path, "r") as f:
+        for name in f:
+            obj = f[name]
+            if isinstance(obj, h5py.Dataset) and obj.ndim >= 3:
+                return np.asarray(obj[:max_frames])
+        raise RuntimeError(f"No >=3D dataset found in {path}")
+
+
+def roundtrip_codec(dec, frames, codec, codec_name, block_bytes):
+    nframes = frames.shape[0]
+    frame_shape = frames.shape[1:]
+    dtype = frames.dtype
+    nelems_per_block = block_bytes // dtype.itemsize
+
+    # 1. Encode batch on GPU
+    chunks = dec.encode(list(frames), codec=codec, block_bytes=block_bytes)
+    assert len(chunks) == nframes
+
+    compared = 0
+    with tempfile.NamedTemporaryFile(suffix=".h5", delete=True) as tmp:
+        # 2. Write raw filter-32008 chunks into HDF5
+        with h5py.File(tmp.name, "w") as f:
+            ds = f.create_dataset(
+                "data",
+                shape=frames.shape,
+                dtype=dtype,
+                chunks=(1,) + frame_shape,
+                **hdf5plugin.Bitshuffle(nelems=nelems_per_block, cname=codec_name),
+            )
+            for i, chunk in enumerate(chunks):
+                ds.id.write_direct_chunk((i, 0, 0), chunk)
+
+        # 3. Verify CPU readback via hdf5plugin
+        with h5py.File(tmp.name, "r") as f:
+            cpu_frames = f["data"][:]
+            assert np.array_equal(cpu_frames, frames), f"{codec_name}: CPU hdf5plugin mismatch"
+            compared += frames.nbytes
+
+            # 4. Read raw chunks back and decode on GPU (high-level decode)
+            ds = f["data"]
+            raw_chunks = [bytes(ds.id.read_direct_chunk((i, 0, 0))[1]) for i in range(nframes)]
+
+        out, err = dec.decode(raw_chunks, codec, dtype, frame_shape)
+        dec.wait()
+        assert (err.get() == 0).all()
+        assert np.array_equal(out.get(), frames), f"{codec_name}: GPU decode() mismatch"
+        compared += frames.nbytes
+
+        # 5. Also demonstrate device-resident decode_device() (zero hot-path allocs)
+        lens = np.array([len(c) for c in raw_chunks], dtype=np.uint64)
+        offs = np.zeros(nframes, dtype=np.uint64)
+        if nframes > 1:
+            np.cumsum(lens[:-1], out=offs[1:])
+        blob = np.frombuffer(b"".join(raw_chunks), dtype=np.uint8)
+
+        geom = slabitz.geom_from_chunk(raw_chunks[0], dtype)
+        d_src = drv.asarray(blob)
+        d_out = drv.empty((nframes,) + frame_shape, dtype)
+        d_err = drv.empty((nframes,), np.int32)
+
+        dec.decode_device(d_src, offs, lens, d_out, codec=codec, geom=geom, err=d_err)
+        dec.wait()
+        assert (d_err.get() == 0).all()
+        assert np.array_equal(d_out.get(), frames), f"{codec_name}: GPU decode_device() mismatch"
+        compared += frames.nbytes
+
+    total_comp = sum(len(c) for c in chunks)
+    print(
+        f"{codec_name.upper():4s}: {nframes} frames {frames.nbytes / 1e6:.2f} MB -> "
+        f"{total_comp / 1e6:.2f} MB ({frames.nbytes / total_comp:.2f}x), "
+        f"verified {compared} B (CPU hdf5plugin + GPU decode + GPU decode_device)"
+    )
+    return compared
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--input", help="Optional HDF5 file to read frames from")
+    ap.add_argument("--frames", type=int, default=4, help="Number of frames (default: 4)")
+    args = ap.parse_args()
+
+    if args.input:
+        frames = load_frames_from_h5(args.input, args.frames)
+    else:
+        frames = make_frames(nframes=args.frames)
+
+    total_compared = 0
+    with slabitz.Decoder(device=0) as dec:
+        total_compared += roundtrip_codec(dec, frames, slabitz.LZ4, "lz4", 57344)
+        total_compared += roundtrip_codec(dec, frames, slabitz.ZSTD, "zstd", 253952)
+
+    assert total_compared > 0
+    print(f"PASS: total verified {total_compared} bytes")
+
+
+if __name__ == "__main__":
+    main()

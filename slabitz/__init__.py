@@ -1,17 +1,20 @@
-"""GPU decoders for bitshuffle-zstd and bitshuffle-LZ4 HDF5 chunks.
+"""GPU decoders and encoders for bitshuffle-zstd and bitshuffle-LZ4 HDF5 chunks.
 
 Standalone usage::
 
-    dec = slabitz.Decoder(device=0)
-    out, err = dec.decode(chunks, slabitz.ZSTD, np.uint16, (2162, 2068))
-    dec.wait()
-    frames = out.get()
+    with slabitz.Decoder(device=0) as dec:
+        chunk = dec.encode(frame, codec=slabitz.ZSTD)
+        out, err = dec.decode([chunk], slabitz.ZSTD, frame.dtype, frame.shape)
+        dec.wait()
+        decoded = out.get()[0]
 
 Backend usage (caller-owned device buffers and CUDA stream, zero hot-path
 allocations, no stream synchronization)::
 
     dec.decode_device(src, offsets, lengths, out, codec=slabitz.ZSTD,
                       geom=geom, err=err, stream=stream)
+    dec.encode_device(frames_dev, dst_dev, chunk_offs=offs_dev,
+                      codec=slabitz.ZSTD, nframes=n, stream=stream)
 """
 
 from __future__ import absolute_import, division, print_function
@@ -24,6 +27,8 @@ import struct
 import numpy as np
 
 from . import _lib
+
+__version__ = "0.0.1"
 
 LZ4 = _lib.SBZ_CODEC_LZ4
 ZSTD = _lib.SBZ_CODEC_ZSTD
@@ -237,7 +242,7 @@ def _raise_rc(rc, msg, indices=(), codes=None):
 
 
 class Decoder(object):
-    """Non-blocking GPU decoder for bitshuffle-LZ4 and bitshuffle-zstd chunks."""
+    """Non-blocking GPU decoder and encoder for bitshuffle-LZ4 and bitshuffle-zstd chunks."""
 
     def __init__(self, device=0, kernel_dir=None):
         cu = _cu()
@@ -805,7 +810,7 @@ class Decoder(object):
         _raise_rc(rc, msg)
 
     def wait(self):
-        """Wait for the last queued decode on this Decoder and raise on error."""
+        """Wait for queued GPU work on this Decoder and raise on error."""
         if not self._ctx:
             raise SlabitzError("Decoder is closed")
         rc = self._lib.sbz_ctx_wait(self._ctx)
@@ -873,6 +878,7 @@ class Decoder(object):
 
 
 __all__ = [
+    "__version__",
     "LZ4",
     "ZSTD",
     "DEFAULT_BLOCK_BYTES",

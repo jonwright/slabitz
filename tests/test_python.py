@@ -94,7 +94,7 @@ def _make_zstd_dict_chunk(frame_bytes, block_bytes=8192):
 
 
 def test_codec_and_geom():
-    assert slabitz.version() == "0.1.0"
+    assert slabitz.version() == slabitz.__version__
     cases = _load_pac_fixtures()
     for meta, _idx, _blob, chunks in cases:
         want_codec = slabitz.ZSTD if meta["codec"] == "zstd" else slabitz.LZ4

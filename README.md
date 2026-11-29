@@ -1,180 +1,162 @@
 # slabitz
 
-GPU decoders for bitshuffle-zstd and bitshuffle-LZ4 HDF5 chunks (filter 32008)
-from X-ray detectors. The zstd kernels are Microsoft's DirectStorage GPU zstd
-shaders, compiled from HLSL to CUDA with the Slang compiler; the LZ4 path is a
-Slang port of the nvCOMP decoder used by bslz4_to_sparse. A small C host
-library (`src/`, `build/libslabitz.so`) runs the stage chain through the CUDA
-driver API.
+GPU **decoder and encoder** for bitshuffle-zstd and bitshuffle-LZ4 HDF5 chunks
+(filter 32008) from X-ray detectors, written in Slang/CUDA and callable from
+Python and C.
 
-**Status: work in progress.** The C chain decodes zstd frames,
-bitshuffle-zstd chunks and bitshuffle-LZ4 chunks, and matches libzstd /
-hdf5plugin in the tests, on Volta and newer GPUs, on a Pascal GTX 1050 Ti
-(sm_61), and on a Kepler GTX TITAN Black (sm_35). Older cards use the same
-kernels: a small header changes how warp-wide operations pick their lanes on
-pre-Volta GPUs and does nothing on newer ones. See `AGENTS.md`.
+- **Zstd decode:** Microsoft's DirectStorage GPU zstd shaders (HLSL), transformed
+  and compiled with Slang to CUDA.
+- **LZ4 decode:** Slang port of the nvCOMP decoder used by `bslz4_to_sparse`,
+  with a fused decode + bit-unshuffle kernel.
+- **Encode:** GPU bitshuffle transpose and plane-aware LZ4/zstd encoders
+  (producing filter-32008 chunks compatible with `hdf5plugin` and `pac-zstd`).
+- **Host & Python:** Small C host library (`src/`, `build/libslabitz.so`) over
+  the CUDA driver API (`dlopen("libcuda.so.1")`, no CUDA runtime dependency),
+  wrapped by the `slabitz` Python package (`ctypes`, `__cuda_array_interface__`
+  v3, and `__dlpack__`).
 
-## Authors
+## Status and Limits
 
-@jonwright (ESRF) directed the AI coding agents Claude (Anthropic) and
-DeepSeek V4 (served at the ESRF) to get zstd decoding on a GPU for the
-bitshuffle-zstd format. This repository is the result: a port of Microsoft's
-DirectStorage GPU zstd decoder (MIT) into the Slang language and then CUDA,
-with work in progress to make it run on older cards too.
+- **Supported GPUs:** NVIDIA Kepler (`sm_35`) through Ada/Hopper (`sm_89`/`sm_90`),
+  verified on L40S (`sm_89`), GTX 1050 Ti (`sm_61`), and TITAN Black (`sm_35`,
+  driver 340).
+- **Packaging:** Build a standalone, Python-version-independent wheel
+  (`py2.py3-none-manylinux_2_17_x86_64` / `ppc64le`, bundling `libslabitz.so`
+  and all 30 portable fatbins) with `pixi run wheel` (or
+  `python3 tools/build_wheel.py`) and install with `pip install dist/slabitz-*.whl`.
+- **Security limit:** Valid frames are memcheck-clean, and host frame walks are
+  bounds-checked, but compressed-block contents are still trusted by the GPU
+  decode kernels (`T11b`). **Do not decode untrusted compressed data.**
 
-## Quick start
-
-### At ESRF and for development agents: the shared root
-
-Development (Claude, the DeepSeek worker, reviewers) happens in one shared root
-folder, `$SLABITZ_DEV_ROOT`, set in `~/.bashrc`. It holds the environment, the Slang
-compiler, the real and synthetic test data, built kernel sets and one git worktree per
-task, so nobody sets up pixi, downloads data or rebuilds kernels. Layout and rules:
-`docs/dev/T-1_agent_root.md`; the first file an agent reads is
-`$SLABITZ_DEV_ROOT/AGENT_START.md`.
-
-```bash
-cd $SLABITZ_DEV_ROOT/wt/<task> && . $SLABITZ_DEV_ROOT/env.sh
-sbz build && sbz test            # kernels linked from the shared cache, library built here
-gpu-run sbz test                 # the same on an idle Slurm L40S
-```
-
-The maintainer creates the root once with `tools/dev_root.sh init` (see its header) and
-makes task worktrees with `dev-root new <task>`.
-
-### Anywhere else: pixi
-
-The checkout is git-only. Pixi, its package cache, build temp files and the
-environment live in a separate workspace. The usual layout is a gitignored
-`workspace/` symlink next to the checkout:
-
-```
-$HOME/git/slabitz/            this checkout (no build, no .pixi)
-$HOME/git/slabitz/workspace   -> pixi workspace (large disk; gitignored)
-```
-
-Create the workspace on a large filesystem:
-
-```bash
-WS=/path/to/workspace            # any folder; e.g. on a large data disk
-mkdir -p $WS && git clone <this repo> $WS/slabitz
-$WS/slabitz/tools/setup_workspace.sh --workspace $WS [--examples DIR]
-# in an existing checkout, link it in:
-ln -s $WS /path/to/checkout/workspace    # gitignored
-
-. $WS/env.sh && cd $WS/slabitz
-CUDA_ARCH=sm_50 pixi run test    # fetch slangc, build kernels + lib, run tests
-```
-
-`--examples DIR` creates `WS/examples` as a read-only link to the example HDF5
-data and exports `SLABITZ_EXAMPLES`; the tests that need real files skip with a
-notice when it is absent. Never write in the example data.
-
-Set `CUDA_ARCH` to your card: `sm_50` for a GTX 960M, `sm_61` for a GTX 1050
-Ti, `sm_89` for an L40S (the default). Cubins are built for that one
-architecture. The workspace folder cannot be moved: on a new machine or path,
-clone again and rerun `setup_workspace.sh`.
-
-The pixi environment (`pixi.toml`, `pixi.lock`) provides Python 3.12, numpy,
-zstandard, h5py, hdf5plugin, bitshuffle, gcc 13 and CUDA 12.6 (nvcc, NVRTC)
-from conda-forge. The host must provide only the NVIDIA driver
-(`libcuda.so.1`) for CUDA 12.x.
-
-Tasks: `pixi run fetch-slangc`, `pixi run build`, `pixi run test`. Each calls
-`tools/sbz.sh`, the same runner the shared root uses as `sbz`.
-
-## Kernels for any card
-
-`pixi run build` compiles one cubin for your local card (fast, for development).
-To make a single kernel set that runs on every card from Kepler to Hopper, build
-the portable kernels:
-
-```bash
-pixi run -e kepler build-sm35    # one set of cubins for the sm_35 floor (NVRTC 11.8)
-pixi run build-fatbins           # one .fatbin per kernel: sm_35..sm_90 + compute_90 PTX
-```
-
-The result is `build/kernels/`: one fatbin per kernel, each carrying SASS for
-sm_35, 50, 52, 60, 61, 70, 75, 80, 86, 89, 90 and PTX for compute_90 (JIT-compiled
-on still-newer cards). Point the library at it with
-
-```bash
-SLABITZ_KERNEL_DIR=$PWD/build/kernels
-```
-
-`build/` (the per-arch cubins) and `build/kernels/` (the fatbins) both load;
-`src/sbz_cuda.c` tries `<sub>/<stem>.fatbin` first, then `<sub>/<stem>.cubin`.
-`build-fatbins` does not rebuild the Slang kernels or the library.
-
-## Without pixi
-
-Needs: x86_64 Linux with glibc >= 2.28, CUDA 12.x `nvcc`, a C compiler,
-`make`, `curl`, Python 3 with numpy, zstandard, h5py, hdf5plugin, bitshuffle.
-
-```bash
-tools/fetch_slangc.sh                  # slangc 2026.22 -> third_party/slang/ (SHA-256 checked)
-CUDA_ARCH=sm_89 python3 tools/build_all.py   # kernels -> build/, src/sbz_kernels_gen.h
-make                                   # build/libslabitz.so
-python3 tests/run_chain_stage2.py      # tests run from any directory
-```
-
-Tool overrides: `SLANGC`, `NVCC`, `CUDA_ARCH`, `BUILD_DIR`;
-`SLABITZ_DS_DIR` builds against an upstream DirectStorage checkout instead of
-the vendored headers. At run time `CUDA_DRIVER` selects the driver library,
-`SLABITZ_KERNEL_DIR` the cubin directory, and `SLABITZ_DEBUG_SYNC=1`
-synchronises after each stage. For encoder tests, `PAC_LIB` points to
-`pac-zstd/build/libpac.so` (parity/ratio checks) and `SLABITZ_SKIP_EXTERNAL=1`
-skips `pac-zstd`'s external `check_rfc` / `build-compat` validators in
-`tests/run_zstd_encode.py` when they are not built.
-
-## Layout
-
-| Path | Contents |
-|---|---|
-| `kernels/*.slang` | Slang entry points for the DirectStorage kernels |
-| `kernels/cpu_ref_*.py` | Python reference implementations of each stage |
-| `src/` | C host library: host frame walk, CUDA backend, stage chain |
-| `slabitz/` | Python ctypes loader used by the tests |
-| `tools/` | build scripts, slangc fetch, DS header transform, test oracle |
-| `tests/` | per-stage and whole-chain tests against libzstd / the oracle |
-| `include/` | public C API (`include/slabitz.h`) |
-| `data/` | reference bitshuffle-zstd chunks (synthetic) for `check_bshuf.py` |
-| `bench/` | benchmarks against nvCOMP (separate environment; method and results in `docs/history.md`) |
-| `third_party/` | vendored DirectStorage headers and zstd educational decoder |
-
-## Public C API (`include/slabitz.h`)
-
-`include/slabitz.h` provides a non-blocking, caller-owned-memory C API over the CUDA driver backend:
-
-- `sbz_ctx_create(device, kernel_dir, err, errlen)`: uses the calling thread's current CUDA context (or retains the primary context). `kernel_dir == NULL` checks `$SLABITZ_KERNEL_DIR`, then `<libdir>/kernels` next to `libslabitz.so`.
-- `sbz_bshuf_decode_device(ctx, codec, geom, dev_src, chunks, n, dev_dst, dst_stride, dst_capacity, dev_err, stream)`: decodes `SBZ_CODEC_LZ4` or `SBZ_CODEC_ZSTD` chunks from device memory into a strided output buffer without host reads of the compressed bytes, writing `int32_t[n]` status codes to `dev_err`.
-- `sbz_bshuf_decode(...)` and `sbz_zstd_decode(...)`: host-walked bitshuffle and plain zstd decoders.
-- `sbz_ctx_wait(ctx)` / `sbz_ctx_query(ctx)`: checks completion and replays on the slow path if zstd scratch capacities overflowed.
-
-## Python package (`slabitz/`)
-
-`slabitz` wraps `include/slabitz.h` with `ctypes` and a pure driver-API device array (`__cuda_array_interface__` v3 and `__dlpack__`):
+## Python Quickstart
 
 ```python
 import numpy as np
 import slabitz
 
-dec = slabitz.Decoder(device=0)
-codec = slabitz.codec_of_chunk(chunks[0])
-geom = slabitz.geom_from_chunk(chunks[0], np.uint16)
+frame = np.zeros((512, 512), dtype=np.uint16)
+frame[200:220, 200:220] = 42
 
-# Standalone: uploads via pinned staging and returns device arrays (out, err)
-out, err = dec.decode(chunks, codec, np.uint16, (2162, 2068))
-dec.wait()              # raises CorruptChunk / Unsupported on bad chunks
-frames = out.get()      # numpy array; or cupy.from_dlpack(out) / torch.from_dlpack(out)
+with slabitz.Decoder(device=0) as dec:
+    # Encode on the GPU (ZSTD or LZ4)
+    chunk = dec.encode(frame, codec=slabitz.ZSTD)
 
-# Backend: caller-owned device buffers and CUDA stream, zero hot-path allocations
-dec.decode_device(d_src, offsets, lengths, d_out, codec=codec, geom=geom, err=d_err, stream=stream)
+    # Inspect filter-32008 header and decode back on the GPU
+    codec = slabitz.codec_of_chunk(chunk)
+    out, err = dec.decode([chunk], codec, frame.dtype, frame.shape)
+    dec.wait()
+    assert (err.get() == 0).all()
+    assert np.array_equal(out.get()[0], frame)
 ```
 
-## License
+Runnable MVP demos and benchmarks live in `examples/`:
 
-MIT, Copyright (c) 2026 European Synchrotron Radiation Facility (ESRF) and Jon Wright; see
-`LICENSE`. Third-party code and its licenses are listed in
-`THIRD_PARTY_NOTICES.md` (DirectStorage: MIT; zstd educational decoder:
-BSD-3-Clause, used only by the test oracle).
+- [`examples/quickstart.py`](examples/quickstart.py): basic GPU encode + decode
+  round-trip for ZSTD and LZ4.
+- [`examples/hdf5_roundtrip.py`](examples/hdf5_roundtrip.py): GPU encode ->
+  write raw chunks with `h5py` / `hdf5plugin.Bitshuffle` -> CPU & GPU readback.
+- [`examples/bench_simple.py`](examples/bench_simple.py): simple encode/decode
+  throughput comparison against CPU `hdf5plugin`.
+
+See `docs/` (`mkdocs.yml`) for the user guide, API reference, and benchmark
+tables.
+
+## Build and Test
+
+### Anywhere: pixi
+
+The checkout is git-only. Pixi, its package cache, build temp files and the
+environment live in a separate workspace (typically a gitignored `workspace/`
+symlink next to the checkout):
+
+```bash
+WS=/path/to/workspace
+mkdir -p $WS && git clone <this repo> $WS/slabitz
+$WS/slabitz/tools/setup_workspace.sh --workspace $WS [--examples DIR]
+
+. $WS/env.sh && cd $WS/slabitz
+CUDA_ARCH=sm_61 pixi run test    # fetch slangc, build kernels + lib, run tests
+```
+
+Set `CUDA_ARCH` to your GPU (`sm_50` Maxwell, `sm_61` Pascal, `sm_89` Ada/L40S).
+The pixi environment (`pixi.toml`, `pixi.lock`) provides Python 3.12, numpy,
+zstandard, h5py, hdf5plugin, bitshuffle, gcc 13, pytest, lz4, and CUDA 12.6.
+The host only needs the NVIDIA driver (`libcuda.so.1`).
+
+### At ESRF (shared root)
+
+Development runs in `$SLABITZ_DEV_ROOT`:
+
+```bash
+cd $SLABITZ_DEV_ROOT/wt/<task> && . $SLABITZ_DEV_ROOT/env.sh
+sbz build && sbz test            # kernels linked from shared cache, library built locally
+gpu-run sbz test                 # run on an idle Slurm L40S
+```
+
+### Portable kernels (sm_35..sm_90 + PTX)
+
+```bash
+pixi run -e kepler build-sm35    # sm_35 cubins (NVRTC 11.8)
+pixi run build-fatbins           # one .fatbin per kernel in build/kernels/
+SLABITZ_KERNEL_DIR=$PWD/build/kernels python3 examples/quickstart.py
+```
+
+### Without pixi
+
+Needs x86_64 Linux (glibc >= 2.28), CUDA 12.x `nvcc`, C compiler, `make`,
+`curl`, Python 3 with `numpy`, `zstandard`, `h5py`, `hdf5plugin`, `bitshuffle`:
+
+```bash
+tools/fetch_slangc.sh
+CUDA_ARCH=sm_89 python3 tools/build_all.py
+make
+```
+
+Runtime/test environment variables:
+- `SLABITZ_KERNEL_DIR`: override kernel directory (default: `<libdir>/kernels` or `build/`).
+- `SLABITZ_LIB`: override path to `libslabitz.so`.
+- `SLABITZ_DEBUG_SYNC=1`: synchronize after each kernel stage.
+- `PAC_LIB`: path to `pac-zstd/build/libpac.so` for encoder parity/ratio tests.
+- `SLABITZ_SKIP_EXTERNAL=1`: skip `pac-zstd`'s external `check_rfc` / `build-compat` validators in `tests/run_zstd_encode.py` when not built.
+
+## Public C API (`include/slabitz.h`)
+
+`include/slabitz.h` provides a non-blocking, caller-owned-memory C API over the
+CUDA driver backend:
+
+- `sbz_ctx_create` / `sbz_ctx_destroy` / `sbz_ctx_error`
+- `sbz_bshuf_decode_device` / `sbz_bshuf_decode` / `sbz_zstd_decode`
+- `sbz_bshuf_encode_bound` / `sbz_bshuf_encode_device`
+- `sbz_ctx_wait` / `sbz_ctx_query` / `sbz_ctx_alloc_count`
+
+## Layout
+
+| Path | Contents |
+|---|---|
+| `slabitz/` | Python package (`Decoder`, `decode`, `decode_device`, `encode`, `encode_device`, `encode_bound`) |
+| `include/` | Public C API (`include/slabitz.h`) |
+| `src/` | C host library: host frame walk, CUDA driver backend, decode & encode stage chains |
+| `kernels/` | 30 Slang kernel entry points, `kernels/lib/` shared stages, and CPU references |
+| `examples/` | Runnable Python demos and simple CPU-vs-GPU benchmark |
+| `docs/` | User docs (`docs/*.md`), `history.md`, active tasks (`docs/dev/`), archived tasks (`docs/archive/`) |
+| `tests/` | Stage, chain, fuzz, Python API, and encoder/decoder regression tests |
+| `tools/` | Build scripts, `sbz.sh`, `slangc` fetch, DS header transform, synthetic data generator |
+| `bench/` | L40S regression gate (`gate.py`) and pipeline benchmarks |
+| `data/` | Committed pac fixtures (`data/pac/`) and compatibility corpus (`data/compat/`) |
+| `third_party/` | Vendored DirectStorage headers and zstd educational decoder |
+
+## Authors & License
+
+- **Project direction:** @jonwright.
+- **GPU decoder:** Ported and developed with Claude (Anthropic) and DeepSeek V4
+  (served at ESRF).
+- **GPU encoder:** Bitshuffle transpose and plane-aware LZ4/zstd encoders were
+  developed by Neon and Hydrogen running in Antigravity on a home computer with
+  an NVIDIA GeForce GTX 1050 Ti.
+- **Code review & hardening audits:** DeepSeek V4.1 Flash identified the
+  encoder safety, testing, and regression items fixed prior to merge.
+
+Bug reports may be looked at.
+
+MIT License, Copyright (c) 2026 European Synchrotron Radiation Facility (ESRF)
+and Jon Wright; see `LICENSE` and `THIRD_PARTY_NOTICES.md`.

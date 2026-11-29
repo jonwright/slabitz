@@ -25,23 +25,15 @@ PR, with a gate `--compare` table. An item that does not pay is recorded in
 3. **Unshuffle for zstd** (34 / 63 us per frame silicon / CeO2). Check it
    against the LZ4 fused-path unshuffle throughput, and close the gap if
    the zstd path uses the slower variant.
-4. **Literals on CeO2** (71 us/frame). Profile Huffman decode
-   occupancy, and the LDS that a0338bf left at 1292 dwords.
-5. **Upload/decode overlap helper** (former AGENTS.md P6 and the P4
-   trace). The pipelining guide in T13 shows one upload stream with
-   events. Add `bench/stream_pipeline.py`, which reaches max(upload,
-   device) per frame. Target: within 10% of max(upload, device) for CeO2
-   LZ4 and zstd on the L40S.
-6. **Stock LZ4 with host input beyond 16 frames** (T04 question 3).
-   Per-frame wall rises 0.277 -> 0.319 -> 0.485 ms at 4 / 16 / 64 CeO2
-   frames per call (`lz4/ceo2_u32_mask0/sync`), while the device-input
-   path falls and pac-lz4 (56 kB blocks) stays flat. About 12 ms of a
-   64-frame call is host-side and unmeasured. Hypothesis: the host block
-   walk reads every 8 kB block header of a 252 MB input that no longer
-   fits the CPU cache, before the upload reads it again. First put host
-   timers around the walk and the upload, then fix it if it is the walk
-   (for example, walk in pieces between uploads). Target: per-frame wall
-   at 64 frames no higher than at 16.
+4. **Literals on CeO2** (**done / merged `11c7966`, see `docs/archive/dev/reports/T21d.md`**).
+   1,024-dword LDS + single 64-bit shift-register Huffman decoder gave -13%
+   Literals on `sm_61`, neutral on L40S.
+5. **Upload/decode overlap helper** (**done / merged `32bc476`, see `docs/archive/dev/reports/T21e.md`**).
+   `bench/stream_pipeline.py` reaches 0.64–1.08x of `max(upload, device)` on
+   L40S (`0` allocs after warmup).
+6. **Stock LZ4 with host input beyond 16 frames** (**done / merged `1e1cd31`, see `docs/archive/dev/reports/T21f.md`**).
+   Eliminated redundant second host block walk in `src/sbz_chain.c`; 64-frame
+   per-frame wall now `<=` 16-frame wall.
 7. **CUDA graphs** (lowest priority).
    - **Expected gain:** phase 3 measured the fixed cost per call as device
      time, not launches, so graphs would save at most about 0.2 ms per
