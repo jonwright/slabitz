@@ -33,6 +33,7 @@ enum sbz_kernel_id {
     SBZK_PacParse,
     SBZK_Lz4EncodeBlocks,
     SBZK_ChunkCompact,
+    SBZK_ZstdEncodeBlocks,
     SBZK_COUNT
 };
 
@@ -452,6 +453,22 @@ static const sbz_kparam sbz_kparams_ChunkCompact[] = {
     { "numBlocks", 2, 4, 0 },
     { "tgOffset", 2, 4, 0 },
 };
+static const sbz_kparam sbz_kparams_ZstdEncodeBlocks[] = {
+    { "inTransposed", 0, 1, 0 },
+    { "inMeta", 0, 32, 0 },
+    { "inoutSeqs", 0, 12, 1 },
+    { "inoutLitScratch", 0, 1, 1 },
+    { "outSlots", 0, 1, 1 },
+    { "outBlockSizes", 0, 4, 1 },
+    { "outRecSizes", 0, 4, 1 },
+    { "elemSize", 2, 4, 0 },
+    { "seqStride", 2, 4, 0 },
+    { "slotStride", 2, 4, 0 },
+    { "litScratchStride", 2, 4, 0 },
+    { "blocksPerFrame", 2, 4, 0 },
+    { "numBlocks", 2, 4, 0 },
+    { "tgOffset", 2, 4, 0 },
+};
 
 static const sbz_kinfo sbz_kernel_table[SBZK_COUNT] = {
     { "MemsetMemcpy", "mmcpy/mmcpy.cubin", "main_0", 256, 9, sbz_kparams_MemsetMemcpy },
@@ -483,10 +500,11 @@ static const sbz_kinfo sbz_kernel_table[SBZK_COUNT] = {
     { "PacParse", "pacparse/pacparse.cubin", "main_0", 256, 8, sbz_kparams_PacParse },
     { "Lz4EncodeBlocks", "lz4enc/lz4enc.cubin", "main_0", 32, 11, sbz_kparams_Lz4EncodeBlocks },
     { "ChunkCompact", "ccompact/ccompact.cubin", "main_0", 256, 18, sbz_kparams_ChunkCompact },
+    { "ZstdEncodeBlocks", "zstdenc/zstdenc.cubin", "main_0", 256, 14, sbz_kparams_ZstdEncodeBlocks },
 };
 
 /* Build ID of the kernel set this library was generated with; a kernel
  * directory must carry the same ID in its sbz_kernels.id file. */
-#define SBZ_KERNELS_ID "daef01fa8d762ba3"
+#define SBZ_KERNELS_ID "181e1fe2a3fa42c5"
 
 #endif /* SBZ_KERNELS_GEN_H */

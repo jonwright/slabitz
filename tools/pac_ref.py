@@ -5,6 +5,7 @@ Reproduces src/pac.c and src/pac_parse.inl from ../pac-zstd byte for byte.
 """
 import argparse
 import ctypes as ct
+import math
 import os
 import sys
 
@@ -44,6 +45,69 @@ def pac_transpose_block(block_u8, elem_size, narrow=True):
         out[nz:] = 0
         return out, nz
     return packed, nb
+
+
+def pac_probe_plane(p_u8, prev_u8=None):
+    """Exact port of pac.c:pac_probe_plane(). Returns (saving_pct, by_prev)."""
+    p = np.asarray(p_u8, dtype=np.uint8)
+    n = int(p.size)
+    if n < 256:
+        return 100.0, False
+    nsamples = 64 if n < 512 else 128
+    step = n // nsamples
+    if step > 4 and (step & 1) == 0:
+        step -= 1
+
+    idx = np.arange(nsamples, dtype=np.int64) * step
+    w = (
+        p[idx].astype(np.uint32)
+        | (p[idx + 1].astype(np.uint32) << 8)
+        | (p[idx + 2].astype(np.uint32) << 16)
+        | (p[idx + 3].astype(np.uint32) << 24)
+    )
+    ones = int(np.unpackbits(w.view(np.uint8)).sum())
+    b0 = w & 0xFF
+    run4 = int(np.sum(w == (b0 * 0x01010101)))
+
+    nib = np.zeros(16, dtype=np.int64)
+    for sh in range(0, 32, 4):
+        nib += np.bincount((w >> sh) & 0xF, minlength=16)
+
+    def _bin_ent(prob):
+        if prob <= 1e-6 or prob >= 1.0 - 1e-6:
+            return 0.0
+        return (-prob * math.log2(prob)) - ((1.0 - prob) * math.log2(1.0 - prob))
+
+    match_frac = run4 / float(nsamples)
+    h_p1 = _bin_ent(ones / float(nsamples * 32))
+    h_pxor = 1.0
+    if prev_u8 is not None:
+        pr = np.asarray(prev_u8, dtype=np.uint8)
+        wp = (
+            pr[idx].astype(np.uint32)
+            | (pr[idx + 1].astype(np.uint32) << 8)
+            | (pr[idx + 2].astype(np.uint32) << 16)
+            | (pr[idx + 3].astype(np.uint32) << 24)
+        )
+        xor_ones = int(np.unpackbits((w ^ wp).view(np.uint8)).sum())
+        h_pxor = _bin_ent(xor_ones / float(nsamples * 32))
+
+    total_nib = nsamples * 8
+    nz = nib[nib > 0].astype(np.float64)
+    k_obs = int(nz.size)
+    sum_clogc = float(np.sum(nz * np.log(nz)))
+    h0 = (math.log(total_nib) - sum_clogc / total_nib) / math.log(2.0)
+    if k_obs > 1:
+        h0 += (k_obs - 1) / (2.0 * total_nib * math.log(2.0))
+        if h0 > 4.0:
+            h0 = 4.0
+    h_nib = h0 / 4.0
+    h_min = min(h_p1, h_nib)
+    by_prev = False
+    if h_pxor < h_min:
+        h_min = h_pxor
+        by_prev = True
+    return 100.0 * (1.0 - (1.0 - match_frac) * h_min), by_prev
 
 
 def pac_parse_stretch(s, from_, to, plane, lit_in):

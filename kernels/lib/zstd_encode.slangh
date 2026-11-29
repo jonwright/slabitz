@@ -1,0 +1,741 @@
+// Shared device helpers for GPU bitshuffle-zstd encoding (T19).
+// Implements the pac-zstd subset: frame header, B128 probe, raw/RLE/compressed
+// blocks, 1/4-stream length-limited Huffman literals (direct & FSE weights),
+// predefined/RLE/custom-FSE sequences with repcode resolution, and old-decoder
+// erratum guards.
+#ifndef SBZ_ZSTD_ENCODE_SLANGH
+#define SBZ_ZSTD_ENCODE_SLANGH
+
+#include "encode.slangh"
+
+// Predefined FSE normalized counts (RFC 8878 Appendix A / zstd_internal.h)
+static const int32_t kLLDefaultNorm[36] = {
+     4, 3, 2, 2, 2, 2, 2, 2,
+     2, 2, 2, 2, 2, 1, 1, 1,
+     2, 2, 2, 2, 2, 2, 2, 2,
+     2, 3, 2, 1, 1, 1, 1, 1,
+    -1,-1,-1,-1
+};
+
+static const int32_t kOFDefaultNorm[29] = {
+     1, 1, 1, 1, 1, 1, 2, 2,
+     2, 1, 1, 1, 1, 1, 1, 1,
+     1, 1, 1, 1, 1, 1, 1, 1,
+    -1,-1,-1,-1,-1
+};
+
+static const int32_t kMLDefaultNorm[53] = {
+     1, 4, 3, 2, 2, 2, 2, 2,
+     2, 1, 1, 1, 1, 1, 1, 1,
+     1, 1, 1, 1, 1, 1, 1, 1,
+     1, 1, 1, 1, 1, 1, 1, 1,
+     1, 1, 1, 1, 1, 1, 1, 1,
+     1, 1, 1, 1, 1, 1,-1,-1,
+    -1,-1,-1,-1,-1
+};
+
+// Literals_Length extra bits & baselines (RFC 8878 §3.1.1.3.2.1.1)
+static const uint32_t kLLBaseline[36] = {
+    0u, 1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u, 9u, 10u, 11u, 12u, 13u, 14u, 15u,
+    16u, 18u, 20u, 22u, 24u, 28u, 32u, 40u, 48u, 64u, 128u, 256u, 512u,
+    1024u, 2048u, 4096u, 8192u, 16384u, 32768u, 65536u
+};
+static const uint32_t kLLBits[36] = {
+    0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u,
+    1u, 1u, 1u, 1u, 2u, 2u, 3u, 3u, 4u, 6u, 7u, 8u, 9u, 10u, 11u, 12u,
+    13u, 14u, 15u, 16u
+};
+
+// Match_Length extra bits & baselines (RFC 8878 §3.1.1.3.2.1.2)
+static const uint32_t kMLBaseline[53] = {
+    3u, 4u, 5u, 6u, 7u, 8u, 9u, 10u, 11u, 12u, 13u, 14u, 15u, 16u, 17u, 18u,
+    19u, 20u, 21u, 22u, 23u, 24u, 25u, 26u, 27u, 28u, 29u, 30u, 31u, 32u, 33u, 34u,
+    35u, 37u, 39u, 41u, 43u, 47u, 51u, 59u, 67u, 83u, 99u, 131u, 259u, 515u,
+    1027u, 2051u, 4099u, 8195u, 16387u, 32771u, 65539u
+};
+static const uint32_t kMLBits[53] = {
+    0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u,
+    0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u,
+    1u, 1u, 1u, 1u, 2u, 2u, 3u, 3u, 4u, 4u, 5u, 7u, 8u, 9u, 10u, 11u,
+    12u, 13u, 14u, 15u, 16u
+};
+
+uint32_t zstd_highbit32(uint32_t v)
+{
+    return (v == 0u) ? 0u : uint32_t(firstbithigh(v));
+}
+
+void zstd_put_le16(RWStructuredBuffer<uint8_t> dst, uint32_t pos, uint32_t v)
+{
+    dst[pos] = uint8_t(v & 0xffu);
+    dst[pos + 1u] = uint8_t((v >> 8u) & 0xffu);
+}
+
+void zstd_put_le24(RWStructuredBuffer<uint8_t> dst, uint32_t pos, uint32_t v)
+{
+    dst[pos] = uint8_t(v & 0xffu);
+    dst[pos + 1u] = uint8_t((v >> 8u) & 0xffu);
+    dst[pos + 2u] = uint8_t((v >> 16u) & 0xffu);
+}
+
+void zstd_put_le32(RWStructuredBuffer<uint8_t> dst, uint32_t pos, uint32_t v)
+{
+    dst[pos] = uint8_t(v & 0xffu);
+    dst[pos + 1u] = uint8_t((v >> 8u) & 0xffu);
+    dst[pos + 2u] = uint8_t((v >> 16u) & 0xffu);
+    dst[pos + 3u] = uint8_t((v >> 24u) & 0xffu);
+}
+
+// Write pac's Zstd frame header: magic, Single_Segment=1, FCS 1/2/4 bytes.
+uint32_t zstd_write_fh(RWStructuredBuffer<uint8_t> dst, uint32_t pos, uint32_t n)
+{
+    const uint32_t fcsCode = (n >= 256u ? 1u : 0u) + (n >= (65536u + 256u) ? 1u : 0u);
+    const uint32_t fhd = (1u << 5u) | (fcsCode << 6u);
+    zstd_put_le32(dst, pos, 0xFD2FB528u);
+    dst[pos + 4u] = uint8_t(fhd);
+    if (fcsCode == 0u)
+    {
+        dst[pos + 5u] = uint8_t(n & 0xffu);
+        return 6u;
+    }
+    if (fcsCode == 1u)
+    {
+        zstd_put_le16(dst, pos + 5u, n - 256u);
+        return 7u;
+    }
+    zstd_put_le32(dst, pos + 5u, n);
+    return 9u;
+}
+
+uint32_t zstd_write_bh(RWStructuredBuffer<uint8_t> dst, uint32_t pos,
+                       uint32_t last, uint32_t btype, uint32_t bsize)
+{
+    zstd_put_le24(dst, pos, (last & 1u) | ((btype & 3u) << 1u) | (bsize << 3u));
+    return 3u;
+}
+
+float zstd_binary_entropy(float p)
+{
+    if (p <= 1e-6f || p >= 1.0f - 1e-6f)
+        return 0.0f;
+    return (-p * log2(p)) - ((1.0f - p) * log2(1.0f - p));
+}
+
+// Port of pac_probe_plane (pac.c:483-557).
+float zstd_probe_plane(StructuredBuffer<uint8_t> buf, uint32_t pOff, uint32_t prevOff,
+                       bool hasPrev, uint32_t len, out bool byPrevOut)
+{
+    byPrevOut = false;
+    if (len < 256u)
+        return 100.0f;
+    const uint32_t nsamples = (len < 512u) ? 64u : 128u;
+    uint32_t step = len / nsamples;
+    if (step > 4u && (step & 1u) == 0u)
+        step -= 1u;
+
+    uint32_t ones = 0u;
+    uint32_t xorOnes = 0u;
+    uint32_t run4 = 0u;
+    uint32_t nib[16];
+    for (uint32_t j = 0u; j < 16u; ++j)
+        nib[j] = 0u;
+
+    for (uint32_t i = 0u; i < nsamples; ++i)
+    {
+        const uint32_t w = bse_load_u32_le(buf, pOff + i * step);
+        ones += countbits(w);
+        if (hasPrev)
+        {
+            const uint32_t wp = bse_load_u32_le(buf, prevOff + i * step);
+            xorOnes += countbits(w ^ wp);
+        }
+        if (w == (w & 0xffu) * 0x01010101u)
+            run4 += 1u;
+        for (uint32_t sh = 0u; sh < 32u; sh += 4u)
+            nib[(w >> sh) & 0xfu] += 1u;
+    }
+
+    const float matchFrac = float(run4) / float(nsamples);
+    const float hP1 = zstd_binary_entropy(float(ones) / float(nsamples * 32u));
+    float hPxor = 1.0f;
+    if (hasPrev)
+        hPxor = zstd_binary_entropy(float(xorOnes) / float(nsamples * 32u));
+
+    const float totalNib = float(nsamples * 8u);
+    uint32_t kObs = 0u;
+    float sumClog2C = 0.0f;
+    for (uint32_t j = 0u; j < 16u; ++j)
+    {
+        if (nib[j] > 0u)
+        {
+            const float c = float(nib[j]);
+            sumClog2C += c * log2(c);
+            kObs += 1u;
+        }
+    }
+    float h0 = log2(totalNib) - (sumClog2C / totalNib);
+    if (kObs > 1u)
+    {
+        h0 += float(kObs - 1u) / (2.0f * totalNib * 0.69314718f);
+        if (h0 > 4.0f)
+            h0 = 4.0f;
+    }
+    const float hNib = h0 * 0.25f;
+    float hMin = (hP1 < hNib) ? hP1 : hNib;
+    if (hPxor < hMin)
+    {
+        hMin = hPxor;
+        byPrevOut = true;
+    }
+    return 100.0f * (1.0f - (1.0f - matchFrac) * hMin);
+}
+
+// Sequence code mapping (RFC 8878 §3.1.1.3.2.1)
+void zstd_ll_code(uint32_t ll, out uint32_t code, out uint32_t extraBits, out uint32_t extraVal)
+{
+    if (ll < 16u)
+    {
+        code = ll;
+        extraBits = 0u;
+        extraVal = 0u;
+        return;
+    }
+    const uint32_t c = (ll < 24u) ? (16u + ((ll - 16u) >> 1u)) :
+                       (ll < 32u) ? (20u + ((ll - 24u) >> 2u)) :
+                       (ll < 48u) ? (22u + ((ll - 32u) >> 3u)) :
+                       (ll < 64u) ? 24u :
+                                    (19u + zstd_highbit32(ll));
+    code = c;
+    extraBits = kLLBits[c];
+    extraVal = ll - kLLBaseline[c];
+}
+
+void zstd_ml_code(uint32_t ml, out uint32_t code, out uint32_t extraBits, out uint32_t extraVal)
+{
+    const uint32_t m = ml - 3u;
+    if (m < 32u)
+    {
+        code = m;
+        extraBits = 0u;
+        extraVal = 0u;
+        return;
+    }
+    const uint32_t c = (m < 40u) ? (32u + ((m - 32u) >> 1u)) :
+                       (m < 48u) ? (36u + ((m - 40u) >> 2u)) :
+                       (m < 64u) ? (38u + ((m - 48u) >> 3u)) :
+                       (m < 96u) ? (40u + ((m - 64u) >> 4u)) :
+                       (m < 128u) ? 42u :
+                                    (36u + zstd_highbit32(m));
+    code = c;
+    extraBits = kMLBits[c];
+    extraVal = ml - kMLBaseline[c];
+}
+
+void zstd_of_code(uint32_t offsetValue, out uint32_t code, out uint32_t extraBits, out uint32_t extraVal)
+{
+    const uint32_t hb = zstd_highbit32(offsetValue);
+    code = hb;
+    extraBits = hb;
+    extraVal = offsetValue - (1u << hb);
+}
+
+// Normalize symbol counts to sum to (1 << tableLog), using -1 for low-prob symbols.
+// Requires numNonzero <= (1 << tableLog) and total > 0.
+void zstd_fse_normalize(uint32_t counts[64], int32_t norm[64],
+                        uint32_t maxSym, uint32_t total, uint32_t tableLog)
+{
+    const uint32_t tableSize = 1u << tableLog;
+    const uint32_t lowThresh = total >> tableLog;
+    const uint32_t lowOne = (total * 3u) >> (tableLog + 1u);
+    uint32_t distributed = 0u;
+    uint32_t remTotal = total;
+    uint32_t maxCount = 0u;
+    uint32_t maxIdx = 0u;
+
+    for (uint32_t s = 0u; s <= maxSym; ++s)
+    {
+        const uint32_t c = counts[s];
+        if (c == 0u)
+        {
+            norm[s] = 0;
+        }
+        else if (c <= lowThresh)
+        {
+            norm[s] = -1;
+            distributed += 1u;
+            remTotal -= c;
+        }
+        else if (c <= lowOne)
+        {
+            norm[s] = 1;
+            distributed += 1u;
+            remTotal -= c;
+        }
+        else
+        {
+            norm[s] = -2; // pending
+            if (c > maxCount)
+            {
+                maxCount = c;
+                maxIdx = s;
+            }
+        }
+    }
+
+    uint32_t toDistribute = tableSize - distributed;
+    if (toDistribute == 0u)
+        return;
+
+    if (remTotal == 0u)
+    {
+        // All nonzero symbols were assigned 1 or -1; give remainder to first positive or max
+        for (uint32_t s = 0u; s <= maxSym; ++s)
+        {
+            if (norm[s] > 0)
+            {
+                norm[s] += int32_t(toDistribute);
+                return;
+            }
+        }
+        for (uint32_t s = 0u; s <= maxSym; ++s)
+        {
+            if (norm[s] == -1)
+            {
+                norm[s] = 1 + int32_t(toDistribute);
+                return;
+            }
+        }
+        return;
+    }
+
+    // Proportional assignment for pending symbols
+    uint32_t assigned = 0u;
+    for (uint32_t s = 0u; s <= maxSym; ++s)
+    {
+        if (norm[s] == -2)
+        {
+            uint32_t n = uint32_t((uint64_t(counts[s]) * uint64_t(toDistribute)) / uint64_t(remTotal));
+            if (n == 0u)
+                n = 1u;
+            norm[s] = int32_t(n);
+            assigned += n;
+        }
+    }
+
+    // Fix rounding error on the largest symbol (or first pending symbol)
+    int32_t diff = int32_t(toDistribute) - int32_t(assigned);
+    if (diff > 0)
+    {
+        norm[maxIdx] += diff;
+    }
+    else if (diff < 0)
+    {
+        uint32_t need = uint32_t(-diff);
+        if (norm[maxIdx] > int32_t(need))
+        {
+            norm[maxIdx] -= int32_t(need);
+        }
+        else
+        {
+            for (uint32_t s = 0u; s <= maxSym && need > 0u; ++s)
+            {
+                if (norm[s] > 1)
+                {
+                    const uint32_t take = uint32_t(norm[s] - 1);
+                    const uint32_t d = (take < need) ? take : need;
+                    norm[s] -= int32_t(d);
+                    need -= d;
+                }
+            }
+        }
+    }
+}
+
+// Write FSE NCount header (exact port of FSE_writeNCount_generic). Returns bytes written.
+uint32_t zstd_fse_write_ncount(RWStructuredBuffer<uint8_t> dst, uint32_t pos,
+                               int32_t norm[64], uint32_t maxSym, uint32_t tableLog)
+{
+    const uint32_t startPos = pos;
+    const uint32_t tableSize = 1u << tableLog;
+    int32_t remaining = int32_t(tableSize) + 1;
+    int32_t threshold = int32_t(tableSize);
+    uint32_t nbBits = tableLog + 1u;
+    uint32_t bitStream = tableLog - 5u;
+    uint32_t bitCount = 4u;
+    uint32_t symbol = 0u;
+    const uint32_t alphabetSize = maxSym + 1u;
+    bool prevIs0 = false;
+
+    while (symbol < alphabetSize && remaining > 1)
+    {
+        if (prevIs0)
+        {
+            uint32_t start = symbol;
+            while (symbol < alphabetSize && norm[symbol] == 0)
+                symbol += 1u;
+            if (symbol == alphabetSize)
+                break;
+            while (symbol >= start + 24u)
+            {
+                start += 24u;
+                bitStream += 0xffffu << bitCount;
+                dst[pos] = uint8_t(bitStream & 0xffu);
+                dst[pos + 1u] = uint8_t((bitStream >> 8u) & 0xffu);
+                pos += 2u;
+                bitStream >>= 16u;
+            }
+            while (symbol >= start + 3u)
+            {
+                start += 3u;
+                bitStream += 3u << bitCount;
+                bitCount += 2u;
+            }
+            bitStream += (symbol - start) << bitCount;
+            bitCount += 2u;
+            if (bitCount > 16u)
+            {
+                dst[pos] = uint8_t(bitStream & 0xffu);
+                dst[pos + 1u] = uint8_t((bitStream >> 8u) & 0xffu);
+                pos += 2u;
+                bitStream >>= 16u;
+                bitCount -= 16u;
+            }
+        }
+        {
+            int32_t count = norm[symbol++];
+            const int32_t maxVal = (2 * threshold - 1) - remaining;
+            remaining -= (count < 0) ? -count : count;
+            count += 1;
+            const bool lessThanMax = (count < maxVal);
+            if (count >= threshold)
+                count += maxVal;
+            bitStream += uint32_t(count) << bitCount;
+            bitCount += nbBits - (lessThanMax ? 1u : 0u);
+            prevIs0 = (count == 1);
+            while (remaining < threshold)
+            {
+                nbBits -= 1u;
+                threshold >>= 1;
+            }
+        }
+        if (bitCount > 16u)
+        {
+            dst[pos] = uint8_t(bitStream & 0xffu);
+            dst[pos + 1u] = uint8_t((bitStream >> 8u) & 0xffu);
+            pos += 2u;
+            bitStream >>= 16u;
+            bitCount -= 16u;
+        }
+    }
+
+    if (bitCount > 0u)
+    {
+        dst[pos] = uint8_t(bitStream & 0xffu);
+        if (bitCount > 8u)
+            dst[pos + 1u] = uint8_t((bitStream >> 8u) & 0xffu);
+        pos += (bitCount + 7u) >> 3u;
+    }
+    return pos - startPos;
+}
+
+// Build FSE CTable (tableSize <= 64):
+//   symTT[s]: deltaFindState (bits 0..15, signed+offset 256) | (deltaNbBits (bits 16..31)?)
+//   Actually store: stateTable[0..tableSize-1] (values tableSize..2*tableSize-1)
+//   and for each symbol s:
+//     symDeltaNbBits[s] (uint32_t, as in FSE_buildCTable_wksp)
+//     symDeltaFindState[s] (int32_t)
+//     symInitState[s] (uint32_t, first state in tableSize..2*tableSize-1)
+void zstd_fse_build_ctable(int32_t norm[64], uint32_t maxSym, uint32_t tableLog,
+                           out uint32_t stateTable[64],
+                           out uint32_t symDeltaNbBits[64],
+                           out int32_t symDeltaFindState[64],
+                           out uint32_t symInitState[64])
+{
+    const uint32_t tableSize = 1u << tableLog;
+    const uint32_t tableMask = tableSize - 1u;
+    const uint32_t step = (tableSize >> 1u) + (tableSize >> 3u) + 3u;
+    uint32_t highThreshold = tableMask;
+
+    uint32_t tableSym[64];
+    uint32_t cumul[64];
+    for (uint32_t i = 0u; i < 64u; ++i)
+    {
+        stateTable[i] = 0u;
+        symDeltaNbBits[i] = 0u;
+        symDeltaFindState[i] = 0;
+        symInitState[i] = tableSize;
+        tableSym[i] = 0u;
+        cumul[i] = 0u;
+    }
+
+    uint32_t total = 0u;
+    for (uint32_t s = 0u; s <= maxSym; ++s)
+    {
+        cumul[s] = total;
+        if (norm[s] == -1)
+        {
+            tableSym[highThreshold] = s;
+            highThreshold -= 1u;
+            total += 1u;
+        }
+        else if (norm[s] > 0)
+        {
+            total += uint32_t(norm[s]);
+        }
+    }
+
+    uint32_t pos = 0u;
+    for (uint32_t s = 0u; s <= maxSym; ++s)
+    {
+        if (norm[s] > 0)
+        {
+            const uint32_t n = uint32_t(norm[s]);
+            for (uint32_t i = 0u; i < n; ++i)
+            {
+                tableSym[pos] = s;
+                pos = (pos + step) & tableMask;
+                while (pos > highThreshold)
+                    pos = (pos + step) & tableMask;
+            }
+        }
+    }
+
+    uint32_t cursor[64];
+    for (uint32_t s = 0u; s <= maxSym; ++s)
+        cursor[s] = cumul[s];
+
+    for (uint32_t u = 0u; u < tableSize; ++u)
+    {
+        const uint32_t s = tableSym[u];
+        const uint32_t idx = cursor[s];
+        cursor[s] = idx + 1u;
+        stateTable[idx] = tableSize + u;
+    }
+
+    for (uint32_t s = 0u; s <= maxSym; ++s)
+    {
+        const int32_t n = norm[s];
+        if (n == 0)
+            continue;
+        const uint32_t c = (n < 0) ? 1u : uint32_t(n);
+        const uint32_t maxBitsOut = tableLog - zstd_highbit32(c);
+        const uint32_t minStatePlus = c << maxBitsOut;
+        symDeltaNbBits[s] = (maxBitsOut << 16u) - minStatePlus;
+        symDeltaFindState[s] = int32_t(cumul[s]) - int32_t(c);
+        symInitState[s] = stateTable[cumul[s]];
+    }
+}
+
+// Backward bitstream writer state
+struct ZstdBitWriter
+{
+    uint64_t bitBuf;
+    uint32_t bitCount;
+    uint32_t pos;
+    uint32_t startPos;
+};
+
+void zbw_init(out ZstdBitWriter bw, uint32_t startPos)
+{
+    bw.bitBuf = 0ull;
+    bw.bitCount = 0u;
+    bw.pos = startPos;
+    bw.startPos = startPos;
+}
+
+void zbw_add_bits(inout ZstdBitWriter bw, uint32_t val, uint32_t nbits)
+{
+    if (nbits == 0u)
+        return;
+    const uint64_t mask = (nbits >= 32u) ? 0xffffffffull : ((1ull << nbits) - 1ull);
+    bw.bitBuf |= (uint64_t(val) & mask) << bw.bitCount;
+    bw.bitCount += nbits;
+}
+
+void zbw_flush(inout ZstdBitWriter bw, RWStructuredBuffer<uint8_t> dst)
+{
+    while (bw.bitCount >= 8u)
+    {
+        dst[bw.pos++] = uint8_t(bw.bitBuf & 0xffull);
+        bw.bitBuf >>= 8u;
+        bw.bitCount -= 8u;
+    }
+}
+
+uint32_t zbw_close(inout ZstdBitWriter bw, RWStructuredBuffer<uint8_t> dst)
+{
+    zbw_add_bits(bw, 1u, 1u); // sentinel end bit
+    zbw_flush(bw, dst);
+    if (bw.bitCount > 0u)
+    {
+        dst[bw.pos++] = uint8_t(bw.bitBuf & 0xffull);
+        bw.bitBuf = 0ull;
+        bw.bitCount = 0u;
+    }
+    return bw.pos - bw.startPos;
+}
+
+void zstd_fse_encode_sym(inout ZstdBitWriter bw, inout uint32_t state, uint32_t sym,
+                         uint32_t stateTable[64], uint32_t symDeltaNbBits[64],
+                         int32_t symDeltaFindState[64])
+{
+    const uint32_t nbBitsOut = (state + symDeltaNbBits[sym]) >> 16u;
+    const uint32_t bits = state & ((1u << nbBitsOut) - 1u);
+    zbw_add_bits(bw, bits, nbBitsOut);
+    const int32_t sub = int32_t(state >> nbBitsOut) + symDeltaFindState[sym];
+    state = stateTable[uint32_t(sub)];
+}
+
+// Length-limited Huffman code builder (maxBits = 11, <= 256 symbols).
+// Outputs hufCode[256] = (bitLen << 16) | code (right-aligned bitLen bits),
+// hufWeight[256] = RFC 8878 weight (0..11), bitsMax, maxSym.
+void zstd_build_huffman(uint32_t hist[256], uint32_t maxBitsLimit,
+                        out uint32_t hufCode[256], out uint32_t hufWeight[256],
+                        out uint32_t outBitsMax, out uint32_t outMaxSym)
+{
+    for (uint32_t s = 0u; s < 256u; ++s)
+    {
+        hufCode[s] = 0u;
+        hufWeight[s] = 0u;
+    }
+
+    uint32_t syms[256];
+    uint32_t cnts[256];
+    uint32_t n = 0u;
+    uint32_t maxSym = 0u;
+    for (uint32_t s = 0u; s < 256u; ++s)
+    {
+        if (hist[s] > 0u)
+        {
+            syms[n] = s;
+            cnts[n] = hist[s];
+            n += 1u;
+            maxSym = s;
+        }
+    }
+    outMaxSym = maxSym;
+    if (n < 2u)
+    {
+        outBitsMax = (n == 1u) ? 1u : 0u;
+        if (n == 1u)
+        {
+            hufCode[syms[0]] = (1u << 16u);
+            hufWeight[syms[0]] = 1u;
+        }
+        return;
+    }
+
+    uint32_t depth[512];
+    uint32_t nodeWeight[512];
+    uint32_t leftChild[512];
+    uint32_t rightChild[512];
+
+    uint32_t bitsMax = 0u;
+    for (uint32_t iter = 0u; iter < 16u; ++iter)
+    {
+        // Insertion sort leaves ascending by cnts
+        for (uint32_t i = 1u; i < n; ++i)
+        {
+            const uint32_t c = cnts[i];
+            const uint32_t sym = syms[i];
+            uint32_t j = i;
+            while (j > 0u && cnts[j - 1u] > c)
+            {
+                cnts[j] = cnts[j - 1u];
+                syms[j] = syms[j - 1u];
+                j -= 1u;
+            }
+            cnts[j] = c;
+            syms[j] = sym;
+        }
+
+        for (uint32_t i = 0u; i < n; ++i)
+            nodeWeight[i] = cnts[i];
+
+        uint32_t q1 = 0u;
+        uint32_t q2 = n;
+        uint32_t q2End = n;
+        for (uint32_t k = 0u; k < n - 1u; ++k)
+        {
+            uint32_t a, b;
+            if (q1 < n && (q2 >= q2End || nodeWeight[q1] <= nodeWeight[q2]))
+                a = q1++;
+            else
+                a = q2++;
+            if (q1 < n && (q2 >= q2End || nodeWeight[q1] <= nodeWeight[q2]))
+                b = q1++;
+            else
+                b = q2++;
+            const uint32_t idx = n + k;
+            nodeWeight[idx] = nodeWeight[a] + nodeWeight[b];
+            leftChild[idx] = a;
+            rightChild[idx] = b;
+        }
+
+        const uint32_t root = 2u * n - 2u;
+        depth[root] = 0u;
+        for (int32_t idx = int32_t(root); idx >= int32_t(n); --idx)
+        {
+            const uint32_t d = depth[uint32_t(idx)] + 1u;
+            depth[leftChild[uint32_t(idx)]] = d;
+            depth[rightChild[uint32_t(idx)]] = d;
+        }
+
+        bitsMax = 0u;
+        for (uint32_t i = 0u; i < n; ++i)
+        {
+            if (depth[i] > bitsMax)
+                bitsMax = depth[i];
+        }
+        if (bitsMax <= maxBitsLimit)
+            break;
+
+        for (uint32_t i = 0u; i < n; ++i)
+            cnts[i] = (cnts[i] > 1u) ? (cnts[i] >> 1u) : 1u;
+    }
+
+    outBitsMax = bitsMax;
+
+    // Assign canonical codes matching DS PreInitHuffmanTable / RFC 8878 §4.2.1.3
+    uint32_t symBits[256];
+    for (uint32_t s = 0u; s < 256u; ++s)
+        symBits[s] = 0u;
+    for (uint32_t i = 0u; i < n; ++i)
+    {
+        const uint32_t s = syms[i];
+        const uint32_t b = depth[i];
+        symBits[s] = b;
+        hufWeight[s] = bitsMax + 1u - b;
+    }
+
+    uint32_t rankCount[16];
+    for (uint32_t r = 0u; r < 16u; ++r)
+        rankCount[r] = 0u;
+    for (uint32_t s = 0u; s <= maxSym; ++s)
+    {
+        if (symBits[s] > 0u)
+            rankCount[symBits[s]] += 1u;
+    }
+
+    uint32_t nextCode[16];
+    uint32_t acc = 0u;
+    for (uint32_t widx = 0u; widx < bitsMax; ++widx)
+    {
+        const uint32_t b = bitsMax - widx; // longest first (b = bitsMax down to 1)
+        nextCode[b] = acc >> widx;
+        acc += rankCount[b] << widx;
+    }
+
+    for (uint32_t s = 0u; s <= maxSym; ++s)
+    {
+        const uint32_t b = symBits[s];
+        if (b > 0u)
+        {
+            const uint32_t code = nextCode[b];
+            nextCode[b] = code + 1u;
+            hufCode[s] = (b << 16u) | code;
+        }
+    }
+}
+
+#endif // SBZ_ZSTD_ENCODE_SLANGH

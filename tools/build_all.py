@@ -63,6 +63,7 @@ KERNEL_MAP = [
     ("PacParse", "pacparse", "pacparse.cubin"),
     ("Lz4EncodeBlocks", "lz4enc", "lz4enc.cubin"),
     ("ChunkCompact", "ccompact", "ccompact.cubin"),
+    ("ZstdEncodeBlocks", "zstdenc", "zstdenc.cubin"),
 ]
 
 
