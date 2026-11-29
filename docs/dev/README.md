@@ -42,11 +42,12 @@ correctness (T06-T11), API (T12-T16), performance (T04a, T20-T21) and encoder
 | T16 | [Wheel](T16_wheel.md) | worker | T05, T14 | todo |
 | T17 | [Encoder shared stages: GPU bitshuffle and plane-aware parse](T17_encoder_shared_stages.md) | Claude | T03 | done (merged with T19, 2026-11-29; L40S gate pass) |
 | T18 | [LZ4 encoder](T18_lz4_encoder.md) | worker (after T17 contracts) | T17 | done (merged with T19, 2026-11-29; L40S gate pass) |
-| T19 | [zstd encoder](T19_zstd_encoder.md) | Claude | T18, T07 | done (2026-11-29; L40S decode gate pass; erratum-guard test done; pre-Volta runtime pending crunch) |
+| T19 | [zstd encoder](T19_zstd_encoder.md) | Claude | T18, T07 | done (2026-11-29; L40S decode gate pass; erratum-guard test done; sm_35 TITAN Black encode+decode pass, reports/T19.md section 12) |
 | T19b | Encoder performance gate (`bench/encode_gate.py` + L40S baseline, deferred from T19 2026-11-29) | Claude | T19 | todo |
 | T20 | [ExecuteSequences parallelism](T20_execute_sequences_parallel.md) | Claude | T03, T04, T04a | closed 2026-11-29 (no kernel change; see reports/T20.md) |
 | T21 | [Other decoder performance items](T21_perf_other.md) | Claude | T03 | todo |
 | T22 | [Slang target surveys (CPU, Metal, SPIR-V)](T22_slang_target_surveys.md) | worker | - | review |
+| T23 | Test harness speed: Python tests spend minutes on CPU setup, not GPU work (crunch 2026-11-29: `run_chain_stage01.py` 39 s per case, ~35 s in its quadratic `text()`, which every `--one` subprocess rebuilds for all cases; same generator in `run_chain_stage2.py`, `run_frame_bounds.py`; one subprocess per case in `run_bshuf_chain.py`, 168 s). Generate inputs once and cache them, drop per-case subprocesses where a crash guard is not needed, make `sbz test` usable on old hosts in a few minutes. Also: `sbz build` links kernel sets with absolute `/gpfs/gd/...` paths that do not resolve on crunch (NFS `/data/...` only); use relative links | worker | - | todo |
 
 Executors:
 
