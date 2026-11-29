@@ -418,28 +418,40 @@ def run_bench():
             frame_bytes = len(raw)
             total_gb = (nframes * frame_bytes) / 1e9
 
-            bound = lib.sbz_bshuf_encode_bound(elem, blk, nframes, frame_bytes)
-            d_src = cu.alloc(nframes * frame_bytes)
-            d_dst = cu.alloc(bound)
-            d_offs = cu.alloc((nframes + 1) * 8)
-            cu.htod(d_src, raw * nframes)
-
-            rc = lib.sbz_bshuf_encode_device(
-                ctx, SBZ_CODEC_ZSTD, elem, blk,
-                d_src, nframes, frame_bytes, d_dst, bound, d_offs, None,
-            )
-            if rc != SBZ_OK:
-                cu.free(d_src)
-                cu.free(d_dst)
-                cu.free(d_offs)
-                print("%-14s GPU=skipped (insufficient VRAM for %d frames: rc=%d)" % (label, nframes, rc))
+            nf_try = nframes
+            d_src = d_dst = d_offs = 0
+            bound = 0
+            while nf_try >= 4:
+                bound = lib.sbz_bshuf_encode_bound(elem, blk, nf_try, frame_bytes)
+                try:
+                    d_src = cu.alloc(nf_try * frame_bytes)
+                    d_dst = cu.alloc(bound)
+                    d_offs = cu.alloc((nf_try + 1) * 8)
+                except AssertionError:
+                    cu.free(d_src); cu.free(d_dst); cu.free(d_offs)
+                    d_src = d_dst = d_offs = 0
+                    nf_try //= 2
+                    continue
+                cu.htod(d_src, raw * nf_try)
+                rc = lib.sbz_bshuf_encode_device(
+                    ctx, SBZ_CODEC_ZSTD, elem, blk,
+                    d_src, nf_try, frame_bytes, d_dst, bound, d_offs, None,
+                )
+                if rc == SBZ_OK:
+                    break
+                cu.free(d_src); cu.free(d_dst); cu.free(d_offs)
+                d_src = d_dst = d_offs = 0
+                nf_try //= 2
+            if d_src == 0:
+                print("%-14s GPU=skipped (insufficient VRAM)" % label)
                 continue
             assert lib.sbz_ctx_wait(ctx) == SBZ_OK
+            total_gb_gpu = (nf_try * frame_bytes) / 1e9
 
             def one_gpu():
                 rc2 = lib.sbz_bshuf_encode_device(
                     ctx, SBZ_CODEC_ZSTD, elem, blk,
-                    d_src, nframes, frame_bytes, d_dst, bound, d_offs, None,
+                    d_src, nf_try, frame_bytes, d_dst, bound, d_offs, None,
                 )
                 assert rc2 == SBZ_OK
                 assert lib.sbz_ctx_wait(ctx) == SBZ_OK
@@ -478,8 +490,8 @@ def run_bench():
             pacn_med = sorted(tn_list)[len(tn_list) // 2]
 
             print(
-                "%-14s GPU=%6.2f ms (%6.2f GB/s) | pac_1T=%6.2f ms (%5.2f GB/s) | pac_%dT=%6.2f ms (%5.2f GB/s)"
-                % (label, gpu_med * 1e3, total_gb / gpu_med, pac1_med * 1e3, total_gb / pac1_med, ncpu, pacn_med * 1e3, total_gb / pacn_med)
+                "%-14s GPU(%2dfr)=%6.2f ms (%6.2f GB/s) | pac_1T=%6.2f ms (%5.2f GB/s) | pac_%dT=%6.2f ms (%5.2f GB/s)"
+                % (label, nf_try, gpu_med * 1e3, total_gb_gpu / gpu_med, pac1_med * 1e3, total_gb / pac1_med, ncpu, pacn_med * 1e3, total_gb / pacn_med)
             )
     finally:
         lib.sbz_ctx_destroy(ctx)

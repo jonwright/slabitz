@@ -1,7 +1,6 @@
 // GPU bitshuffle-zstd block encoder (T19).
-// One 256-thread workgroup per bitshuffle block.
-// Writes each block's zstd frame to outSlots[b * slotStride ..] and populates
-// outBlockSizes / outRecSizes for PrefixSum + ChunkCompact.
+// One 32-thread warp per bitshuffle block; all Huffman/FSE scratch lives in groupshared gsPool
+// to avoid per-thread local-memory spills (~9.1 KB total groupshared <= 16 KB Vulkan limit).
 #include "slang_compat.h"
 #include "zstdgpu_shaders.h"
 #include "lib/zstd_encode.slangh"
@@ -9,14 +8,523 @@
 groupshared uint32_t gsLitHist[256];
 groupshared uint32_t gsHufCode[256];
 groupshared uint32_t gsHufWeight[256];
+groupshared uint32_t gsPool[1536];
 groupshared uint32_t gsStreamSizes[4];
 groupshared uint32_t gsShared[16];
-// gsShared[0]: action (0=exit, 1=parallel raw copy, 2=compressed subblock, 3=4-stream huf, 4=skip)
-// gsShared[1]: srcOff, gsShared[2]: dstOff, gsShared[3]: count
-// gsShared[4]: litCount, gsShared[5]: seqStart, gsShared[6]: delimIdx, gsShared[7]: nbSeq
-// gsShared[8]: litScratchBase, gsShared[9]: hufTempBase, gsShared[10]: segStride
-// gsShared[11]: blkPayloadStart, gsShared[12]: litHdrBytes, gsShared[13]: hufWeightBytes
-// gsShared[14]: isLastSub
+
+// gsPool helpers (no array-by-value arguments!)
+
+float ze_probe_plane(StructuredBuffer<uint8_t> buf, uint32_t pOff, uint32_t prevOff,
+                     bool hasPrev, uint32_t len)
+{
+    if (len < 256u)
+        return 100.0f;
+    const uint32_t nsamples = (len < 512u) ? 64u : 128u;
+    uint32_t step = len / nsamples;
+    if (step > 4u && (step & 1u) == 0u)
+        step -= 1u;
+
+    for (uint32_t j = 0u; j < 16u; ++j)
+        gsPool[j] = 0u;
+
+    uint32_t ones = 0u;
+    uint32_t xorOnes = 0u;
+    uint32_t run4 = 0u;
+
+    for (uint32_t i = 0u; i < nsamples; ++i)
+    {
+        const uint32_t w = bse_load_u32_le(buf, pOff + i * step);
+        ones += countbits(w);
+        if (hasPrev)
+        {
+            const uint32_t wp = bse_load_u32_le(buf, prevOff + i * step);
+            xorOnes += countbits(w ^ wp);
+        }
+        if (w == (w & 0xffu) * 0x01010101u)
+            run4 += 1u;
+        for (uint32_t sh = 0u; sh < 32u; sh += 4u)
+            gsPool[(w >> sh) & 0xfu] += 1u;
+    }
+
+    const float matchFrac = float(run4) / float(nsamples);
+    const float hP1 = zstd_binary_entropy(float(ones) / float(nsamples * 32u));
+    float hPxor = 1.0f;
+    if (hasPrev)
+        hPxor = zstd_binary_entropy(float(xorOnes) / float(nsamples * 32u));
+
+    const float totalNib = float(nsamples * 8u);
+    uint32_t kObs = 0u;
+    float sumClog2C = 0.0f;
+    for (uint32_t j = 0u; j < 16u; ++j)
+    {
+        if (gsPool[j] > 0u)
+        {
+            const float c = float(gsPool[j]);
+            sumClog2C += c * log2(c);
+            kObs += 1u;
+        }
+    }
+    float h0 = log2(totalNib) - (sumClog2C / totalNib);
+    if (kObs > 1u)
+    {
+        h0 += float(kObs - 1u) / (2.0f * totalNib * 0.69314718f);
+        if (h0 > 4.0f)
+            h0 = 4.0f;
+    }
+    const float hNib = h0 * 0.25f;
+    float hMin = (hP1 < hNib) ? hP1 : hNib;
+    if (hPxor < hMin)
+        hMin = hPxor;
+    return 100.0f * (1.0f - (1.0f - matchFrac) * hMin);
+}
+
+void ze_fse_normalize(uint32_t cntBase, uint32_t normBase,
+                      uint32_t maxSym, uint32_t total, uint32_t tableLog)
+{
+    for (uint32_t i = 0u; i < 64u; ++i)
+        gsPool[normBase + i] = 0u;
+
+    const uint32_t tableSize = 1u << tableLog;
+    const uint32_t lowThresh = total >> tableLog;
+    const uint32_t lowOne = (total * 3u) >> (tableLog + 1u);
+    uint32_t distributed = 0u;
+    uint32_t remTotal = total;
+    uint32_t maxCount = 0u;
+    uint32_t maxIdx = 0u;
+
+    for (uint32_t s = 0u; s <= maxSym; ++s)
+    {
+        const uint32_t c = gsPool[cntBase + s];
+        if (c == 0u)
+        {
+            gsPool[normBase + s] = 0u;
+        }
+        else if (c <= lowThresh)
+        {
+            gsPool[normBase + s] = asuint(int32_t(-1));
+            distributed += 1u;
+            remTotal -= c;
+        }
+        else if (c <= lowOne)
+        {
+            gsPool[normBase + s] = 1u;
+            distributed += 1u;
+            remTotal -= c;
+        }
+        else
+        {
+            gsPool[normBase + s] = asuint(int32_t(-2));
+            if (c > maxCount)
+            {
+                maxCount = c;
+                maxIdx = s;
+            }
+        }
+    }
+
+    uint32_t toDistribute = tableSize - distributed;
+    if (toDistribute == 0u)
+        return;
+
+    if (remTotal == 0u)
+    {
+        for (uint32_t s = 0u; s <= maxSym; ++s)
+        {
+            const int32_t v = asint(gsPool[normBase + s]);
+            if (v > 0)
+            {
+                gsPool[normBase + s] = asuint(v + int32_t(toDistribute));
+                return;
+            }
+        }
+        for (uint32_t s = 0u; s <= maxSym; ++s)
+        {
+            if (asint(gsPool[normBase + s]) == -1)
+            {
+                gsPool[normBase + s] = 1u + toDistribute;
+                return;
+            }
+        }
+        return;
+    }
+
+    uint32_t assigned = 0u;
+    for (uint32_t s = 0u; s <= maxSym; ++s)
+    {
+        if (asint(gsPool[normBase + s]) == -2)
+        {
+            uint32_t n = uint32_t((uint64_t(gsPool[cntBase + s]) * uint64_t(toDistribute)) / uint64_t(remTotal));
+            if (n == 0u)
+                n = 1u;
+            gsPool[normBase + s] = n;
+            assigned += n;
+        }
+    }
+
+    int32_t diff = int32_t(toDistribute) - int32_t(assigned);
+    if (diff > 0)
+    {
+        gsPool[normBase + maxIdx] = asuint(asint(gsPool[normBase + maxIdx]) + diff);
+    }
+    else if (diff < 0)
+    {
+        uint32_t need = uint32_t(-diff);
+        const int32_t mv = asint(gsPool[normBase + maxIdx]);
+        if (mv > int32_t(need))
+        {
+            gsPool[normBase + maxIdx] = asuint(mv - int32_t(need));
+        }
+        else
+        {
+            for (uint32_t s = 0u; s <= maxSym && need > 0u; ++s)
+            {
+                const int32_t nv = asint(gsPool[normBase + s]);
+                if (nv > 1)
+                {
+                    const uint32_t take = uint32_t(nv - 1);
+                    const uint32_t d = (take < need) ? take : need;
+                    gsPool[normBase + s] = asuint(nv - int32_t(d));
+                    need -= d;
+                }
+            }
+        }
+    }
+}
+
+uint32_t ze_fse_write_ncount(RWStructuredBuffer<uint8_t> dst, uint32_t pos,
+                             uint32_t normBase, uint32_t maxSym, uint32_t tableLog)
+{
+    const uint32_t startPos = pos;
+    const uint32_t tableSize = 1u << tableLog;
+    int32_t remaining = int32_t(tableSize) + 1;
+    int32_t threshold = int32_t(tableSize);
+    uint32_t nbBits = tableLog + 1u;
+    uint32_t bitStream = tableLog - 5u;
+    uint32_t bitCount = 4u;
+    uint32_t symbol = 0u;
+    const uint32_t alphabetSize = maxSym + 1u;
+    bool prevIs0 = false;
+
+    while (symbol < alphabetSize && remaining > 1)
+    {
+        if (prevIs0)
+        {
+            uint32_t start = symbol;
+            while (symbol < alphabetSize && asint(gsPool[normBase + symbol]) == 0)
+                symbol += 1u;
+            if (symbol == alphabetSize)
+                break;
+            while (symbol >= start + 24u)
+            {
+                start += 24u;
+                bitStream += 0xffffu << bitCount;
+                dst[pos] = uint8_t(bitStream & 0xffu);
+                dst[pos + 1u] = uint8_t((bitStream >> 8u) & 0xffu);
+                pos += 2u;
+                bitStream >>= 16u;
+            }
+            while (symbol >= start + 3u)
+            {
+                start += 3u;
+                bitStream += 3u << bitCount;
+                bitCount += 2u;
+            }
+            bitStream += (symbol - start) << bitCount;
+            bitCount += 2u;
+            if (bitCount > 16u)
+            {
+                dst[pos] = uint8_t(bitStream & 0xffu);
+                dst[pos + 1u] = uint8_t((bitStream >> 8u) & 0xffu);
+                pos += 2u;
+                bitStream >>= 16u;
+                bitCount -= 16u;
+            }
+        }
+        {
+            int32_t count = asint(gsPool[normBase + symbol++]);
+            const int32_t maxVal = (2 * threshold - 1) - remaining;
+            remaining -= (count < 0) ? -count : count;
+            count += 1;
+            const bool lessThanMax = (count < maxVal);
+            if (count >= threshold)
+                count += maxVal;
+            bitStream += uint32_t(count) << bitCount;
+            bitCount += nbBits - (lessThanMax ? 1u : 0u);
+            prevIs0 = (count == 1);
+            while (remaining < threshold)
+            {
+                nbBits -= 1u;
+                threshold >>= 1;
+            }
+        }
+        if (bitCount > 16u)
+        {
+            dst[pos] = uint8_t(bitStream & 0xffu);
+            dst[pos + 1u] = uint8_t((bitStream >> 8u) & 0xffu);
+            pos += 2u;
+            bitStream >>= 16u;
+            bitCount -= 16u;
+        }
+    }
+
+    if (bitCount > 0u)
+    {
+        dst[pos] = uint8_t(bitStream & 0xffu);
+        if (bitCount > 8u)
+            dst[pos + 1u] = uint8_t((bitStream >> 8u) & 0xffu);
+        pos += (bitCount + 7u) >> 3u;
+    }
+    return pos - startPos;
+}
+
+// Build FSE CTable into gsPool[stBase, dnbBase, dfsBase, initBase],
+// using gsPool[tmpBase .. tmpBase + 191] for tableSym, cumul, cursor.
+void ze_fse_build_ctable(uint32_t normBase, uint32_t maxSym, uint32_t tableLog,
+                         uint32_t stBase, uint32_t dnbBase, uint32_t dfsBase, uint32_t initBase,
+                         uint32_t tmpBase)
+{
+    const uint32_t tableSymBase = tmpBase;
+    const uint32_t cumulBase = tmpBase + 64u;
+    const uint32_t cursorBase = tmpBase + 128u;
+    const uint32_t tableSize = 1u << tableLog;
+    const uint32_t tableMask = tableSize - 1u;
+    const uint32_t step = (tableSize >> 1u) + (tableSize >> 3u) + 3u;
+    uint32_t highThreshold = tableMask;
+
+    for (uint32_t i = 0u; i < 64u; ++i)
+    {
+        gsPool[stBase + i] = 0u;
+        gsPool[dnbBase + i] = 0u;
+        gsPool[dfsBase + i] = 0u;
+        gsPool[initBase + i] = tableSize;
+        gsPool[tableSymBase + i] = 0u;
+        gsPool[cumulBase + i] = 0u;
+    }
+
+    uint32_t total = 0u;
+    for (uint32_t s = 0u; s <= maxSym; ++s)
+    {
+        gsPool[cumulBase + s] = total;
+        const int32_t n = asint(gsPool[normBase + s]);
+        if (n == -1)
+        {
+            gsPool[tableSymBase + highThreshold] = s;
+            highThreshold -= 1u;
+            total += 1u;
+        }
+        else if (n > 0)
+        {
+            total += uint32_t(n);
+        }
+    }
+
+    uint32_t pos = 0u;
+    for (uint32_t s = 0u; s <= maxSym; ++s)
+    {
+        const int32_t nv = asint(gsPool[normBase + s]);
+        if (nv > 0)
+        {
+            const uint32_t n = uint32_t(nv);
+            for (uint32_t i = 0u; i < n; ++i)
+            {
+                gsPool[tableSymBase + pos] = s;
+                pos = (pos + step) & tableMask;
+                while (pos > highThreshold)
+                    pos = (pos + step) & tableMask;
+            }
+        }
+    }
+
+    for (uint32_t s = 0u; s <= maxSym; ++s)
+        gsPool[cursorBase + s] = gsPool[cumulBase + s];
+
+    for (uint32_t u = 0u; u < tableSize; ++u)
+    {
+        const uint32_t s = gsPool[tableSymBase + u];
+        const uint32_t idx = gsPool[cursorBase + s];
+        gsPool[cursorBase + s] = idx + 1u;
+        gsPool[stBase + idx] = tableSize + u;
+    }
+
+    for (uint32_t s = 0u; s <= maxSym; ++s)
+    {
+        const int32_t n = asint(gsPool[normBase + s]);
+        if (n == 0)
+            continue;
+        const uint32_t c = (n < 0) ? 1u : uint32_t(n);
+        const uint32_t maxBitsOut = tableLog - zstd_highbit32(c);
+        const uint32_t minStatePlus = c << maxBitsOut;
+        gsPool[dnbBase + s] = (maxBitsOut << 16u) - minStatePlus;
+        gsPool[dfsBase + s] = asuint(int32_t(gsPool[cumulBase + s]) - int32_t(c));
+        gsPool[initBase + s] = gsPool[stBase + gsPool[cumulBase + s]];
+    }
+}
+
+void ze_fse_encode_sym(inout ZstdBitWriter bw, inout uint32_t state, uint32_t sym,
+                       uint32_t stBase, uint32_t dnbBase, uint32_t dfsBase)
+{
+    const uint32_t nbBitsOut = (state + gsPool[dnbBase + sym]) >> 16u;
+    const uint32_t bits = state & ((1u << nbBitsOut) - 1u);
+    zbw_add_bits(bw, bits, nbBitsOut);
+    const int32_t sub = int32_t(state >> nbBitsOut) + asint(gsPool[dfsBase + sym]);
+    state = gsPool[stBase + uint32_t(sub)];
+}
+
+// Length-limited Huffman builder using gsPool[0..1535], writing gsHufCode/gsHufWeight.
+void ze_build_huffman(uint32_t maxBitsLimit, out uint32_t outBitsMax, out uint32_t outMaxSym)
+{
+    for (uint32_t s = 0u; s < 256u; ++s)
+    {
+        gsHufCode[s] = 0u;
+        gsHufWeight[s] = 0u;
+    }
+
+    // gsPool layout:
+    //   [0..511]:     nodeWeight / depth
+    //   [512..767]:   syms
+    //   [768..1023]:  cnts
+    //   [1024..1279]: children (packed (right<<16)|left for node n+k)
+    //   [1280..1535]: symBits
+    const uint32_t symsBase = 512u;
+    const uint32_t cntsBase = 768u;
+    const uint32_t childBase = 1024u;
+    const uint32_t bitsBase = 1280u;
+
+    uint32_t n = 0u;
+    uint32_t maxSym = 0u;
+    for (uint32_t s = 0u; s < 256u; ++s)
+    {
+        const uint32_t c = gsLitHist[s];
+        if (c > 0u)
+        {
+            gsPool[symsBase + n] = s;
+            gsPool[cntsBase + n] = c;
+            n += 1u;
+            maxSym = s;
+        }
+    }
+    outMaxSym = maxSym;
+    if (n < 2u)
+    {
+        outBitsMax = (n == 1u) ? 1u : 0u;
+        if (n == 1u)
+        {
+            const uint32_t s0 = gsPool[symsBase];
+            gsHufCode[s0] = (1u << 16u);
+            gsHufWeight[s0] = 1u;
+        }
+        return;
+    }
+
+    uint32_t bitsMax = 0u;
+    for (uint32_t iter = 0u; iter < 16u; ++iter)
+    {
+        for (uint32_t i = 1u; i < n; ++i)
+        {
+            const uint32_t c = gsPool[cntsBase + i];
+            const uint32_t sym = gsPool[symsBase + i];
+            uint32_t j = i;
+            while (j > 0u && gsPool[cntsBase + j - 1u] > c)
+            {
+                gsPool[cntsBase + j] = gsPool[cntsBase + j - 1u];
+                gsPool[symsBase + j] = gsPool[symsBase + j - 1u];
+                j -= 1u;
+            }
+            gsPool[cntsBase + j] = c;
+            gsPool[symsBase + j] = sym;
+        }
+
+        for (uint32_t i = 0u; i < n; ++i)
+            gsPool[i] = gsPool[cntsBase + i];
+
+        uint32_t q1 = 0u;
+        uint32_t q2 = n;
+        uint32_t q2End = n;
+        for (uint32_t k = 0u; k < n - 1u; ++k)
+        {
+            uint32_t a, b;
+            if (q1 < n && (q2 >= q2End || gsPool[q1] <= gsPool[q2]))
+                a = q1++;
+            else
+                a = q2++;
+            if (q1 < n && (q2 >= q2End || gsPool[q1] <= gsPool[q2]))
+                b = q1++;
+            else
+                b = q2++;
+            const uint32_t idx = n + k;
+            gsPool[idx] = gsPool[a] + gsPool[b];
+            gsPool[childBase + k] = (b << 16u) | a;
+            q2End += 1u;
+        }
+
+        const uint32_t root = 2u * n - 2u;
+        gsPool[root] = 0u;
+        for (int32_t idx = int32_t(root); idx >= int32_t(n); --idx)
+        {
+            const uint32_t d = gsPool[uint32_t(idx)] + 1u;
+            const uint32_t packed = gsPool[childBase + uint32_t(idx) - n];
+            gsPool[packed & 0xffffu] = d;
+            gsPool[packed >> 16u] = d;
+        }
+
+        bitsMax = 0u;
+        for (uint32_t i = 0u; i < n; ++i)
+        {
+            if (gsPool[i] > bitsMax)
+                bitsMax = gsPool[i];
+        }
+        if (bitsMax <= maxBitsLimit)
+            break;
+
+        for (uint32_t i = 0u; i < n; ++i)
+        {
+            const uint32_t cv = gsPool[cntsBase + i];
+            gsPool[cntsBase + i] = (cv > 1u) ? (cv >> 1u) : 1u;
+        }
+    }
+
+    outBitsMax = bitsMax;
+
+    for (uint32_t s = 0u; s < 256u; ++s)
+        gsPool[bitsBase + s] = 0u;
+    for (uint32_t i = 0u; i < n; ++i)
+    {
+        const uint32_t s = gsPool[symsBase + i];
+        const uint32_t b = gsPool[i];
+        gsPool[bitsBase + s] = b;
+        gsHufWeight[s] = bitsMax + 1u - b;
+    }
+
+    uint32_t rankCount[16];
+    for (uint32_t r = 0u; r < 16u; ++r)
+        rankCount[r] = 0u;
+    for (uint32_t s = 0u; s <= maxSym; ++s)
+    {
+        const uint32_t b = gsPool[bitsBase + s];
+        if (b > 0u)
+            rankCount[b] += 1u;
+    }
+
+    uint32_t nextCode[16];
+    uint32_t acc = 0u;
+    for (uint32_t widx = 0u; widx < bitsMax; ++widx)
+    {
+        const uint32_t b = bitsMax - widx;
+        nextCode[b] = acc >> widx;
+        acc += rankCount[b] << widx;
+    }
+
+    for (uint32_t s = 0u; s <= maxSym; ++s)
+    {
+        const uint32_t b = gsPool[bitsBase + s];
+        if (b > 0u)
+        {
+            const uint32_t code = nextCode[b];
+            nextCode[b] = code + 1u;
+            gsHufCode[s] = (b << 16u) | code;
+        }
+    }
+}
 
 uint32_t ze_write_lit_raw_hdr(RWStructuredBuffer<uint8_t> dst, uint32_t pos, uint32_t litCount)
 {
@@ -110,23 +618,31 @@ uint32_t ze_encode_huf_stream(RWStructuredBuffer<uint8_t> lits, uint32_t litBase
     return zbw_close(bw, dst);
 }
 
+// Uses gsPool[0..575]
 uint32_t ze_write_huf_weights(RWStructuredBuffer<uint8_t> dst, uint32_t pos, uint32_t maxSym)
 {
-    uint32_t wHist[64];
+    const uint32_t wHistBase = 0u;
+    const uint32_t wNormBase = 64u;
+    const uint32_t wStBase = 128u;
+    const uint32_t wDnbBase = 192u;
+    const uint32_t wDfsBase = 256u;
+    const uint32_t wInitBase = 320u;
+    const uint32_t wTmpBase = 384u; // 192 entries: 384..575
+
     for (uint32_t i = 0u; i < 64u; ++i)
-        wHist[i] = 0u;
+        gsPool[wHistBase + i] = 0u;
     uint32_t maxW = 0u;
     for (uint32_t s = 0u; s < maxSym; ++s)
     {
         const uint32_t w = gsHufWeight[s];
-        wHist[w] += 1u;
+        gsPool[wHistBase + w] += 1u;
         if (w > maxW)
             maxW = w;
     }
     uint32_t uniqueW = 0u;
     for (uint32_t w = 0u; w <= maxW; ++w)
     {
-        if (wHist[w] > 0u)
+        if (gsPool[wHistBase + w] > 0u)
             uniqueW += 1u;
     }
 
@@ -135,39 +651,32 @@ uint32_t ze_write_huf_weights(RWStructuredBuffer<uint8_t> dst, uint32_t pos, uin
     if (uniqueW >= 2u && maxSym >= 2u)
     {
         const uint32_t tableLog = 5u;
-        int32_t norm[64];
-        for (uint32_t i = 0u; i < 64u; ++i)
-            norm[i] = 0;
-        zstd_fse_normalize(wHist, norm, maxW, maxSym, tableLog);
-        uint32_t stateTable[64];
-        uint32_t symDeltaNbBits[64];
-        int32_t symDeltaFindState[64];
-        uint32_t symInitState[64];
-        zstd_fse_build_ctable(norm, maxW, tableLog, stateTable, symDeltaNbBits, symDeltaFindState, symInitState);
+        ze_fse_normalize(wHistBase, wNormBase, maxW, maxSym, tableLog);
+        ze_fse_build_ctable(wNormBase, maxW, tableLog, wStBase, wDnbBase, wDfsBase, wInitBase, wTmpBase);
 
         const uint32_t ncPos = pos + 1u;
-        const uint32_t ncBytes = zstd_fse_write_ncount(dst, ncPos, norm, maxW, tableLog);
+        const uint32_t ncBytes = ze_fse_write_ncount(dst, ncPos, wNormBase, maxW, tableLog);
         ZstdBitWriter bw;
         zbw_init(bw, ncPos + ncBytes);
 
         uint32_t st0, st1;
         if ((maxSym & 1u) != 0u)
         {
-            st0 = symInitState[gsHufWeight[maxSym - 1u]];
-            st1 = symInitState[gsHufWeight[maxSym - 2u]];
+            st0 = gsPool[wInitBase + gsHufWeight[maxSym - 1u]];
+            st1 = gsPool[wInitBase + gsHufWeight[maxSym - 2u]];
         }
         else
         {
-            st1 = symInitState[gsHufWeight[maxSym - 1u]];
-            st0 = symInitState[gsHufWeight[maxSym - 2u]];
+            st1 = gsPool[wInitBase + gsHufWeight[maxSym - 1u]];
+            st0 = gsPool[wInitBase + gsHufWeight[maxSym - 2u]];
         }
         for (int32_t idx = int32_t(maxSym) - 3; idx >= 0; --idx)
         {
             const uint32_t w = gsHufWeight[uint32_t(idx)];
             if ((uint32_t(idx) & 1u) == 0u)
-                zstd_fse_encode_sym(bw, st0, w, stateTable, symDeltaNbBits, symDeltaFindState);
+                ze_fse_encode_sym(bw, st0, w, wStBase, wDnbBase, wDfsBase);
             else
-                zstd_fse_encode_sym(bw, st1, w, stateTable, symDeltaNbBits, symDeltaFindState);
+                ze_fse_encode_sym(bw, st1, w, wStBase, wDnbBase, wDfsBase);
             zbw_flush(bw, dst);
         }
         const uint32_t tableSize = 1u << tableLog;
@@ -198,34 +707,44 @@ uint32_t ze_write_huf_weights(RWStructuredBuffer<uint8_t> dst, uint32_t pos, uin
     return p - pos;
 }
 
-float ze_est_fse_bits(uint32_t counts[64], int32_t norm[64], uint32_t maxSym, uint32_t tableLog)
+float ze_est_fse_bits(uint32_t cntBase, uint32_t normBase, uint32_t maxSym, uint32_t tableLog)
 {
     float bits = 0.0f;
     for (uint32_t s = 0u; s <= maxSym; ++s)
     {
-        if (counts[s] > 0u)
+        const uint32_t cnt = gsPool[cntBase + s];
+        if (cnt > 0u)
         {
-            const uint32_t c = (norm[s] < 0) ? 1u : uint32_t(norm[s]);
-            bits += float(counts[s]) * (float(tableLog) - log2(float(c)));
+            const int32_t nv = asint(gsPool[normBase + s]);
+            const uint32_t c = (nv < 0) ? 1u : uint32_t(nv);
+            bits += float(cnt) * (float(tableLog) - log2(float(c)));
         }
     }
     return bits;
 }
 
-void ze_choose_seq_mode(uint32_t counts[64], int32_t defaultNorm[64], uint32_t defaultLog,
-                        uint32_t maxSymLimit, uint32_t nbSeq,
-                        out uint32_t mode, out uint32_t rleSym,
-                        out int32_t chosenNorm[64], out uint32_t chosenLog, out uint32_t chosenMaxSym)
+int32_t ze_default_norm(uint32_t kind, uint32_t s)
+{
+    if (kind == 0u)
+        return (s < 36u) ? kLLDefaultNorm[s] : 0;
+    if (kind == 1u)
+        return (s < 29u) ? kOFDefaultNorm[s] : 0;
+    return (s < 53u) ? kMLDefaultNorm[s] : 0;
+}
+
+void ze_choose_seq_mode(uint32_t cntBase, uint32_t chosenNormBase, uint32_t tmpNormBase,
+                        uint32_t kind, uint32_t defaultLog, uint32_t maxSymLimit, uint32_t nbSeq,
+                        out uint32_t mode, out uint32_t rleSym, out uint32_t chosenLog, out uint32_t chosenMaxSym)
 {
     for (uint32_t i = 0u; i < 64u; ++i)
-        chosenNorm[i] = 0;
+        gsPool[chosenNormBase + i] = 0u;
 
     uint32_t unique = 0u;
     uint32_t lastSym = 0u;
     for (uint32_t s = 0u; s <= maxSymLimit; ++s)
     {
-        chosenNorm[s] = defaultNorm[s];
-        if (counts[s] > 0u)
+        gsPool[chosenNormBase + s] = asuint(ze_default_norm(kind, s));
+        if (gsPool[cntBase + s] > 0u)
         {
             unique += 1u;
             lastSym = s;
@@ -235,35 +754,32 @@ void ze_choose_seq_mode(uint32_t counts[64], int32_t defaultNorm[64], uint32_t d
     rleSym = lastSym;
     if (unique <= 1u)
     {
-        mode = 1u; // RLE
+        mode = 1u;
         chosenLog = 0u;
         return;
     }
 
-    const float predefBits = ze_est_fse_bits(counts, defaultNorm, lastSym, defaultLog);
-    mode = 0u; // Predefined
+    const float predefBits = ze_est_fse_bits(cntBase, chosenNormBase, lastSym, defaultLog);
+    mode = 0u;
     chosenLog = defaultLog;
 
     if (nbSeq >= 32u)
     {
         const uint32_t customLog = 6u;
-        int32_t customNorm[64];
-        for (uint32_t i = 0u; i < 64u; ++i)
-            customNorm[i] = 0;
-        zstd_fse_normalize(counts, customNorm, lastSym, nbSeq, customLog);
-        const float customBits = ze_est_fse_bits(counts, customNorm, lastSym, customLog);
+        ze_fse_normalize(cntBase, tmpNormBase, lastSym, nbSeq, customLog);
+        const float customBits = ze_est_fse_bits(cntBase, tmpNormBase, lastSym, customLog);
         if (customBits + 144.0f < predefBits)
         {
-            mode = 2u; // FSE_Compressed
+            mode = 2u;
             chosenLog = customLog;
             for (uint32_t s = 0u; s <= lastSym; ++s)
-                chosenNorm[s] = customNorm[s];
+                gsPool[chosenNormBase + s] = gsPool[tmpNormBase + s];
         }
     }
 }
 
 [shader("compute")]
-[numthreads(256, 1, 1)]
+[numthreads(32, 1, 1)]
 void main(StructuredBuffer<uint8_t> inTransposed,
           StructuredBuffer<SbzEncBlockMeta> inMeta,
           RWStructuredBuffer<SbzEncSeq> inoutSeqs,
@@ -329,7 +845,6 @@ void main(StructuredBuffer<uint8_t> inTransposed,
     const uint32_t plane = nb / (8u * elemSize);
     const uint32_t numSubs = meta.numZstdBlocks;
 
-    // Persistent state on t == 0
     uint32_t pos = 0u;
     uint32_t subStart = 0u;
     uint32_t seqStart = 0u;
@@ -363,18 +878,17 @@ void main(StructuredBuffer<uint8_t> inTransposed,
 
             if (ub == 0u)
             {
-                gsShared[0] = 4u; // skip empty sub-block (Erratum Guard 2)
+                gsShared[0] = 4u;
             }
             else
             {
                 bool emitRaw = false;
                 if (rawProbeActive && ub == plane && subStart < meta.zeroFrom)
                 {
-                    bool byPrev = false;
-                    const float saving = zstd_probe_plane(
+                    const float saving = ze_probe_plane(
                         inTransposed, meta.outByteOff + subStart,
                         meta.outByteOff + (subStart >= plane ? (subStart - plane) : 0u),
-                        subStart > 0u, plane, byPrev);
+                        subStart > 0u, plane);
                     if (saving < 2.0f)
                         emitRaw = true;
                     else
@@ -418,14 +932,15 @@ void main(StructuredBuffer<uint8_t> inTransposed,
             const uint32_t srcOff = gsShared[1];
             const uint32_t dstOff = gsShared[2];
             const uint32_t cnt = gsShared[3];
-            for (uint32_t i = t; i < cnt; i += 256u)
+            for (uint32_t i = t; i < cnt; i += 32u)
                 outSlots[dstOff + i] = inTransposed[srcOff + i];
             AllMemoryBarrierWithGroupSync();
             continue;
         }
 
-        // Compressed sub-block: clear histogram & gather literals
-        gsLitHist[t] = 0u;
+        for (uint32_t i = t; i < 256u; i += 32u)
+            gsLitHist[i] = 0u;
+
         const uint32_t litCount = gsShared[4];
         const uint32_t sStart = gsShared[5];
         const uint32_t dIdx = gsShared[6];
@@ -435,7 +950,7 @@ void main(StructuredBuffer<uint8_t> inTransposed,
         if (nbSeq == 0u)
         {
             const uint32_t srcBase = meta.outByteOff + subStart;
-            for (uint32_t i = t; i < litCount; i += 256u)
+            for (uint32_t i = t; i < litCount; i += 32u)
                 inoutLitScratch[litBase + i] = inTransposed[srcBase + i];
         }
         else if (t == 0u)
@@ -453,14 +968,13 @@ void main(StructuredBuffer<uint8_t> inTransposed,
         }
         AllMemoryBarrierWithGroupSync();
 
-        for (uint32_t i = t; i < litCount; i += 256u)
+        for (uint32_t i = t; i < litCount; i += 32u)
         {
             const uint8_t v = inoutLitScratch[litBase + i];
             InterlockedAdd(gsLitHist[v], 1u);
         }
         AllMemoryBarrierWithGroupSync();
 
-        // Phase A: t == 0 prepares Huffman tree + header or RLE/Raw literals
         uint32_t blkPayloadStart = 0u;
         uint32_t savedRep0 = rep0;
         uint32_t savedRep1 = rep1;
@@ -468,7 +982,7 @@ void main(StructuredBuffer<uint8_t> inTransposed,
 
         if (t == 0u)
         {
-            blkPayloadStart = pos + 3u; // reserve 3 bytes for Block_Header
+            blkPayloadStart = pos + 3u;
             uint32_t p = blkPayloadStart;
 
             uint32_t uniqueLit = 0u;
@@ -483,7 +997,7 @@ void main(StructuredBuffer<uint8_t> inTransposed,
                 }
             }
 
-            gsShared[0] = 0u; // default: no parallel 4-stream needed
+            gsShared[0] = 0u;
 
             if (litCount >= 4u && uniqueLit == 1u)
             {
@@ -493,25 +1007,16 @@ void main(StructuredBuffer<uint8_t> inTransposed,
             }
             else if (litCount >= 32u && uniqueLit >= 2u)
             {
-                uint32_t hCode[256];
-                uint32_t hWeight[256];
                 uint32_t bitsMax = 0u;
                 uint32_t maxSym = 0u;
-                zstd_build_huffman(gsLitHist, 11u, hCode, hWeight, bitsMax, maxSym);
-                for (uint32_t s = 0u; s < 256u; ++s)
-                {
-                    gsHufCode[s] = hCode[s];
-                    gsHufWeight[s] = hWeight[s];
-                }
+                ze_build_huffman(11u, bitsMax, maxSym);
 
-                // Size format: 0=1-stream(3B), 2=4-stream(4B), 3=4-stream(5B)
                 const bool fourStream = (litCount >= 1024u);
                 const uint32_t hdrBytes = !fourStream ? 3u : ((litCount < 16384u) ? 4u : 5u);
                 const uint32_t wBytes = ze_write_huf_weights(outSlots, slotBase + p + hdrBytes, maxSym);
 
                 if (wBytes == 0u)
                 {
-                    // Fallback to Raw literals
                     p += ze_write_lit_raw_hdr(outSlots, slotBase + p, litCount);
                     for (uint32_t i = 0u; i < litCount; ++i)
                         outSlots[slotBase + p + i] = inoutLitScratch[litBase + i];
@@ -543,14 +1048,14 @@ void main(StructuredBuffer<uint8_t> inTransposed,
                 {
                     const uint32_t seg = (litCount + 3u) >> 2u;
                     const uint32_t segStride = ((seg * 11u + 7u) >> 3u) + 16u;
-                    gsShared[0] = 3u; // trigger 4-stream parallel encode
+                    gsShared[0] = 3u;
                     gsShared[8] = litBase;
                     gsShared[9] = slotBase + p + hdrBytes + wBytes + 6u;
                     gsShared[10] = segStride;
                     gsShared[11] = blkPayloadStart;
                     gsShared[12] = hdrBytes;
                     gsShared[13] = wBytes;
-                    gsShared[1] = p; // litSectionStart (relative to slotBase)
+                    gsShared[1] = p;
                 }
             }
             else
@@ -575,7 +1080,6 @@ void main(StructuredBuffer<uint8_t> inTransposed,
         }
         AllMemoryBarrierWithGroupSync();
 
-        // Phase B: t == 0 finalizes 4-stream literals + encodes sequences + checks erratum guards
         if (t == 0u)
         {
             uint32_t p = gsShared[12];
@@ -600,7 +1104,6 @@ void main(StructuredBuffer<uint8_t> inTransposed,
                     zstd_put_le16(outSlots, jtPos, s0);
                     zstd_put_le16(outSlots, jtPos + 2u, s1);
                     zstd_put_le16(outSlots, jtPos + 4u, s2);
-                    // Compact streams 1..3 tightly after stream 0
                     uint32_t dstCursor = jtPos + 6u + s0;
                     for (uint32_t stIdx = 1u; stIdx < 4u; ++stIdx)
                     {
@@ -624,7 +1127,6 @@ void main(StructuredBuffer<uint8_t> inTransposed,
                 }
             }
 
-            // Sequences section
             if (nbSeq == 0u)
             {
                 outSlots[slotBase + p] = 0u;
@@ -634,17 +1136,21 @@ void main(StructuredBuffer<uint8_t> inTransposed,
             {
                 p += ze_write_nb_seq(outSlots, slotBase + p, nbSeq);
 
-                uint32_t histLL[64];
-                uint32_t histOF[64];
-                uint32_t histML[64];
-                for (uint32_t i = 0u; i < 64u; ++i)
-                {
-                    histLL[i] = 0u;
-                    histOF[i] = 0u;
-                    histML[i] = 0u;
-                }
+                const uint32_t histLLBase = 0u;
+                const uint32_t histOFBase = 64u;
+                const uint32_t histMLBase = 128u;
+                const uint32_t normLLBase = 192u;
+                const uint32_t normOFBase = 256u;
+                const uint32_t normMLBase = 320u;
+                const uint32_t stLLBase = 384u, dnbLLBase = 448u, dfsLLBase = 512u, initLLBase = 576u;
+                const uint32_t stOFBase = 640u, dnbOFBase = 704u, dfsOFBase = 768u, initOFBase = 832u;
+                const uint32_t stMLBase = 896u, dnbMLBase = 960u, dfsMLBase = 1024u, initMLBase = 1088u;
+                const uint32_t tmpNormBase = 1152u;
+                const uint32_t tmpCtabBase = 1216u; // 192 entries: 1216..1407
 
-                // Forward pass: resolve repcodes and store offVal in inoutSeqs[q].offset
+                for (uint32_t i = 0u; i < 192u; ++i)
+                    gsPool[i] = 0u;
+
                 for (uint32_t q = sStart; q < dIdx; ++q)
                 {
                     const SbzEncSeq s = inoutSeqs[seqBase + q];
@@ -653,59 +1159,17 @@ void main(StructuredBuffer<uint8_t> inTransposed,
                     if (s.litLen > 0u)
                     {
                         if (off == rep0)
-                        {
                             offVal = 1u;
-                        }
-                        else if (off == rep1)
-                        {
-                            offVal = 2u;
-                            rep1 = rep0;
-                            rep0 = off;
-                        }
-                        else if (off == rep2)
-                        {
-                            offVal = 3u;
-                            rep2 = rep1;
-                            rep1 = rep0;
-                            rep0 = off;
-                        }
-                        else
-                        {
-                            offVal = off + 3u;
-                            rep2 = rep1;
-                            rep1 = rep0;
-                            rep0 = off;
-                        }
+                        else if (off == rep1) { offVal = 2u; rep1 = rep0; rep0 = off; }
+                        else if (off == rep2) { offVal = 3u; rep2 = rep1; rep1 = rep0; rep0 = off; }
+                        else { offVal = off + 3u; rep2 = rep1; rep1 = rep0; rep0 = off; }
                     }
                     else
                     {
-                        if (off == rep1)
-                        {
-                            offVal = 1u;
-                            rep1 = rep0;
-                            rep0 = off;
-                        }
-                        else if (off == rep2)
-                        {
-                            offVal = 2u;
-                            rep2 = rep1;
-                            rep1 = rep0;
-                            rep0 = off;
-                        }
-                        else if (off + 1u == rep0 && off > 0u)
-                        {
-                            offVal = 3u;
-                            rep2 = rep1;
-                            rep1 = rep0;
-                            rep0 = off;
-                        }
-                        else
-                        {
-                            offVal = off + 3u;
-                            rep2 = rep1;
-                            rep1 = rep0;
-                            rep0 = off;
-                        }
+                        if (off == rep1) { offVal = 1u; rep1 = rep0; rep0 = off; }
+                        else if (off == rep2) { offVal = 2u; rep2 = rep1; rep1 = rep0; rep0 = off; }
+                        else if (off + 1u == rep0 && off > 0u) { offVal = 3u; rep2 = rep1; rep1 = rep0; rep0 = off; }
+                        else { offVal = off + 3u; rep2 = rep1; rep1 = rep0; rep0 = off; }
                     }
                     inoutSeqs[seqBase + q].offset = offVal;
 
@@ -713,34 +1177,21 @@ void main(StructuredBuffer<uint8_t> inTransposed,
                     zstd_ll_code(s.litLen, cLL, bLL, eLL);
                     zstd_ml_code(s.matchLen, cML, bML, eML);
                     zstd_of_code(offVal, cOF, bOF, eOF);
-                    histLL[cLL] += 1u;
-                    histOF[cOF] += 1u;
-                    histML[cML] += 1u;
-                }
-
-                int32_t defLL[64], defOF[64], defML[64];
-                for (uint32_t i = 0u; i < 64u; ++i)
-                {
-                    defLL[i] = (i < 36u) ? kLLDefaultNorm[i] : 0;
-                    defOF[i] = (i < 29u) ? kOFDefaultNorm[i] : 0;
-                    defML[i] = (i < 53u) ? kMLDefaultNorm[i] : 0;
+                    gsPool[histLLBase + cLL] += 1u;
+                    gsPool[histOFBase + cOF] += 1u;
+                    gsPool[histMLBase + cML] += 1u;
                 }
 
                 uint32_t mLL, rLL, logLL, maxLL;
                 uint32_t mOF, rOF, logOF, maxOF;
                 uint32_t mML, rML, logML, maxML;
-                int32_t normLL[64], normOF[64], normML[64];
 
-                ze_choose_seq_mode(histLL, defLL, 6u, 35u, nbSeq, mLL, rLL, normLL, logLL, maxLL);
-                ze_choose_seq_mode(histOF, defOF, 5u, 28u, nbSeq, mOF, rOF, normOF, logOF, maxOF);
-                ze_choose_seq_mode(histML, defML, 6u, 52u, nbSeq, mML, rML, normML, logML, maxML);
+                ze_choose_seq_mode(histLLBase, normLLBase, tmpNormBase, 0u, 6u, 35u, nbSeq, mLL, rLL, logLL, maxLL);
+                ze_choose_seq_mode(histOFBase, normOFBase, tmpNormBase, 1u, 5u, 28u, nbSeq, mOF, rOF, logOF, maxOF);
+                ze_choose_seq_mode(histMLBase, normMLBase, tmpNormBase, 2u, 6u, 52u, nbSeq, mML, rML, logML, maxML);
 
                 outSlots[slotBase + p] = uint8_t((mLL << 6u) | (mOF << 4u) | (mML << 2u));
                 p += 1u;
-
-                uint32_t stLL[64], dnbLL[64], initLL[64]; int32_t dfsLL[64];
-                uint32_t stOF[64], dnbOF[64], initOF[64]; int32_t dfsOF[64];
-                uint32_t stML[64], dnbML[64], initML[64]; int32_t dfsML[64];
 
                 if (mLL == 1u)
                 {
@@ -749,8 +1200,9 @@ void main(StructuredBuffer<uint8_t> inTransposed,
                 else
                 {
                     if (mLL == 2u)
-                        p += zstd_fse_write_ncount(outSlots, slotBase + p, normLL, maxLL, logLL);
-                    zstd_fse_build_ctable(normLL, (mLL == 0u) ? 35u : maxLL, logLL, stLL, dnbLL, dfsLL, initLL);
+                        p += ze_fse_write_ncount(outSlots, slotBase + p, normLLBase, maxLL, logLL);
+                    ze_fse_build_ctable(normLLBase, (mLL == 0u) ? 35u : maxLL, logLL,
+                                        stLLBase, dnbLLBase, dfsLLBase, initLLBase, tmpCtabBase);
                 }
 
                 if (mOF == 1u)
@@ -760,8 +1212,9 @@ void main(StructuredBuffer<uint8_t> inTransposed,
                 else
                 {
                     if (mOF == 2u)
-                        p += zstd_fse_write_ncount(outSlots, slotBase + p, normOF, maxOF, logOF);
-                    zstd_fse_build_ctable(normOF, (mOF == 0u) ? 28u : maxOF, logOF, stOF, dnbOF, dfsOF, initOF);
+                        p += ze_fse_write_ncount(outSlots, slotBase + p, normOFBase, maxOF, logOF);
+                    ze_fse_build_ctable(normOFBase, (mOF == 0u) ? 28u : maxOF, logOF,
+                                        stOFBase, dnbOFBase, dfsOFBase, initOFBase, tmpCtabBase);
                 }
 
                 if (mML == 1u)
@@ -771,11 +1224,11 @@ void main(StructuredBuffer<uint8_t> inTransposed,
                 else
                 {
                     if (mML == 2u)
-                        p += zstd_fse_write_ncount(outSlots, slotBase + p, normML, maxML, logML);
-                    zstd_fse_build_ctable(normML, (mML == 0u) ? 52u : maxML, logML, stML, dnbML, dfsML, initML);
+                        p += ze_fse_write_ncount(outSlots, slotBase + p, normMLBase, maxML, logML);
+                    ze_fse_build_ctable(normMLBase, (mML == 0u) ? 52u : maxML, logML,
+                                        stMLBase, dnbMLBase, dfsMLBase, initMLBase, tmpCtabBase);
                 }
 
-                // Backward sequence bitstream
                 ZstdBitWriter bw;
                 zbw_init(bw, slotBase + p);
 
@@ -790,31 +1243,29 @@ void main(StructuredBuffer<uint8_t> inTransposed,
 
                     if (q == int32_t(dIdx) - 1)
                     {
-                        fseLL = (mLL == 1u) ? 0u : initLL[cLL];
-                        fseOF = (mOF == 1u) ? 0u : initOF[cOF];
-                        fseML = (mML == 1u) ? 0u : initML[cML];
+                        fseLL = (mLL == 1u) ? 0u : gsPool[initLLBase + cLL];
+                        fseOF = (mOF == 1u) ? 0u : gsPool[initOFBase + cOF];
+                        fseML = (mML == 1u) ? 0u : gsPool[initMLBase + cML];
                     }
                     else
                     {
-                        // Reverse of decoder's read_extra_bits_and_update_state: OF -> ML -> LL
                         if (mOF != 1u)
                         {
-                            zstd_fse_encode_sym(bw, fseOF, cOF, stOF, dnbOF, dfsOF);
+                            ze_fse_encode_sym(bw, fseOF, cOF, stOFBase, dnbOFBase, dfsOFBase);
                             zbw_flush(bw, outSlots);
                         }
                         if (mML != 1u)
                         {
-                            zstd_fse_encode_sym(bw, fseML, cML, stML, dnbML, dfsML);
+                            ze_fse_encode_sym(bw, fseML, cML, stMLBase, dnbMLBase, dfsMLBase);
                             zbw_flush(bw, outSlots);
                         }
                         if (mLL != 1u)
                         {
-                            zstd_fse_encode_sym(bw, fseLL, cLL, stLL, dnbLL, dfsLL);
+                            ze_fse_encode_sym(bw, fseLL, cLL, stLLBase, dnbLLBase, dfsLLBase);
                             zbw_flush(bw, outSlots);
                         }
                     }
 
-                    // Reverse of decoder's read_seq_bits_and_decompress: LL -> ML -> OF
                     zbw_add_bits(bw, eLL, bLL);
                     zbw_flush(bw, outSlots);
                     zbw_add_bits(bw, eML, bML);
@@ -823,7 +1274,6 @@ void main(StructuredBuffer<uint8_t> inTransposed,
                     zbw_flush(bw, outSlots);
                 }
 
-                // Initial states in reverse of decoder's read order: ML -> OF -> LL
                 if (mML != 1u)
                 {
                     zbw_add_bits(bw, fseML - (1u << logML), logML);
@@ -846,7 +1296,6 @@ void main(StructuredBuffer<uint8_t> inTransposed,
             const uint32_t csize = p - blkPayloadStart;
             const uint32_t isLastSub = gsShared[14];
 
-            // Erratum Guard 1 & 2: compressed block must shrink, be < 128 KiB, and not 0/0
             if (csize < ub && csize < SBZ_ZSTD_BLOCKSIZE_MAX && !(litCount == 0u && nbSeq == 0u))
             {
                 zstd_write_bh(outSlots, slotBase + pos, isLastSub, 2u, csize);
@@ -876,7 +1325,7 @@ void main(StructuredBuffer<uint8_t> inTransposed,
             const uint32_t srcOff = gsShared[1];
             const uint32_t dstOff = gsShared[2];
             const uint32_t cnt = gsShared[3];
-            for (uint32_t i = t; i < cnt; i += 256u)
+            for (uint32_t i = t; i < cnt; i += 32u)
                 outSlots[dstOff + i] = inTransposed[srcOff + i];
             AllMemoryBarrierWithGroupSync();
         }

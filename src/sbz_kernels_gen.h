@@ -500,11 +500,11 @@ static const sbz_kinfo sbz_kernel_table[SBZK_COUNT] = {
     { "PacParse", "pacparse/pacparse.cubin", "main_0", 256, 8, sbz_kparams_PacParse },
     { "Lz4EncodeBlocks", "lz4enc/lz4enc.cubin", "main_0", 32, 11, sbz_kparams_Lz4EncodeBlocks },
     { "ChunkCompact", "ccompact/ccompact.cubin", "main_0", 256, 18, sbz_kparams_ChunkCompact },
-    { "ZstdEncodeBlocks", "zstdenc/zstdenc.cubin", "main_0", 256, 14, sbz_kparams_ZstdEncodeBlocks },
+    { "ZstdEncodeBlocks", "zstdenc/zstdenc.cubin", "main_0", 32, 14, sbz_kparams_ZstdEncodeBlocks },
 };
 
 /* Build ID of the kernel set this library was generated with; a kernel
  * directory must carry the same ID in its sbz_kernels.id file. */
-#define SBZ_KERNELS_ID "c26c393c304ee68f"
+#define SBZ_KERNELS_ID "355e0c70f307cab8"
 
 #endif /* SBZ_KERNELS_GEN_H */
