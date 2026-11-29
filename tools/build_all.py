@@ -59,6 +59,8 @@ KERNEL_MAP = [
     ("BshufWalkChunks", "bswalk", "bswalk.cubin"),
     ("BshufWalkZstd", "bswalkz", "bswalkz.cubin"),
     ("FinalizeStatus", "status", "status.cubin"),
+    ("BitShuffleEncode", "bshuf_enc", "bshuf_enc.cubin"),
+    ("PacParse", "pacparse", "pacparse.cubin"),
 ]
 
 

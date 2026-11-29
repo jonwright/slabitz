@@ -29,6 +29,8 @@ enum sbz_kernel_id {
     SBZK_BshufWalkChunks,
     SBZK_BshufWalkZstd,
     SBZK_FinalizeStatus,
+    SBZK_BitShuffleEncode,
+    SBZK_PacParse,
     SBZK_COUNT
 };
 
@@ -396,6 +398,25 @@ static const sbz_kparam sbz_kparams_FinalizeStatus[] = {
     { "framesPerChunk", 2, 4, 0 },
     { "tgOffset", 2, 4, 0 },
 };
+static const sbz_kparam sbz_kparams_BitShuffleEncode[] = {
+    { "inRaw", 0, 1, 0 },
+    { "outTransposed", 0, 1, 1 },
+    { "inoutMeta", 0, 32, 1 },
+    { "elemSize", 2, 4, 0 },
+    { "narrow", 2, 4, 0 },
+    { "numBlocks", 2, 4, 0 },
+    { "tgOffset", 2, 4, 0 },
+};
+static const sbz_kparam sbz_kparams_PacParse[] = {
+    { "inTransposed", 0, 1, 0 },
+    { "inoutMeta", 0, 32, 1 },
+    { "outSeqs", 0, 12, 1 },
+    { "elemSize", 2, 4, 0 },
+    { "codec", 2, 4, 0 },
+    { "seqStride", 2, 4, 0 },
+    { "numBlocks", 2, 4, 0 },
+    { "tgOffset", 2, 4, 0 },
+};
 
 static const sbz_kinfo sbz_kernel_table[SBZK_COUNT] = {
     { "MemsetMemcpy", "mmcpy/mmcpy.cubin", "main_0", 256, 9, sbz_kparams_MemsetMemcpy },
@@ -423,10 +444,12 @@ static const sbz_kinfo sbz_kernel_table[SBZK_COUNT] = {
     { "BshufWalkChunks", "bswalk/bswalk.cubin", "main_0", 32, 16, sbz_kparams_BshufWalkChunks },
     { "BshufWalkZstd", "bswalkz/bswalkz.cubin", "main_0", 32, 13, sbz_kparams_BshufWalkZstd },
     { "FinalizeStatus", "status/status.cubin", "main_0", 64, 8, sbz_kparams_FinalizeStatus },
+    { "BitShuffleEncode", "bshuf_enc/bshuf_enc.cubin", "main_0", 256, 7, sbz_kparams_BitShuffleEncode },
+    { "PacParse", "pacparse/pacparse.cubin", "main_0", 256, 8, sbz_kparams_PacParse },
 };
 
 /* Build ID of the kernel set this library was generated with; a kernel
  * directory must carry the same ID in its sbz_kernels.id file. */
-#define SBZ_KERNELS_ID "24813e0b44849dc8"
+#define SBZ_KERNELS_ID "a0974db0c69bebbd"
 
 #endif /* SBZ_KERNELS_GEN_H */

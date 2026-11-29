@@ -1,0 +1,229 @@
+// Shared device data contract and stage functions for GPU compression (T17-T19).
+//
+// Device buffer contract per encode call:
+//   - inRaw:         byte buffer of nframes * frameBytes input frames
+//   - outTransposed: byte buffer of nframes * frameBytes transposed output
+//                    (same bit-plane layout the decoder's unshuffle consumes)
+//   - inoutMeta:     SbzEncBlockMeta[numBlocks], 1 entry per full bitshuffle block
+//                    (plus trailing tailBytes < 8*elemSize on a frame's last block)
+//   - outSeqs:       SbzEncSeq[numBlocks * seqStride],
+//                    seqStride >= maxBlockBytes / 4 + SBZ_ENC_MAX_PIECES + 2
+//
+// Not an entry point: KERNEL_MAP in tools/build_all.py does not list this file.
+#ifndef SBZ_ENCODE_SLANGH
+#define SBZ_ENCODE_SLANGH
+
+#include "bit_unshuffle.slangh"
+
+#define SBZ_ENC_CODEC_LZ4 1u
+#define SBZ_ENC_CODEC_ZSTD 2u
+#define SBZ_ZSTD_BLOCKSIZE_MAX 131072u
+#define SBZ_ENC_MAX_PIECES 256u
+
+struct SbzEncSeq
+{
+    uint32_t litLen;
+    uint32_t matchLen;
+    uint32_t offset;
+};
+
+struct SbzEncBlockMeta
+{
+    uint32_t inByteOff;      // byte offset of this block in inRaw
+    uint32_t outByteOff;     // byte offset of this block in outTransposed
+    uint32_t blockBytes;     // nb (multiple of 8 * elemSize; 0 if frame < 8*elemSize)
+    uint32_t zeroFrom;       // written by BitShuffleEncode: N * keep (narrow) or blockBytes
+    uint32_t seqCount;       // written by PacParse: number of SbzEncSeq entries
+    uint32_t totalLits;      // written by PacParse: total literal bytes in block
+    uint32_t numZstdBlocks;  // written by PacParse: number of zstd blocks (delimiters)
+    uint32_t flags;          // input bits 8..15: tailBytes (< 64); output bit 0: narrow reduced keep < elemSize
+};
+
+uint32_t bse_load_u32_le(StructuredBuffer<uint8_t> buf, uint32_t byteOff)
+{
+    return uint32_t(buf[byteOff]) |
+           (uint32_t(buf[byteOff + 1u]) << 8u) |
+           (uint32_t(buf[byteOff + 2u]) << 16u) |
+           (uint32_t(buf[byteOff + 3u]) << 24u);
+}
+
+// Forward bitshuffle transpose of one group g (up to 32 elements: validElems in {8,16,24,32}).
+// Accumulates bitwise OR of all loaded elements into (orLo, orHi) for narrow detection.
+void bse_transpose_group(StructuredBuffer<uint8_t> inRaw,
+                         RWStructuredBuffer<uint8_t> outTransposed,
+                         uint32_t inByteOff, uint32_t outByteOff,
+                         uint32_t blockElems, uint32_t elemSize,
+                         uint32_t g,
+                         inout uint32_t orLo, inout uint32_t orHi)
+{
+    const uint32_t baseElem = g * 32u;
+    const uint32_t remElems = blockElems - baseElem;
+    const uint32_t validElems = remElems < 32u ? remElems : 32u;
+    const uint32_t validBytes = validElems >> 3u; // 1, 2, 3, or 4
+    const uint32_t planeBytes = blockElems >> 3u;
+    const uint32_t srcBase = inByteOff + baseElem * elemSize;
+    const uint32_t dstCol = outByteOff + g * 4u;
+
+    uint32_t aLo[32];
+    uint32_t aHi[32];
+    [unroll]
+    for (int m = 0; m < 32; ++m)
+    {
+        aLo[m] = 0u;
+        aHi[m] = 0u;
+    }
+
+    if (elemSize == 1u)
+    {
+        for (uint32_t m = 0u; m < validElems; ++m)
+        {
+            const uint32_t v = uint32_t(inRaw[srcBase + m]);
+            aLo[m] = v;
+            orLo |= v;
+        }
+    }
+    else if (elemSize == 2u)
+    {
+        for (uint32_t m = 0u; m < validElems; ++m)
+        {
+            const uint32_t o = srcBase + m * 2u;
+            const uint32_t v = uint32_t(inRaw[o]) | (uint32_t(inRaw[o + 1u]) << 8u);
+            aLo[m] = v;
+            orLo |= v;
+        }
+    }
+    else if (elemSize == 4u)
+    {
+        for (uint32_t m = 0u; m < validElems; ++m)
+        {
+            const uint32_t v = bse_load_u32_le(inRaw, srcBase + m * 4u);
+            aLo[m] = v;
+            orLo |= v;
+        }
+    }
+    else // elemSize == 8u
+    {
+        for (uint32_t m = 0u; m < validElems; ++m)
+        {
+            const uint32_t o = srcBase + m * 8u;
+            const uint32_t lo = bse_load_u32_le(inRaw, o);
+            const uint32_t hi = bse_load_u32_le(inRaw, o + 4u);
+            aLo[m] = lo;
+            aHi[m] = hi;
+            orLo |= lo;
+            orHi |= hi;
+        }
+    }
+
+    bu_transpose32(aLo);
+    const uint32_t nLoPlanes = (elemSize == 8u) ? 32u : (8u * elemSize);
+    for (uint32_t p = 0u; p < nLoPlanes; ++p)
+    {
+        const uint32_t w = aLo[p];
+        const uint32_t d = dstCol + p * planeBytes;
+        outTransposed[d] = uint8_t(w);
+        if (validBytes >= 2u) outTransposed[d + 1u] = uint8_t(w >> 8u);
+        if (validBytes >= 3u) outTransposed[d + 2u] = uint8_t(w >> 16u);
+        if (validBytes >= 4u) outTransposed[d + 3u] = uint8_t(w >> 24u);
+    }
+
+    if (elemSize == 8u)
+    {
+        bu_transpose32(aHi);
+        for (uint32_t p = 0u; p < 32u; ++p)
+        {
+            const uint32_t w = aHi[p];
+            const uint32_t d = dstCol + (32u + p) * planeBytes;
+            outTransposed[d] = uint8_t(w);
+            if (validBytes >= 2u) outTransposed[d + 1u] = uint8_t(w >> 8u);
+            if (validBytes >= 3u) outTransposed[d + 2u] = uint8_t(w >> 16u);
+            if (validBytes >= 4u) outTransposed[d + 3u] = uint8_t(w >> 24u);
+        }
+    }
+}
+
+// Warp-parallel match length comparison of buf[base + a ..) vs buf[base + b ..) up to end.
+// All 32 lanes of the warp must execute together with identical (base, a, b, end).
+uint32_t pac_match_len_warp(StructuredBuffer<uint8_t> buf, uint32_t base,
+                            uint32_t a, uint32_t b, uint32_t end, uint32_t lane)
+{
+    uint32_t off = 0u;
+    while (a + off < end)
+    {
+        const uint32_t cur = a + off + lane;
+        const bool eq = (cur < end) && (buf[base + cur] == buf[base + b + off + lane]);
+        const uint32_t diffMask = WaveActiveBallot(!eq).x;
+        if (diffMask != 0u)
+            return off + firstbitlow(diffMask);
+        off += 32u;
+    }
+    return end - a;
+}
+
+// Warp-parallel port of pac_parse.inl:parse() for one piece [from, to) with lit_in = 0.
+// All 32 lanes of the warp must execute together with identical arguments.
+void pac_parse_piece_warp(StructuredBuffer<uint8_t> buf, uint32_t base,
+                          uint32_t from, uint32_t to, uint32_t plane,
+                          RWStructuredBuffer<SbzEncSeq> outSeqs, uint32_t seqOutBase,
+                          uint32_t lane,
+                          out uint32_t outCount, out uint32_t outLits, out uint32_t outTailLit)
+{
+    uint32_t i = (from == 0u) ? 1u : from;
+    uint32_t litStart = from;
+    uint32_t k = 0u;
+    uint32_t lits = 0u;
+
+    while (i < to)
+    {
+        const uint32_t left = to - i;
+        const bool inRange = (lane < left);
+        const uint8_t cur = inRange ? buf[base + i + lane] : 0u;
+        const bool eq1 = inRange && (cur == buf[base + i + lane - 1u]);
+        const bool eqp = (plane > 0u) && inRange && (cur == buf[base + i + lane - plane]);
+
+        const uint32_t m1 = WaveActiveBallot(eq1).x;
+        const uint32_t mp = WaveActiveBallot(eqp).x;
+        const uint32_t c1 = m1 & (m1 >> 1u) & (m1 >> 2u) & (m1 >> 3u);
+        const uint32_t cp = mp & (mp >> 1u) & (mp >> 2u) & (mp >> 3u);
+        const uint32_t c = c1 | cp;
+
+        if (c == 0u)
+        {
+            i += (left >= 32u) ? 29u : left;
+            continue;
+        }
+
+        const uint32_t j = firstbitlow(c);
+        const uint32_t pos = i + j;
+        const uint32_t l1 = ((c1 >> j) & 1u) != 0u
+            ? pac_match_len_warp(buf, base, pos, pos - 1u, to, lane)
+            : 0u;
+        const uint32_t lp = ((cp >> j) & 1u) != 0u
+            ? pac_match_len_warp(buf, base, pos, pos - plane, to, lane)
+            : 0u;
+
+        const uint32_t ll = pos - litStart;
+        const uint32_t ml = (l1 >= lp) ? l1 : lp;
+        const uint32_t off = (l1 >= lp) ? 1u : plane;
+
+        if (lane == 0u)
+        {
+            SbzEncSeq s;
+            s.litLen = ll;
+            s.matchLen = ml;
+            s.offset = off;
+            outSeqs[seqOutBase + k] = s;
+        }
+        lits += ll;
+        k += 1u;
+        i = pos + ml;
+        litStart = i;
+    }
+
+    const uint32_t tail = to - litStart;
+    outCount = k;
+    outTailLit = tail;
+    outLits = lits + tail;
+}
+
+#endif // SBZ_ENCODE_SLANGH
