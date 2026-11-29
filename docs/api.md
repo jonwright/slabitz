@@ -6,7 +6,7 @@
 
 - `slabitz.LZ4`, `slabitz.ZSTD`: codec constants (`1`, `2`; `'lz4'` and `'zstd'` strings are also accepted).
 - `slabitz.DEFAULT_BLOCK_BYTES`: default bitshuffle block size (`8192`).
-- `slabitz.version() -> str`: C library version string (`"0.0.1"`).
+- `slabitz.version() -> str`: C library version string (`"v0.0.2dev0"`).
 - `slabitz.codec_of_chunk(buf) -> int`: detect `LZ4` or `ZSTD` from a bitshuffle chunk header.
 - `slabitz.geom_from_chunk(buf, dtype) -> Geom`: extract `Geom(elem_size, chunk_bytes, block_bytes)` from a chunk header.
 - `slabitz.encode_bound(elem_size, block_bytes, nframes, frame_bytes) -> int`: worst-case compressed buffer size in bytes.
