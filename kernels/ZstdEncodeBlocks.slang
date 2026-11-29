@@ -121,7 +121,7 @@ void ze_fse_normalize(uint32_t cntBase, uint32_t normBase,
     {
         if (asint(gsPool[normBase + s]) == -2)
         {
-            uint32_t n = uint32_t((uint64_t(gsPool[cntBase + s]) * uint64_t(toDistribute)) / uint64_t(remTotal));
+            uint32_t n = (gsPool[cntBase + s] * toDistribute) / remTotal;
             if (n == 0u)
                 n = 1u;
             gsPool[normBase + s] = n;
@@ -1144,6 +1144,13 @@ void main(StructuredBuffer<uint8_t> inTransposed,
     AllMemoryBarrierWithGroupSync();
     }
 
+    if (nbSeq > 0u)
+    {
+        for (uint32_t i = t; i < 192u; i += 32u)
+            gsPool[i] = 0u;
+        GroupMemoryBarrierWithGroupSync();
+    }
+
     if (t == 0u)
     {
         uint32_t p = pAfterLit;
@@ -1173,9 +1180,6 @@ void main(StructuredBuffer<uint8_t> inTransposed,
             const uint32_t ctabMLBase = 512u;
             const uint32_t tmpNormBase = 640u;
             const uint32_t tmpCtabBase = 704u;
-
-            for (uint32_t i = 0u; i < 192u; ++i)
-                gsPool[i] = 0u;
 
             uint32_t rep0 = 1u;
             uint32_t rep1 = 4u;

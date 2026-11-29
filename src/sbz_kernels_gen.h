@@ -403,7 +403,9 @@ static const sbz_kparam sbz_kparams_FinalizeStatus[] = {
 };
 static const sbz_kparam sbz_kparams_BitShuffleEncode[] = {
     { "inRaw", 0, 1, 0 },
+    { "inRaw32", 0, 4, 0 },
     { "outTransposed", 0, 1, 1 },
+    { "outTransposed32", 0, 4, 1 },
     { "inoutMeta", 0, 32, 1 },
     { "elemSize", 2, 4, 0 },
     { "narrow", 2, 4, 0 },
@@ -504,7 +506,7 @@ static const sbz_kinfo sbz_kernel_table[SBZK_COUNT] = {
     { "BshufWalkChunks", "bswalk/bswalk.cubin", "main_0", 32, 16, sbz_kparams_BshufWalkChunks },
     { "BshufWalkZstd", "bswalkz/bswalkz.cubin", "main_0", 32, 13, sbz_kparams_BshufWalkZstd },
     { "FinalizeStatus", "status/status.cubin", "main_0", 64, 8, sbz_kparams_FinalizeStatus },
-    { "BitShuffleEncode", "bshuf_enc/bshuf_enc.cubin", "main_0", 256, 7, sbz_kparams_BitShuffleEncode },
+    { "BitShuffleEncode", "bshuf_enc/bshuf_enc.cubin", "main_0", 128, 9, sbz_kparams_BitShuffleEncode },
     { "PacParse", "pacparse/pacparse.cubin", "main_0", 256, 10, sbz_kparams_PacParse },
     { "Lz4EncodeBlocks", "lz4enc/lz4enc.cubin", "main_0", 32, 11, sbz_kparams_Lz4EncodeBlocks },
     { "ChunkCompact", "ccompact/ccompact.cubin", "main_0", 256, 21, sbz_kparams_ChunkCompact },
@@ -513,6 +515,6 @@ static const sbz_kinfo sbz_kernel_table[SBZK_COUNT] = {
 
 /* Build ID of the kernel set this library was generated with; a kernel
  * directory must carry the same ID in its sbz_kernels.id file. */
-#define SBZ_KERNELS_ID "c99eb38ae6adabb2"
+#define SBZ_KERNELS_ID "b10fbf2ae763a06a"
 
 #endif /* SBZ_KERNELS_GEN_H */

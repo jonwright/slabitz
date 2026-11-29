@@ -329,13 +329,14 @@ int sbz_ectx_transpose_and_parse_device(sbz_ectx *ec, uint64_t dev_src,
         return fail(ec, SBZ_ERR_BACKEND, "upload meta: %s", ec->be->err);
 
     {
-        const char *bnames[] = { "inRaw", "outTransposed", "inoutMeta" };
-        const sbz_devptr bptrs[] = { dev_src, ec->dev_transposed.ptr, ec->dev_meta.ptr };
-        const size_t bbytes[] = { (size_t)total_bytes_64, ec->dev_transposed.bytes, ec->dev_meta.bytes };
+        const char *bnames[] = { "inRaw", "inRaw32", "outTransposed", "outTransposed32", "inoutMeta" };
+        const sbz_devptr bptrs[] = { dev_src, dev_src, ec->dev_transposed.ptr, ec->dev_transposed.ptr, ec->dev_meta.ptr };
+        const size_t bbytes[] = { (size_t)total_bytes_64, (size_t)total_bytes_64,
+                                  ec->dev_transposed.bytes, ec->dev_transposed.bytes, ec->dev_meta.bytes };
         const char *snames[] = { "elemSize", "narrow", "numBlocks", "tgOffset" };
         const uint32_t svals[] = { elem_size, narrow ? 1u : 0u, nblocks, 0u };
         int rc = launch_checked(ec, SBZK_BitShuffleEncode, nblocks,
-                                bnames, bptrs, bbytes, 3, snames, svals, 4);
+                                bnames, bptrs, bbytes, 5, snames, svals, 4);
         if (rc != SBZ_OK)
             return rc;
     }
@@ -484,13 +485,15 @@ static int encode_device_async_common(sbz_ectx *ec, int codec, uint32_t elem_siz
 
     /* 1. BitShuffleEncode */
     {
-        const char *bnames[] = { "inRaw", "outTransposed", "inoutMeta" };
-        const sbz_devptr bptrs[] = { (sbz_devptr)dev_src, ec->dev_transposed.ptr, ec->dev_meta.ptr };
-        const size_t bbytes[] = { (size_t)total_bytes_64, ec->dev_transposed.bytes, ec->dev_meta.bytes };
+        const char *bnames[] = { "inRaw", "inRaw32", "outTransposed", "outTransposed32", "inoutMeta" };
+        const sbz_devptr bptrs[] = { (sbz_devptr)dev_src, (sbz_devptr)dev_src,
+                                     ec->dev_transposed.ptr, ec->dev_transposed.ptr, ec->dev_meta.ptr };
+        const size_t bbytes[] = { (size_t)total_bytes_64, (size_t)total_bytes_64,
+                                  ec->dev_transposed.bytes, ec->dev_transposed.bytes, ec->dev_meta.bytes };
         const char *snames[] = { "elemSize", "narrow", "numBlocks", "tgOffset" };
         const uint32_t svals[] = { elem_size, narrow, nblocks, 0u };
         rc = launch_checked(ec, SBZK_BitShuffleEncode, nblocks,
-                            bnames, bptrs, bbytes, 3, snames, svals, 4);
+                            bnames, bptrs, bbytes, 5, snames, svals, 4);
         if (rc != SBZ_OK)
             return rc;
     }
