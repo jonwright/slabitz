@@ -304,6 +304,22 @@ def run_tests(fast=False):
         cases.append(("incomp_131072", rng.integers(0, 256, size=131072, dtype=np.uint8), 131072, False))
         cases.append(("small_tail_u32", rng.integers(0, 1000, size=5, dtype=np.uint32), 8192, False))
 
+        # CF-05 adversarial: dense 4-byte matches at plane offset P with 1-byte random literals
+        import bitshuffle
+        def make_adversarial_dense_match(dt, blk):
+            e = np.dtype(dt).itemsize
+            plane = blk // (8 * e)
+            t = bytearray(rng.integers(0, 256, size=blk, dtype=np.uint8).tobytes())
+            # Fill planes 1.. with alternating 4-byte match from -plane and 1-byte random literal
+            for pos in range(plane, blk - 4, 5):
+                t[pos : pos + 4] = t[pos - plane : pos - plane + 4]
+            raw = np.frombuffer(bytes(t), dtype=dt)
+            return bitshuffle.bitunshuffle(raw, blk // e)
+
+        for dt, blk in ((np.uint16, 8192), (np.uint32, 57344)) + (() if fast else ((np.uint32, 253952),)):
+            cases.append(("cf05_dense_match_%s_b%d" % (np.dtype(dt).name, blk),
+                          make_adversarial_dense_match(dt, blk), blk, False))
+
         corpus_records = []
         total_chunks = 0
         total_gpu_bytes = 0
