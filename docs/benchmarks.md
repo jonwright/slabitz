@@ -20,28 +20,25 @@ python3 examples/bench_simple.py --frames 8 --shape 1024 1024 --reps 5
 
 ## NVIDIA L40S (`sm_89`, 142 SMs)
 
-- **Decode** columns: device-resident `pac-lz4/device` and `pac-zstd/async`
-  from `bench/baselines/l40s.json` (16 frames/call, except `thaumatin u32`
-  ZSTD at 14 frames/call to stay under the 1 GiB/call DS limit).
-- **Encode** columns: `silicon_u16` and `ceo2_u32` (16 frames/call, `mask0`)
-  from `docs/archive/dev/reports/T19-L40S-steps.md` Step 4 (`s6`). Remaining
-  L40S encode cells (`—`) can be generated on an L40S with
-  `gpu-run python3 bench/docs_matrix.py --max-batch-mb 1000`.
+Measured with `bench/docs_matrix.py --reps 5 --max-batch-mb 1000` (device-resident
+`encode_device` and `decode_device`, median of 5 repetitions after warmup, LZ4 `56 KiB`
+blocks, ZSTD `248 KiB` blocks; 9,802,679,040 bytes verified byte-exact). Run on an idle
+L40S, 16 frames per call except `thaumatin u32` at 14 to stay under the 1 GiB per call limit.
 
-| Dataset | Dtype | Mask | LZ4 Enc (GB/s, fps) | LZ4 Dec (GB/s, fps) | ZSTD Enc (GB/s, fps) | ZSTD Dec (GB/s, fps) |
-|---|---|---|---:|---:|---:|---:|
-| `silicon` | `u16` | `mask0` | 114.5 GB/s (12,800) | 176.2 GB/s (19,710) | 65.0 GB/s (7,273) | 112.7 GB/s (12,602) |
-| `silicon` | `u16` | `maskmax-1` | — | 167.0 GB/s (18,677) | — | 97.1 GB/s (10,857) |
-| `silicon` | `u32` | `mask0` | — | 181.1 GB/s (10,128) | — | 153.2 GB/s (8,564) |
-| `silicon` | `u32` | `maskmax-1` | — | 176.2 GB/s (9,852) | — | 136.5 GB/s (7,630) |
-| `ceo2` | `u16` | `mask0` | — | 120.9 GB/s (13,523) | — | 35.9 GB/s (4,012) |
-| `ceo2` | `u16` | `maskmax-1` | — | 115.4 GB/s (12,905) | — | 30.1 GB/s (3,371) |
-| `ceo2` | `u32` | `mask0` | 101.8 GB/s (5,694) | 153.1 GB/s (8,563) | 61.1 GB/s (3,419) | 71.5 GB/s (4,000) |
-| `ceo2` | `u32` | `maskmax-1` | — | 148.7 GB/s (8,316) | — | 69.7 GB/s (3,899) |
-| `thaumatin` | `u16` | `mask0` | — | 175.2 GB/s (4,841) | — | 127.0 GB/s (3,508) |
-| `thaumatin` | `u16` | `maskmax-1` | — | 168.0 GB/s (4,642) | — | 122.7 GB/s (3,391) |
-| `thaumatin` | `u32` | `mask0` | — | 180.1 GB/s (2,488) | — | 153.9 GB/s (2,127) |
-| `thaumatin` | `u32` | `maskmax-1` | — | 174.6 GB/s (2,413) | — | 141.8 GB/s (1,959) |
+| Dataset | Dtype | Mask | Batch | Ratio (LZ4 / ZSTD) | LZ4 Enc (GB/s, fps) | LZ4 Dec (GB/s, fps) | ZSTD Enc (GB/s, fps) | ZSTD Dec (GB/s, fps) |
+|---|---|---|---:|---:|---:|---:|---:|---:|
+| `silicon` | `u16` | `mask0` | 16 | 68.9x / 289.1x | 111.85 GB/s (12,509) | 167.45 GB/s (18,726) | 63.70 GB/s (7,123) | 94.87 GB/s (10,610) |
+| `silicon` | `u16` | `maskmax-1` | 16 | 44.5x / 160.5x | 106.35 GB/s (11,893) | 153.70 GB/s (17,188) | 54.70 GB/s (6,117) | 71.47 GB/s (7,993) |
+| `silicon` | `u32` | `mask0` | 16 | 106.8x / 542.3x | 157.13 GB/s (8,786) | 166.62 GB/s (9,317) | 110.31 GB/s (6,168) | 141.00 GB/s (7,884) |
+| `silicon` | `u32` | `maskmax-1` | 16 | 75.0x / 303.5x | 140.80 GB/s (7,873) | 161.26 GB/s (9,017) | 93.68 GB/s (5,238) | 123.09 GB/s (6,883) |
+| `ceo2` | `u16` | `mask0` | 16 | 2.3x / 2.6x | 60.56 GB/s (6,773) | 98.80 GB/s (11,049) | 32.05 GB/s (3,584) | 36.49 GB/s (4,080) |
+| `ceo2` | `u16` | `maskmax-1` | 16 | 2.3x / 2.6x | 55.92 GB/s (6,254) | 92.34 GB/s (10,326) | 31.38 GB/s (3,509) | 31.35 GB/s (3,506) |
+| `ceo2` | `u32` | `mask0` | 16 | 4.6x / 5.1x | 101.26 GB/s (5,662) | 134.98 GB/s (7,547) | 61.04 GB/s (3,413) | 85.83 GB/s (4,799) |
+| `ceo2` | `u32` | `maskmax-1` | 16 | 4.5x / 5.1x | 89.77 GB/s (5,020) | 129.37 GB/s (7,234) | 54.26 GB/s (3,034) | 76.83 GB/s (4,296) |
+| `thaumatin` | `u16` | `mask0` | 16 | 24.3x / 74.8x | 86.65 GB/s (2,394) | 160.76 GB/s (4,442) | 64.80 GB/s (1,791) | 121.19 GB/s (3,349) |
+| `thaumatin` | `u16` | `maskmax-1` | 16 | 21.8x / 64.2x | 88.69 GB/s (2,451) | 154.56 GB/s (4,271) | 60.72 GB/s (1,678) | 111.90 GB/s (3,092) |
+| `thaumatin` | `u32` | `mask0` | 14 | 44.1x / 144.7x | 121.31 GB/s (1,676) | 169.05 GB/s (2,336) | 101.87 GB/s (1,408) | 144.35 GB/s (1,994) |
+| `thaumatin` | `u32` | `maskmax-1` | 14 | 40.0x / 124.3x | 124.03 GB/s (1,714) | 165.17 GB/s (2,282) | 91.02 GB/s (1,258) | 127.57 GB/s (1,763) |
 
 Across the 24-cell `pac` detector matrix (`8 KiB` and `248 KiB` blocks), GPU
 ZSTD produces **-0.78%** smaller total output than `pac-zstd` (`35,271,603 B` vs
