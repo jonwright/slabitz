@@ -46,6 +46,31 @@ ZSTD produces **-0.78%** smaller total output than `pac-zstd` (`35,271,603 B` vs
 
 ---
 
+## NVIDIA Tesla V100 SXM2 (`sm_70`, Volta, 80 SMs, 32 GB, POWER9 host)
+
+Measured with `bench/docs_matrix.py --reps 5 --max-batch-mb 1000` on an idle `p9gpu`
+node, using the **PyPI `slabitz` 0.0.1 `ppc64le` wheel** (device-resident `encode_device`
+and `decode_device`, median of 5 repetitions after warmup, LZ4 `56 KiB` blocks, ZSTD
+`248 KiB` blocks; 9,802,679,040 bytes verified byte-exact). 16 frames per call except
+`thaumatin u32` at 14.
+
+| Dataset | Dtype | Mask | Batch | Ratio (LZ4 / ZSTD) | LZ4 Enc (GB/s, fps) | LZ4 Dec (GB/s, fps) | ZSTD Enc (GB/s, fps) | ZSTD Dec (GB/s, fps) |
+|---|---|---|---:|---:|---:|---:|---:|---:|
+| `silicon` | `u16` | `mask0` | 16 | 68.9x / 289.1x | 55.54 GB/s (6,211) | 103.38 GB/s (11,561) | 30.88 GB/s (3,453) | 59.02 GB/s (6,601) |
+| `silicon` | `u16` | `maskmax-1` | 16 | 44.5x / 160.5x | 48.71 GB/s (5,447) | 64.93 GB/s (7,261) | 26.15 GB/s (2,924) | 41.93 GB/s (4,689) |
+| `silicon` | `u32` | `mask0` | 16 | 106.8x / 542.3x | 96.37 GB/s (5,388) | 120.83 GB/s (6,756) | 65.46 GB/s (3,660) | 93.95 GB/s (5,253) |
+| `silicon` | `u32` | `maskmax-1` | 16 | 75.0x / 303.5x | 72.66 GB/s (4,063) | 96.03 GB/s (5,370) | 44.55 GB/s (2,491) | 72.32 GB/s (4,044) |
+| `ceo2` | `u16` | `mask0` | 16 | 2.3x / 2.6x | 33.19 GB/s (3,712) | 70.37 GB/s (7,870) | 13.62 GB/s (1,523) | 26.80 GB/s (2,997) |
+| `ceo2` | `u16` | `maskmax-1` | 16 | 2.3x / 2.6x | 30.52 GB/s (3,413) | 62.39 GB/s (6,977) | 12.74 GB/s (1,425) | 21.94 GB/s (2,454) |
+| `ceo2` | `u32` | `mask0` | 16 | 4.6x / 5.1x | 58.77 GB/s (3,286) | 98.83 GB/s (5,526) | 23.28 GB/s (1,302) | 53.46 GB/s (2,989) |
+| `ceo2` | `u32` | `maskmax-1` | 16 | 4.5x / 5.1x | 51.53 GB/s (2,881) | 87.37 GB/s (4,885) | 20.07 GB/s (1,122) | 46.14 GB/s (2,580) |
+| `thaumatin` | `u16` | `mask0` | 16 | 24.3x / 74.8x | 48.18 GB/s (1,331) | 120.42 GB/s (3,328) | 28.91 GB/s (799) | 85.39 GB/s (2,360) |
+| `thaumatin` | `u16` | `maskmax-1` | 16 | 21.8x / 64.2x | 47.34 GB/s (1,308) | 79.15 GB/s (2,187) | 26.57 GB/s (734) | 70.51 GB/s (1,949) |
+| `thaumatin` | `u32` | `mask0` | 14 | 44.1x / 144.7x | 82.65 GB/s (1,142) | 126.74 GB/s (1,751) | 51.17 GB/s (707) | 104.67 GB/s (1,446) |
+| `thaumatin` | `u32` | `maskmax-1` | 14 | 40.0x / 124.3x | 68.87 GB/s (952) | 106.42 GB/s (1,470) | 40.69 GB/s (562) | 80.69 GB/s (1,115) |
+
+---
+
 ## NVIDIA A16 (`sm_86`, 10 SMs, 15 GB)
 
 Measured with `bench/docs_matrix.py --reps 5` (device-resident `encode_device`
