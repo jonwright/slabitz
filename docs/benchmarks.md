@@ -46,7 +46,7 @@ ZSTD produces **-0.78%** smaller total output than `pac-zstd` (`35,271,603 B` vs
 
 ---
 
-## NVIDIA A16 (`sm_86`, Ampere, 15 GB)
+## NVIDIA A16 (`sm_86`, 10 SMs, 15 GB)
 
 Measured with `bench/docs_matrix.py --reps 5` (device-resident `encode_device`
 and `decode_device`, median of 5 repetitions after warmup, LZ4 `56 KiB` blocks,
