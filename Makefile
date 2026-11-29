@@ -39,7 +39,7 @@ $(BUILD)/fuzz_host_walk: tests/fuzz_host_walk.c src/host_walk.c src/host_walk.h 
 $(BUILD)/sbz_cuda.o: src/sbz_cuda.c include/slabitz.h src/sbz_backend.h src/sbz_kernels.h src/sbz_kernels_gen.h | $(BUILD)
 	$(CC) $(CFLAGS) $(XFLAGS) -c -o $@ $<
 
-$(BUILD)/sbz_chain.o: src/sbz_chain.c include/slabitz.h src/sbz_chain.h src/sbz_backend.h src/sbz_kernels.h src/sbz_kernels_gen.h src/host_walk.h | $(BUILD)
+$(BUILD)/sbz_chain.o: src/sbz_chain.c include/slabitz.h src/sbz_chain.h src/sbz_encode.h src/sbz_backend.h src/sbz_kernels.h src/sbz_kernels_gen.h src/host_walk.h | $(BUILD)
 	$(CC) $(CFLAGS) $(XFLAGS) -c -o $@ $<
 
 $(BUILD)/sbz_encode.o: src/sbz_encode.c src/sbz_encode.h include/slabitz.h src/sbz_backend.h src/sbz_kernels.h src/sbz_kernels_gen.h | $(BUILD)

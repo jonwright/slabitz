@@ -138,6 +138,24 @@ SBZ_API int sbz_ctx_query(sbz_ctx *ctx);
  * zero-allocation guarantees). */
 SBZ_API uint64_t sbz_ctx_alloc_count(const sbz_ctx *ctx);
 
+/* Upper bound on total compressed bytes for nframes of frame_bytes each.
+ * Returns 0 if arguments are invalid. */
+SBZ_API uint64_t sbz_bshuf_encode_bound(uint32_t elem_size, uint32_t block_bytes,
+                                        uint32_t nframes, uint64_t frame_bytes);
+
+/* Encode nframes of frame_bytes each from device memory dev_src into
+ * back-to-back filter-32008 chunks in dev_dst (up to dst_capacity bytes).
+ * dev_chunk_offs (if nonzero) receives uint64_t[nframes + 1] chunk byte
+ * offsets (chunk i is [offs[i], offs[i+1])). Queues work on stream and
+ * returns SBZ_OK without synchronizing; sbz_ctx_wait reports SBZ_ERR_LIMIT
+ * if dst_capacity was exceeded. */
+SBZ_API int sbz_bshuf_encode_device(sbz_ctx *ctx, int codec,
+                                    uint32_t elem_size, uint32_t block_bytes,
+                                    uint64_t dev_src, uint32_t nframes,
+                                    uint64_t frame_bytes,
+                                    uint64_t dev_dst, uint64_t dst_capacity,
+                                    uint64_t dev_chunk_offs, void *stream);
+
 #ifdef __cplusplus
 }
 #endif

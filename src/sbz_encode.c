@@ -1,4 +1,4 @@
-/* Internal host driver for GPU bitshuffle transpose and plane-aware parse (T17). */
+/* Host driver for GPU bitshuffle compression (T17-T18). */
 #include "sbz_encode.h"
 #include "sbz_kernels.h"
 
@@ -18,12 +18,24 @@ typedef struct sbz_ebuf {
 
 struct sbz_ectx {
     sbz_backend *be;
+    int own_backend;
     sbz_ebuf dev_in;
     sbz_ebuf dev_transposed;
     sbz_ebuf dev_meta;
     sbz_ebuf dev_seqs;
+    sbz_ebuf dev_slots;
+    sbz_ebuf dev_blk_sizes;
+    sbz_ebuf dev_blk_offs;
+    sbz_ebuf dev_lookback;
+    sbz_ebuf dev_overflow;
+    sbz_ebuf dev_dummy_args;
+    sbz_ebuf dev_dummy_cnt;
+    sbz_ebuf dev_dummy_offs;
     sbz_enc_block_meta *host_meta;
     size_t host_meta_cap;
+    uint8_t *stage[4];
+    size_t stage_cap[4];
+    int stage_slot;
     uint32_t nblocks;
     uint32_t seq_stride;
     size_t total_bytes;
@@ -56,17 +68,34 @@ static int ensure_buf(sbz_ectx *ec, sbz_ebuf *b, size_t bytes)
     return SBZ_OK;
 }
 
+static int ensure_stage(sbz_ectx *ec, int slot, size_t bytes, void **out)
+{
+    size_t want = bytes ? bytes : 4;
+    if (want > ec->stage_cap[slot]) {
+        if (ec->stage[slot]) {
+            ec->be->ops->host_free(ec->be, ec->stage[slot]);
+            ec->stage[slot] = NULL;
+            ec->stage_cap[slot] = 0;
+        }
+        if (ec->be->ops->host_alloc(ec->be, want, (void **)&ec->stage[slot]) != SBZ_OK)
+            return fail(ec, SBZ_ERR_NOMEM, "host_alloc %zu: %s", want, ec->be->err);
+        ec->stage_cap[slot] = want;
+    }
+    *out = ec->stage[slot];
+    return SBZ_OK;
+}
+
 static int launch_checked(sbz_ectx *ec, int k, uint32_t groups,
                           const char *const *bnames, const sbz_devptr *bptrs,
                           const size_t *bbytes, int nb,
                           const char *const *snames, const uint32_t *svals, int ns)
 {
     const sbz_kinfo *ki = &sbz_kernel_table[k];
-    sbz_launch_arg args[16];
+    sbz_launch_arg args[20];
     uint32_t i;
     int j;
 
-    if (ki->nparams > 16)
+    if (ki->nparams > 20)
         return fail(ec, SBZ_ERR_ARGS, "%s: too many params", ki->name);
     for (i = 0; i < ki->nparams; ++i) {
         const sbz_kparam *p = &ki->params[i];
@@ -105,17 +134,30 @@ static int launch_checked(sbz_ectx *ec, int k, uint32_t groups,
     return SBZ_OK;
 }
 
+sbz_ectx *sbz_ectx_create(sbz_backend *be, int own_backend)
+{
+    sbz_ectx *ec;
+    if (!be)
+        return NULL;
+    ec = (sbz_ectx *)calloc(1, sizeof(*ec));
+    if (!ec)
+        return NULL;
+    ec->be = be;
+    ec->own_backend = own_backend;
+    return ec;
+}
+
 sbz_ectx *sbz_ectx_create_cuda(int device, const char *kernel_dir, char *errbuf, size_t errlen)
 {
-    sbz_ectx *ec = (sbz_ectx *)calloc(1, sizeof(*ec));
+    sbz_backend *be = sbz_cuda_create(device, kernel_dir, errbuf, errlen);
+    sbz_ectx *ec;
+    if (!be)
+        return NULL;
+    ec = sbz_ectx_create(be, 1);
     if (!ec) {
+        be->ops->destroy(be);
         if (errbuf && errlen)
             snprintf(errbuf, errlen, "out of memory");
-        return NULL;
-    }
-    ec->be = sbz_cuda_create(device, kernel_dir, errbuf, errlen);
-    if (!ec->be) {
-        free(ec);
         return NULL;
     }
     return ec;
@@ -123,6 +165,7 @@ sbz_ectx *sbz_ectx_create_cuda(int device, const char *kernel_dir, char *errbuf,
 
 void sbz_ectx_destroy(sbz_ectx *ec)
 {
+    int i;
     if (!ec)
         return;
     if (ec->be) {
@@ -130,7 +173,20 @@ void sbz_ectx_destroy(sbz_ectx *ec)
         if (ec->dev_transposed.ptr) ec->be->ops->free(ec->be, ec->dev_transposed.ptr);
         if (ec->dev_meta.ptr) ec->be->ops->free(ec->be, ec->dev_meta.ptr);
         if (ec->dev_seqs.ptr) ec->be->ops->free(ec->be, ec->dev_seqs.ptr);
-        ec->be->ops->destroy(ec->be);
+        if (ec->dev_slots.ptr) ec->be->ops->free(ec->be, ec->dev_slots.ptr);
+        if (ec->dev_blk_sizes.ptr) ec->be->ops->free(ec->be, ec->dev_blk_sizes.ptr);
+        if (ec->dev_blk_offs.ptr) ec->be->ops->free(ec->be, ec->dev_blk_offs.ptr);
+        if (ec->dev_lookback.ptr) ec->be->ops->free(ec->be, ec->dev_lookback.ptr);
+        if (ec->dev_overflow.ptr) ec->be->ops->free(ec->be, ec->dev_overflow.ptr);
+        if (ec->dev_dummy_args.ptr) ec->be->ops->free(ec->be, ec->dev_dummy_args.ptr);
+        if (ec->dev_dummy_cnt.ptr) ec->be->ops->free(ec->be, ec->dev_dummy_cnt.ptr);
+        if (ec->dev_dummy_offs.ptr) ec->be->ops->free(ec->be, ec->dev_dummy_offs.ptr);
+        for (i = 0; i < 4; ++i) {
+            if (ec->stage[i])
+                ec->be->ops->host_free(ec->be, ec->stage[i]);
+        }
+        if (ec->own_backend)
+            ec->be->ops->destroy(ec->be);
     }
     free(ec->host_meta);
     free(ec);
@@ -151,6 +207,61 @@ uint32_t sbz_ectx_seq_stride(const sbz_ectx *ec)
     return ec ? ec->seq_stride : 0;
 }
 
+static int encode_args_valid(uint32_t elem_size, uint32_t block_bytes, uint64_t frame_bytes)
+{
+    if (elem_size != 1u && elem_size != 2u && elem_size != 4u && elem_size != 8u)
+        return 0;
+    if (block_bytes == 0u || (block_bytes % (8u * elem_size)) != 0u || block_bytes > (1u << 27))
+        return 0;
+    if (frame_bytes % elem_size != 0u)
+        return 0;
+    return 1;
+}
+
+uint64_t sbz_bshuf_encode_bound(uint32_t elem_size, uint32_t block_bytes,
+                                uint32_t nframes, uint64_t frame_bytes)
+{
+    uint64_t blocks, zbound, lbound, per, per_frame;
+    if (!encode_args_valid(elem_size, block_bytes, frame_bytes))
+        return 0;
+    if (nframes == 0u)
+        return 0;
+    blocks = frame_bytes / block_bytes + 1u;
+    zbound = (uint64_t)block_bytes + ((uint64_t)block_bytes >> 8u) +
+             (block_bytes < (128u << 10u) ? (((128u << 10u) - block_bytes) >> 11u) : 0u);
+    lbound = (uint64_t)block_bytes + (uint64_t)block_bytes / 255u + 16u;
+    per = lbound > zbound ? lbound : zbound;
+    per += 256u + 3u * ((uint64_t)block_bytes >> 17u);
+    per_frame = 12u + blocks * (4u + per) + 8u * (uint64_t)elem_size;
+    if (per_frame > UINT64_MAX / nframes)
+        return 0;
+    return (uint64_t)nframes * per_frame;
+}
+
+static void fill_meta(sbz_enc_block_meta *meta, uint32_t nframes, uint64_t frame_bytes,
+                      uint32_t block_bytes, uint32_t blocks_per_frame, uint32_t elem_size)
+{
+    uint32_t f, j, idx = 0;
+    for (f = 0; f < nframes; ++f) {
+        for (j = 0; j < blocks_per_frame; ++j) {
+            uint64_t off = (uint64_t)f * frame_bytes + (uint64_t)j * block_bytes;
+            uint64_t rem = frame_bytes - (uint64_t)j * block_bytes;
+            uint32_t blen = (uint32_t)(rem < block_bytes ? rem : block_bytes);
+            uint32_t tail = blen % (8u * elem_size);
+            uint32_t nb = blen - tail;
+            sbz_enc_block_meta *m = &meta[idx++];
+            m->in_byte_off = (uint32_t)off;
+            m->out_byte_off = (uint32_t)off;
+            m->block_bytes = nb;
+            m->zero_from = 0;
+            m->seq_count = 0;
+            m->total_lits = 0;
+            m->num_zstd_blocks = 0;
+            m->flags = tail << 8u;
+        }
+    }
+}
+
 int sbz_ectx_transpose_and_parse_device(sbz_ectx *ec, uint64_t dev_src,
                                         uint32_t nframes, uint64_t frame_bytes,
                                         uint32_t elem_size, uint32_t block_bytes,
@@ -158,17 +269,11 @@ int sbz_ectx_transpose_and_parse_device(sbz_ectx *ec, uint64_t dev_src,
 {
     uint64_t total_bytes_64;
     uint32_t blocks_per_frame, nblocks, plane, piece, max_pieces, seq_stride;
-    uint32_t f, j, idx;
 
     if (!ec)
         return SBZ_ERR_ARGS;
-    if (elem_size != 1u && elem_size != 2u && elem_size != 4u && elem_size != 8u)
-        return fail(ec, SBZ_ERR_ARGS, "invalid elem_size %u", elem_size);
-    if (block_bytes == 0u || (block_bytes % (8u * elem_size)) != 0u || block_bytes > (1u << 27))
-        return fail(ec, SBZ_ERR_ARGS, "invalid block_bytes %u for elem_size %u", block_bytes, elem_size);
-    if (frame_bytes % elem_size != 0u)
-        return fail(ec, SBZ_ERR_ARGS, "frame_bytes %llu not multiple of elem_size %u",
-                    (unsigned long long)frame_bytes, elem_size);
+    if (!encode_args_valid(elem_size, block_bytes, frame_bytes))
+        return fail(ec, SBZ_ERR_ARGS, "invalid elem_size/block_bytes/frame_bytes");
     if (codec != SBZ_ENC_CODEC_LZ4 && codec != SBZ_ENC_CODEC_ZSTD)
         return fail(ec, SBZ_ERR_ARGS, "invalid codec %d", codec);
 
@@ -209,25 +314,7 @@ int sbz_ectx_transpose_and_parse_device(sbz_ectx *ec, uint64_t dev_src,
         ec->host_meta_cap = nblocks;
     }
 
-    idx = 0;
-    for (f = 0; f < nframes; ++f) {
-        for (j = 0; j < blocks_per_frame; ++j) {
-            uint64_t off = (uint64_t)f * frame_bytes + (uint64_t)j * block_bytes;
-            uint64_t rem = frame_bytes - (uint64_t)j * block_bytes;
-            uint32_t blen = (uint32_t)(rem < block_bytes ? rem : block_bytes);
-            uint32_t tail = blen % (8u * elem_size);
-            uint32_t nb = blen - tail;
-            sbz_enc_block_meta *m = &ec->host_meta[idx++];
-            m->in_byte_off = (uint32_t)off;
-            m->out_byte_off = (uint32_t)off;
-            m->block_bytes = nb;
-            m->zero_from = 0;
-            m->seq_count = 0;
-            m->total_lits = 0;
-            m->num_zstd_blocks = 0;
-            m->flags = tail << 8u;
-        }
-    }
+    fill_meta(ec->host_meta, nframes, frame_bytes, block_bytes, blocks_per_frame, elem_size);
 
     if (ec->be->ops->upload(ec->be, ec->dev_meta.ptr, ec->host_meta,
                             (size_t)nblocks * sizeof(sbz_enc_block_meta)) != SBZ_OK)
@@ -287,6 +374,202 @@ int sbz_ectx_transpose_and_parse(sbz_ectx *ec, const void *host_src,
         return fail(ec, SBZ_ERR_BACKEND, "upload src: %s", ec->be->err);
     return sbz_ectx_transpose_and_parse_device(ec, ec->dev_in.ptr, nframes, frame_bytes,
                                                elem_size, block_bytes, codec, narrow);
+}
+
+int sbz_ectx_encode_lz4_device_async(sbz_ectx *ec, uint32_t elem_size,
+                                     uint32_t block_bytes, uint64_t dev_src,
+                                     uint32_t nframes, uint64_t frame_bytes,
+                                     uint64_t dev_dst, uint64_t dst_capacity,
+                                     uint64_t dev_chunk_offs, void *stream)
+{
+    uint64_t total_bytes_64;
+    uint32_t blocks_per_frame, nblocks, plane, piece, max_pieces, seq_stride, slot_stride;
+    uint32_t ps_tg, ps_groups, narrow;
+    const char *env_narrow;
+    void *stg = NULL;
+    sbz_devptr offs_ptr;
+    size_t offs_bytes;
+    int rc;
+
+    if (!ec)
+        return SBZ_ERR_ARGS;
+    if (!encode_args_valid(elem_size, block_bytes, frame_bytes))
+        return fail(ec, SBZ_ERR_ARGS, "invalid elem_size/block_bytes/frame_bytes");
+    if (nframes == 0u)
+        return SBZ_OK;
+    if (!dev_src || !dev_dst)
+        return fail(ec, SBZ_ERR_ARGS, "dev_src and dev_dst must be nonzero");
+    if (frame_bytes == 0u)
+        return fail(ec, SBZ_ERR_ARGS, "frame_bytes must be nonzero");
+
+    total_bytes_64 = (uint64_t)nframes * frame_bytes;
+    if (total_bytes_64 > (uint64_t)UINT32_MAX)
+        return fail(ec, SBZ_ERR_LIMIT, "total_bytes exceeds 4 GiB");
+
+    plane = block_bytes / (8u * elem_size);
+    piece = plane < ZSTD_BLOCKSIZE_MAX ? plane : ZSTD_BLOCKSIZE_MAX;
+    max_pieces = (block_bytes + piece - 1u) / piece;
+    if (max_pieces > ENC_MAX_PIECES)
+        return fail(ec, SBZ_ERR_LIMIT, "max_pieces %u > %u", max_pieces, ENC_MAX_PIECES);
+
+    seq_stride = block_bytes / 4u + max_pieces + 2u;
+    slot_stride = block_bytes + block_bytes / 255u + 16u;
+    blocks_per_frame = (uint32_t)((frame_bytes + block_bytes - 1u) / block_bytes);
+    nblocks = nframes * blocks_per_frame;
+    ps_tg = sbz_kernel_table[SBZK_PrefixSum].block_x;
+    ps_groups = (nblocks + ps_tg - 1u) / ps_tg;
+
+    env_narrow = getenv("SLABITZ_ENC_NARROW");
+    narrow = (env_narrow && atoi(env_narrow) == 0) ? 0u : 1u;
+
+    ec->stage_slot = (ec->stage_slot + 1) & 3;
+    if (ec->be->ops->set_stream(ec->be, stream, 0) != SBZ_OK)
+        return fail(ec, SBZ_ERR_BACKEND, "set_stream: %s", ec->be->err);
+    if (ec->be->ops->wait_prev(ec->be) != SBZ_OK)
+        return fail(ec, SBZ_ERR_BACKEND, "wait_prev: %s", ec->be->err);
+
+    if (ensure_buf(ec, &ec->dev_transposed, (size_t)total_bytes_64) != SBZ_OK ||
+        ensure_buf(ec, &ec->dev_meta, (size_t)nblocks * sizeof(sbz_enc_block_meta)) != SBZ_OK ||
+        ensure_buf(ec, &ec->dev_seqs, (size_t)nblocks * seq_stride * sizeof(sbz_enc_seq)) != SBZ_OK ||
+        ensure_buf(ec, &ec->dev_slots, (size_t)nblocks * slot_stride) != SBZ_OK ||
+        ensure_buf(ec, &ec->dev_blk_sizes, (size_t)nblocks * sizeof(uint32_t)) != SBZ_OK ||
+        ensure_buf(ec, &ec->dev_blk_offs, (size_t)nblocks * sizeof(uint32_t)) != SBZ_OK ||
+        ensure_buf(ec, &ec->dev_lookback, (size_t)ps_groups * sizeof(uint32_t)) != SBZ_OK ||
+        ensure_buf(ec, &ec->dev_overflow, sizeof(uint32_t)) != SBZ_OK ||
+        ensure_buf(ec, &ec->dev_dummy_args, sizeof(uint32_t)) != SBZ_OK ||
+        ensure_buf(ec, &ec->dev_dummy_cnt, 88u) != SBZ_OK)
+        return SBZ_ERR_BACKEND;
+
+    if (dev_chunk_offs) {
+        offs_ptr = (sbz_devptr)dev_chunk_offs;
+        offs_bytes = (size_t)(nframes + 1u) * sizeof(uint64_t);
+    } else {
+        if (ensure_buf(ec, &ec->dev_dummy_offs, (size_t)(nframes + 1u) * sizeof(uint64_t)) != SBZ_OK)
+            return SBZ_ERR_BACKEND;
+        offs_ptr = ec->dev_dummy_offs.ptr;
+        offs_bytes = ec->dev_dummy_offs.bytes;
+    }
+
+    if (ensure_stage(ec, ec->stage_slot, (size_t)nblocks * sizeof(sbz_enc_block_meta), &stg) != SBZ_OK)
+        return SBZ_ERR_NOMEM;
+    fill_meta((sbz_enc_block_meta *)stg, nframes, frame_bytes, block_bytes, blocks_per_frame, elem_size);
+
+    if (ec->be->ops->upload(ec->be, ec->dev_meta.ptr, stg,
+                            (size_t)nblocks * sizeof(sbz_enc_block_meta)) != SBZ_OK)
+        return fail(ec, SBZ_ERR_BACKEND, "upload meta: %s", ec->be->err);
+
+    /* 1. BitShuffleEncode */
+    {
+        const char *bnames[] = { "inRaw", "outTransposed", "inoutMeta" };
+        const sbz_devptr bptrs[] = { (sbz_devptr)dev_src, ec->dev_transposed.ptr, ec->dev_meta.ptr };
+        const size_t bbytes[] = { (size_t)total_bytes_64, ec->dev_transposed.bytes, ec->dev_meta.bytes };
+        const char *snames[] = { "elemSize", "narrow", "numBlocks", "tgOffset" };
+        const uint32_t svals[] = { elem_size, narrow, nblocks, 0u };
+        rc = launch_checked(ec, SBZK_BitShuffleEncode, nblocks,
+                            bnames, bptrs, bbytes, 3, snames, svals, 4);
+        if (rc != SBZ_OK)
+            return rc;
+    }
+
+    /* 2. PacParse */
+    {
+        const char *bnames[] = { "inTransposed", "inoutMeta", "outSeqs" };
+        const sbz_devptr bptrs[] = { ec->dev_transposed.ptr, ec->dev_meta.ptr, ec->dev_seqs.ptr };
+        const size_t bbytes[] = { ec->dev_transposed.bytes, ec->dev_meta.bytes, ec->dev_seqs.bytes };
+        const char *snames[] = { "elemSize", "codec", "seqStride", "numBlocks", "tgOffset" };
+        const uint32_t svals[] = { elem_size, SBZ_ENC_CODEC_LZ4, seq_stride, nblocks, 0u };
+        rc = launch_checked(ec, SBZK_PacParse, nblocks,
+                            bnames, bptrs, bbytes, 3, snames, svals, 5);
+        if (rc != SBZ_OK)
+            return rc;
+    }
+
+    /* 3. Lz4EncodeBlocks */
+    {
+        const char *bnames[] = { "inTransposed", "inMeta", "inSeqs",
+                                 "outSlots", "outBlockSizes", "outRecSizes" };
+        const sbz_devptr bptrs[] = { ec->dev_transposed.ptr, ec->dev_meta.ptr, ec->dev_seqs.ptr,
+                                     ec->dev_slots.ptr, ec->dev_blk_sizes.ptr, ec->dev_blk_offs.ptr };
+        const size_t bbytes[] = { ec->dev_transposed.bytes, ec->dev_meta.bytes, ec->dev_seqs.bytes,
+                                  ec->dev_slots.bytes, ec->dev_blk_sizes.bytes, ec->dev_blk_offs.bytes };
+        const char *snames[] = { "seqStride", "slotStride", "blocksPerFrame", "numBlocks", "tgOffset" };
+        const uint32_t svals[] = { seq_stride, slot_stride, blocks_per_frame, nblocks, 0u };
+        rc = launch_checked(ec, SBZK_Lz4EncodeBlocks, nblocks,
+                            bnames, bptrs, bbytes, 6, snames, svals, 5);
+        if (rc != SBZ_OK)
+            return rc;
+    }
+
+    /* 4. PrefixSum over outRecSizes -> exclusive byte offsets */
+    if (ec->be->ops->fill32(ec->be, ec->dev_lookback.ptr, 0u, ps_groups) != SBZ_OK)
+        return fail(ec, SBZ_ERR_BACKEND, "fill32 lookback: %s", ec->be->err);
+    {
+        const char *bnames[] = { "inoutInCountsOutPrefix", "inoutInCountsOutPrefixLookback",
+                                 "inDispatchArgs", "inCounters" };
+        const sbz_devptr bptrs[] = { ec->dev_blk_offs.ptr, ec->dev_lookback.ptr,
+                                     ec->dev_dummy_args.ptr, ec->dev_dummy_cnt.ptr };
+        const size_t bbytes[] = { ec->dev_blk_offs.bytes, ec->dev_lookback.bytes,
+                                  ec->dev_dummy_args.bytes, ec->dev_dummy_cnt.bytes };
+        const char *snames[] = { "tgOffset", "workItemCount", "outputInclusive" };
+        const uint32_t svals[] = { 0u, nblocks, 0u };
+        rc = launch_checked(ec, SBZK_PrefixSum, ps_groups,
+                            bnames, bptrs, bbytes, 4, snames, svals, 3);
+        if (rc != SBZ_OK)
+            return rc;
+    }
+
+    /* 5. ChunkCompact */
+    if (ec->be->ops->fill32(ec->be, ec->dev_overflow.ptr, 0u, 1u) != SBZ_OK)
+        return fail(ec, SBZ_ERR_BACKEND, "fill32 overflow: %s", ec->be->err);
+    {
+        const char *bnames[] = { "inSlots", "inTransposed", "inMeta",
+                                 "inBlockSizes", "inBlockOffs",
+                                 "outDst", "outChunkOffs", "outOverflow" };
+        const sbz_devptr bptrs[] = { ec->dev_slots.ptr, ec->dev_transposed.ptr, ec->dev_meta.ptr,
+                                     ec->dev_blk_sizes.ptr, ec->dev_blk_offs.ptr,
+                                     (sbz_devptr)dev_dst, offs_ptr, ec->dev_overflow.ptr };
+        const size_t bbytes[] = { ec->dev_slots.bytes, ec->dev_transposed.bytes, ec->dev_meta.bytes,
+                                  ec->dev_blk_sizes.bytes, ec->dev_blk_offs.bytes,
+                                  (size_t)dst_capacity, offs_bytes, ec->dev_overflow.bytes };
+        const char *snames[] = { "slotStride", "blocksPerFrame", "nframes",
+                                 "frameBytesLo", "frameBytesHi", "blockBytesArg",
+                                 "dstCapLo", "dstCapHi", "numBlocks", "tgOffset" };
+        const uint32_t svals[] = {
+            slot_stride, blocks_per_frame, nframes,
+            (uint32_t)(frame_bytes & 0xffffffffu), (uint32_t)(frame_bytes >> 32u), block_bytes,
+            (uint32_t)(dst_capacity & 0xffffffffu), (uint32_t)(dst_capacity >> 32u), nblocks, 0u
+        };
+        rc = launch_checked(ec, SBZK_ChunkCompact, nblocks,
+                            bnames, bptrs, bbytes, 8, snames, svals, 10);
+        if (rc != SBZ_OK)
+            return rc;
+    }
+
+    if (ec->be->ops->record_done(ec->be) != SBZ_OK)
+        return fail(ec, SBZ_ERR_BACKEND, "record_done: %s", ec->be->err);
+
+    ec->nblocks = nblocks;
+    ec->seq_stride = seq_stride;
+    ec->total_bytes = (size_t)total_bytes_64;
+    return SBZ_OK;
+}
+
+int sbz_ectx_wait_encode(sbz_ectx *ec)
+{
+    uint32_t ov = 0u;
+    if (!ec)
+        return SBZ_ERR_ARGS;
+    if (ec->be->ops->sync_done(ec->be) != SBZ_OK)
+        return fail(ec, SBZ_ERR_BACKEND, "sync_done: %s", ec->be->err);
+    if (ec->dev_overflow.ptr) {
+        if (ec->be->ops->download(ec->be, &ov, ec->dev_overflow.ptr, sizeof(ov)) != SBZ_OK)
+            return fail(ec, SBZ_ERR_BACKEND, "download overflow: %s", ec->be->err);
+        if (ec->be->ops->sync(ec->be) != SBZ_OK)
+            return fail(ec, SBZ_ERR_BACKEND, "sync overflow: %s", ec->be->err);
+        if (ov != 0u)
+            return fail(ec, SBZ_ERR_LIMIT, "dst_capacity too small for compressed chunks");
+    }
+    return SBZ_OK;
 }
 
 int sbz_ectx_read_buffer(sbz_ectx *ec, const char *name, void *dst, size_t *bytes)

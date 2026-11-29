@@ -33,10 +33,18 @@ typedef struct sbz_enc_block_meta {
 
 typedef struct sbz_ectx sbz_ectx;
 
+SBZ_API sbz_ectx *sbz_ectx_create(sbz_backend *be, int own_backend);
 SBZ_API sbz_ectx *sbz_ectx_create_cuda(int device, const char *kernel_dir,
                                        char *errbuf, size_t errlen);
 SBZ_API void sbz_ectx_destroy(sbz_ectx *ec);
 SBZ_API const char *sbz_ectx_error(const sbz_ectx *ec);
+
+SBZ_API int sbz_ectx_encode_lz4_device_async(sbz_ectx *ec, uint32_t elem_size,
+                                             uint32_t block_bytes, uint64_t dev_src,
+                                             uint32_t nframes, uint64_t frame_bytes,
+                                             uint64_t dev_dst, uint64_t dst_capacity,
+                                             uint64_t dev_chunk_offs, void *stream);
+SBZ_API int sbz_ectx_wait_encode(sbz_ectx *ec);
 
 SBZ_API int sbz_ectx_transpose_and_parse(sbz_ectx *ec, const void *host_src,
                                          uint32_t nframes, uint64_t frame_bytes,
