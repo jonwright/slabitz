@@ -20,8 +20,8 @@
 
 #define SBZ_VERSION_MAJOR 0
 #define SBZ_VERSION_MINOR 0
-#define SBZ_VERSION_PATCH 1
-#define SBZ_VERSION_STRING "0.0.1"
+#define SBZ_VERSION_PATCH 2
+#define SBZ_VERSION_STRING "v0.0.2dev0"
 
 #ifdef __cplusplus
 extern "C" {
@@ -62,7 +62,7 @@ typedef struct sbz_bshuf_geom {
     uint32_t blockBytes;
 } sbz_bshuf_geom;
 
-/* Library version string ("0.0.1"). */
+/* Library version string ("v0.0.2dev0"). */
 SBZ_API const char *sbz_version(void);
 
 /* Create a decode context on `device`. Uses the calling thread's current

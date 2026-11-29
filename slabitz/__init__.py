@@ -28,7 +28,7 @@ import numpy as np
 
 from . import _lib
 
-__version__ = "0.0.1"
+__version__ = "v0.0.2dev0"
 
 LZ4 = _lib.SBZ_CODEC_LZ4
 ZSTD = _lib.SBZ_CODEC_ZSTD

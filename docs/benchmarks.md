@@ -49,6 +49,29 @@ ZSTD produces **-0.78%** smaller total output than `pac-zstd` (`35,271,603 B` vs
 
 ---
 
+## NVIDIA A16 (`sm_86`, Ampere, 15 GB)
+
+Measured with `bench/docs_matrix.py --reps 5` (device-resident `encode_device`
+and `decode_device`, median of 5 repetitions after warmup, LZ4 `56 KiB` blocks,
+ZSTD `248 KiB` blocks; 4,021,115,200 bytes verified byte-exact).
+
+| Dataset | Dtype | Mask | Batch | Ratio (LZ4 / ZSTD) | LZ4 Enc (GB/s, fps) | LZ4 Dec (GB/s, fps) | ZSTD Enc (GB/s, fps) | ZSTD Dec (GB/s, fps) |
+|---|---|---|---:|---:|---:|---:|---:|---:|---:|
+| `silicon` | `u16` | `mask0` | 16 | 68.9x / 289.1x | 9.43 GB/s (1,055) | 33.80 GB/s (3,780) | 7.25 GB/s (811) | 23.75 GB/s (2,656) |
+| `silicon` | `u16` | `maskmax-1` | 16 | 44.5x / 160.5x | 8.21 GB/s (918) | 21.29 GB/s (2,381) | 5.67 GB/s (634) | 14.65 GB/s (1,639) |
+| `silicon` | `u32` | `mask0` | 11 | 106.8x / 542.3x | 15.38 GB/s (860) | 35.15 GB/s (1,965) | 12.89 GB/s (721) | 28.79 GB/s (1,610) |
+| `silicon` | `u32` | `maskmax-1` | 11 | 75.0x / 303.5x | 12.28 GB/s (687) | 25.54 GB/s (1,428) | 8.94 GB/s (500) | 21.33 GB/s (1,193) |
+| `ceo2` | `u16` | `mask0` | 16 | 2.3x / 2.6x | 4.72 GB/s (527) | 14.49 GB/s (1,621) | 2.68 GB/s (300) | 7.80 GB/s (872) |
+| `ceo2` | `u16` | `maskmax-1` | 16 | 2.3x / 2.6x | 4.34 GB/s (486) | 12.02 GB/s (1,345) | 2.48 GB/s (278) | 6.12 GB/s (684) |
+| `ceo2` | `u32` | `mask0` | 11 | 4.6x / 5.1x | 9.31 GB/s (521) | 20.47 GB/s (1,144) | 4.68 GB/s (262) | 12.54 GB/s (701) |
+| `ceo2` | `u32` | `maskmax-1` | 11 | 4.5x / 5.1x | 7.94 GB/s (444) | 17.81 GB/s (996) | 4.19 GB/s (234) | 9.74 GB/s (545) |
+| `thaumatin` | `u16` | `mask0` | 5 | 24.3x / 74.8x | 5.99 GB/s (166) | 26.31 GB/s (727) | 4.25 GB/s (118) | 15.08 GB/s (417) |
+| `thaumatin` | `u16` | `maskmax-1` | 5 | 21.8x / 64.2x | 6.01 GB/s (166) | 19.93 GB/s (551) | 4.03 GB/s (111) | 11.94 GB/s (330) |
+| `thaumatin` | `u32` | `mask0` | 2 | 44.1x / 144.7x | 10.44 GB/s (144) | 28.20 GB/s (390) | 7.67 GB/s (106) | 19.59 GB/s (271) |
+| `thaumatin` | `u32` | `maskmax-1` | 2 | 40.0x / 124.3x | 9.57 GB/s (132) | 22.77 GB/s (315) | 6.55 GB/s (91) | 15.47 GB/s (214) |
+
+---
+
 ## NVIDIA GTX 1050 Ti (`sm_61`, 6 SMs, 4 GB VRAM)
 
 Measured with `bench/docs_matrix.py --reps 5` (device-resident `encode_device`
