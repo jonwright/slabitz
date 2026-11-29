@@ -14,8 +14,10 @@ groupshared uint32_t gsShared[16];
 
 // gsPool helpers (no array-by-value arguments!)
 
-float ze_probe_plane(StructuredBuffer<uint8_t> buf, uint32_t pOff, uint32_t prevOff,
-                     bool hasPrev, uint32_t len)
+// Warp-cooperative B128 plane probe (all 32 lanes must enter).
+// Uses gsPool[0..15] for nibble histogram.
+float ze_probe_plane_warp(StructuredBuffer<uint8_t> buf, uint32_t pOff, uint32_t prevOff,
+                          bool hasPrev, uint32_t len, uint32_t t)
 {
     if (len < 256u)
         return 100.0f;
@@ -24,14 +26,15 @@ float ze_probe_plane(StructuredBuffer<uint8_t> buf, uint32_t pOff, uint32_t prev
     if (step > 4u && (step & 1u) == 0u)
         step -= 1u;
 
-    for (uint32_t j = 0u; j < 16u; ++j)
-        gsPool[j] = 0u;
+    if (t < 16u)
+        gsPool[t] = 0u;
+    AllMemoryBarrierWithGroupSync();
 
     uint32_t ones = 0u;
     uint32_t xorOnes = 0u;
     uint32_t run4 = 0u;
 
-    for (uint32_t i = 0u; i < nsamples; ++i)
+    for (uint32_t i = t; i < nsamples; i += 32u)
     {
         const uint32_t w = bse_load_u32_le(buf, pOff + i * step);
         ones += countbits(w);
@@ -43,8 +46,16 @@ float ze_probe_plane(StructuredBuffer<uint8_t> buf, uint32_t pOff, uint32_t prev
         if (w == (w & 0xffu) * 0x01010101u)
             run4 += 1u;
         for (uint32_t sh = 0u; sh < 32u; sh += 4u)
-            gsPool[(w >> sh) & 0xfu] += 1u;
+            InterlockedAdd(gsPool[(w >> sh) & 0xfu], 1u);
     }
+
+    ones = WaveActiveSum(ones);
+    xorOnes = WaveActiveSum(xorOnes);
+    run4 = WaveActiveSum(run4);
+    AllMemoryBarrierWithGroupSync();
+
+    if (t != 0u)
+        return 100.0f;
 
     const float matchFrac = float(run4) / float(nsamples);
     const float hP1 = zstd_binary_entropy(float(ones) / float(nsamples * 32u));
@@ -880,49 +891,61 @@ void main(StructuredBuffer<uint8_t> inTransposed,
             {
                 gsShared[0] = 4u;
             }
+            else if (rawProbeActive && ub == plane && subStart < meta.zeroFrom)
+            {
+                gsShared[0] = 7u; // run warp-parallel probe
+                gsShared[1] = meta.outByteOff + subStart;
+                gsShared[2] = meta.outByteOff + (subStart >= plane ? (subStart - plane) : 0u);
+                gsShared[3] = subStart;
+                gsShared[4] = litCount;
+                gsShared[5] = seqStart;
+                gsShared[6] = delimIdx;
+                gsShared[7] = nbSeq;
+                gsShared[14] = isLastSub;
+                gsShared[15] = ub;
+            }
             else
             {
-                bool emitRaw = false;
-                if (rawProbeActive && ub == plane && subStart < meta.zeroFrom)
+                rawProbeActive = false;
+                gsShared[0] = 2u;
+                gsShared[3] = subStart;
+                gsShared[4] = litCount;
+                gsShared[5] = seqStart;
+                gsShared[6] = delimIdx;
+                gsShared[7] = nbSeq;
+                gsShared[14] = isLastSub;
+                gsShared[15] = ub;
+            }
+        }
+        AllMemoryBarrierWithGroupSync();
+
+        if (gsShared[0] == 7u)
+        {
+            const uint32_t sStartProbe = gsShared[3];
+            const float saving = ze_probe_plane_warp(
+                inTransposed, gsShared[1], gsShared[2], sStartProbe > 0u, plane, t);
+            if (t == 0u)
+            {
+                if (saving < 2.0f)
                 {
-                    const float saving = ze_probe_plane(
-                        inTransposed, meta.outByteOff + subStart,
-                        meta.outByteOff + (subStart >= plane ? (subStart - plane) : 0u),
-                        subStart > 0u, plane);
-                    if (saving < 2.0f)
-                        emitRaw = true;
-                    else
-                        rawProbeActive = false;
+                    const uint32_t ubP = gsShared[15];
+                    pos += zstd_write_bh(outSlots, slotBase + pos, gsShared[14], 0u, ubP);
+                    gsShared[0] = 1u;
+                    gsShared[1] = meta.outByteOff + subStart;
+                    gsShared[2] = slotBase + pos;
+                    gsShared[3] = ubP;
+                    pos += ubP;
+                    subStart += ubP;
+                    seqStart = gsShared[6] + 1u;
                 }
                 else
                 {
                     rawProbeActive = false;
-                }
-
-                if (emitRaw)
-                {
-                    pos += zstd_write_bh(outSlots, slotBase + pos, isLastSub, 0u, ub);
-                    gsShared[0] = 1u;
-                    gsShared[1] = meta.outByteOff + subStart;
-                    gsShared[2] = slotBase + pos;
-                    gsShared[3] = ub;
-                    pos += ub;
-                    subStart += ub;
-                    seqStart = delimIdx + 1u;
-                }
-                else
-                {
                     gsShared[0] = 2u;
-                    gsShared[4] = litCount;
-                    gsShared[5] = seqStart;
-                    gsShared[6] = delimIdx;
-                    gsShared[7] = nbSeq;
-                    gsShared[14] = isLastSub;
-                    gsShared[15] = ub;
                 }
             }
+            AllMemoryBarrierWithGroupSync();
         }
-        AllMemoryBarrierWithGroupSync();
 
         const uint32_t action = gsShared[0];
         if (action == 4u)
@@ -941,6 +964,7 @@ void main(StructuredBuffer<uint8_t> inTransposed,
         for (uint32_t i = t; i < 256u; i += 32u)
             gsLitHist[i] = 0u;
 
+        const uint32_t curSubStart = gsShared[3];
         const uint32_t litCount = gsShared[4];
         const uint32_t sStart = gsShared[5];
         const uint32_t dIdx = gsShared[6];
@@ -949,21 +973,22 @@ void main(StructuredBuffer<uint8_t> inTransposed,
 
         if (nbSeq == 0u)
         {
-            const uint32_t srcBase = meta.outByteOff + subStart;
+            const uint32_t srcBase = meta.outByteOff + curSubStart;
             for (uint32_t i = t; i < litCount; i += 32u)
                 inoutLitScratch[litBase + i] = inTransposed[srcBase + i];
         }
-        else if (t == 0u)
+        else
         {
-            uint32_t ip = subStart;
+            uint32_t ip = curSubStart;
             uint32_t lp = 0u;
             for (uint32_t q = sStart; q <= dIdx; ++q)
             {
                 const SbzEncSeq s = inoutSeqs[seqBase + q];
-                for (uint32_t k = 0u; k < s.litLen; ++k)
+                const uint32_t ll = s.litLen;
+                for (uint32_t k = t; k < ll; k += 32u)
                     inoutLitScratch[litBase + lp + k] = inTransposed[meta.outByteOff + ip + k];
-                lp += s.litLen;
-                ip += s.litLen + s.matchLen;
+                lp += ll;
+                ip += ll + s.matchLen;
             }
         }
         AllMemoryBarrierWithGroupSync();
@@ -975,6 +1000,25 @@ void main(StructuredBuffer<uint8_t> inTransposed,
         }
         AllMemoryBarrierWithGroupSync();
 
+        // Warp-parallel entropy pre-check over gsLitHist[256]
+        uint32_t localUnique = 0u;
+        uint32_t localFirst = 256u;
+        float localClog2C = 0.0f;
+        for (uint32_t s = t; s < 256u; s += 32u)
+        {
+            const uint32_t c = gsLitHist[s];
+            if (c > 0u)
+            {
+                localUnique += 1u;
+                if (s < localFirst)
+                    localFirst = s;
+                localClog2C += float(c) * log2(float(c));
+            }
+        }
+        const uint32_t uniqueLit = WaveActiveSum(localUnique);
+        const uint32_t firstSym = WaveActiveMin(localFirst);
+        const float sumClog2C = WaveActiveSum(localClog2C);
+
         uint32_t blkPayloadStart = 0u;
         uint32_t savedRep0 = rep0;
         uint32_t savedRep1 = rep1;
@@ -984,20 +1028,14 @@ void main(StructuredBuffer<uint8_t> inTransposed,
         {
             blkPayloadStart = pos + 3u;
             uint32_t p = blkPayloadStart;
-
-            uint32_t uniqueLit = 0u;
-            uint32_t firstSym = 0u;
-            for (uint32_t s = 0u; s < 256u; ++s)
-            {
-                if (gsLitHist[s] > 0u)
-                {
-                    if (uniqueLit == 0u)
-                        firstSym = s;
-                    uniqueLit += 1u;
-                }
-            }
-
             gsShared[0] = 0u;
+
+            const float estBits = (litCount > 0u)
+                ? (float(litCount) * log2(float(litCount)) - sumClog2C)
+                : 0.0f;
+            const float hufOverhead = (litCount >= 1024u) ? 256.0f : 96.0f;
+            const bool hufWorthTrying = (litCount >= 32u && uniqueLit >= 2u) &&
+                                        (estBits + hufOverhead < float(litCount * 8u));
 
             if (litCount >= 4u && uniqueLit == 1u)
             {
@@ -1005,7 +1043,7 @@ void main(StructuredBuffer<uint8_t> inTransposed,
                 gsShared[11] = blkPayloadStart;
                 gsShared[12] = p;
             }
-            else if (litCount >= 32u && uniqueLit >= 2u)
+            else if (hufWorthTrying)
             {
                 uint32_t bitsMax = 0u;
                 uint32_t maxSym = 0u;
@@ -1018,8 +1056,8 @@ void main(StructuredBuffer<uint8_t> inTransposed,
                 if (wBytes == 0u)
                 {
                     p += ze_write_lit_raw_hdr(outSlots, slotBase + p, litCount);
-                    for (uint32_t i = 0u; i < litCount; ++i)
-                        outSlots[slotBase + p + i] = inoutLitScratch[litBase + i];
+                    gsShared[0] = 5u;
+                    gsShared[1] = slotBase + p;
                     p += litCount;
                     gsShared[11] = blkPayloadStart;
                     gsShared[12] = p;
@@ -1037,8 +1075,8 @@ void main(StructuredBuffer<uint8_t> inTransposed,
                     else
                     {
                         p += ze_write_lit_raw_hdr(outSlots, slotBase + p, litCount);
-                        for (uint32_t i = 0u; i < litCount; ++i)
-                            outSlots[slotBase + p + i] = inoutLitScratch[litBase + i];
+                        gsShared[0] = 5u;
+                        gsShared[1] = slotBase + p;
                         p += litCount;
                     }
                     gsShared[11] = blkPayloadStart;
@@ -1061,8 +1099,8 @@ void main(StructuredBuffer<uint8_t> inTransposed,
             else
             {
                 p += ze_write_lit_raw_hdr(outSlots, slotBase + p, litCount);
-                for (uint32_t i = 0u; i < litCount; ++i)
-                    outSlots[slotBase + p + i] = inoutLitScratch[litBase + i];
+                gsShared[0] = (litCount > 0u) ? 5u : 0u;
+                gsShared[1] = slotBase + p;
                 p += litCount;
                 gsShared[11] = blkPayloadStart;
                 gsShared[12] = p;
@@ -1078,19 +1116,22 @@ void main(StructuredBuffer<uint8_t> inTransposed,
             const uint32_t dstOff = gsShared[9] + t * gsShared[10];
             gsStreamSizes[t] = ze_encode_huf_stream(inoutLitScratch, gsShared[8], st, cnt, outSlots, dstOff);
         }
+        else if (gsShared[0] == 5u)
+        {
+            const uint32_t dstOff = gsShared[1];
+            for (uint32_t i = t; i < litCount; i += 32u)
+                outSlots[dstOff + i] = inoutLitScratch[litBase + i];
+        }
         AllMemoryBarrierWithGroupSync();
 
-        if (t == 0u)
+        if (gsShared[0] == 3u)
         {
-            uint32_t p = gsShared[12];
-            if (gsShared[0] == 3u)
+            if (t == 0u)
             {
                 const uint32_t litSecStart = gsShared[1];
                 const uint32_t hdrBytes = gsShared[12];
                 const uint32_t wBytes = gsShared[13];
                 const uint32_t jtPos = slotBase + litSecStart + hdrBytes + wBytes;
-                const uint32_t tempBase = gsShared[9];
-                const uint32_t segStride = gsShared[10];
                 const uint32_t s0 = gsStreamSizes[0];
                 const uint32_t s1 = gsStreamSizes[1];
                 const uint32_t s2 = gsStreamSizes[2];
@@ -1104,28 +1145,57 @@ void main(StructuredBuffer<uint8_t> inTransposed,
                     zstd_put_le16(outSlots, jtPos, s0);
                     zstd_put_le16(outSlots, jtPos + 2u, s1);
                     zstd_put_le16(outSlots, jtPos + 4u, s2);
-                    uint32_t dstCursor = jtPos + 6u + s0;
-                    for (uint32_t stIdx = 1u; stIdx < 4u; ++stIdx)
-                    {
-                        const uint32_t srcCursor = tempBase + stIdx * segStride;
-                        const uint32_t sz = gsStreamSizes[stIdx];
-                        for (uint32_t i = 0u; i < sz; ++i)
-                            outSlots[dstCursor + i] = outSlots[srcCursor + i];
-                        dstCursor += sz;
-                    }
                     const uint32_t sizeFmt = (hdrBytes == 4u) ? 2u : 3u;
                     ze_write_lit_cmp_hdr(outSlots, slotBase + litSecStart, sizeFmt, litCount, compSize);
-                    p = litSecStart + hdrBytes + compSize;
+                    gsShared[0] = 6u;
+                    gsShared[1] = jtPos + 6u + s0;
+                    gsShared[12] = litSecStart + hdrBytes + compSize;
                 }
                 else
                 {
-                    p = litSecStart;
-                    p += ze_write_lit_raw_hdr(outSlots, slotBase + p, litCount);
-                    for (uint32_t i = 0u; i < litCount; ++i)
-                        outSlots[slotBase + p + i] = inoutLitScratch[litBase + i];
-                    p += litCount;
+                    uint32_t pRaw = litSecStart;
+                    pRaw += ze_write_lit_raw_hdr(outSlots, slotBase + pRaw, litCount);
+                    gsShared[0] = 5u;
+                    gsShared[1] = slotBase + pRaw;
+                    gsShared[12] = pRaw + litCount;
                 }
             }
+            AllMemoryBarrierWithGroupSync();
+
+            if (gsShared[0] == 6u)
+            {
+                const uint32_t tempBase = gsShared[9];
+                const uint32_t segStride = gsShared[10];
+                uint32_t dstCursor = gsShared[1];
+                for (uint32_t stIdx = 1u; stIdx < 4u; ++stIdx)
+                {
+                    const uint32_t srcCursor = tempBase + stIdx * segStride;
+                    const uint32_t sz = gsStreamSizes[stIdx];
+                    for (uint32_t base = 0u; base < sz; base += 32u)
+                    {
+                        uint8_t vb = 0u;
+                        if (base + t < sz)
+                            vb = outSlots[srcCursor + base + t];
+                        AllMemoryBarrierWithGroupSync();
+                        if (base + t < sz)
+                            outSlots[dstCursor + base + t] = vb;
+                        AllMemoryBarrierWithGroupSync();
+                    }
+                    dstCursor += sz;
+                }
+            }
+            else
+            {
+                const uint32_t dstOff = gsShared[1];
+                for (uint32_t i = t; i < litCount; i += 32u)
+                    outSlots[dstOff + i] = inoutLitScratch[litBase + i];
+                AllMemoryBarrierWithGroupSync();
+            }
+        }
+
+        if (t == 0u)
+        {
+            uint32_t p = gsShared[12];
 
             if (nbSeq == 0u)
             {

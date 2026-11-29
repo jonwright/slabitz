@@ -374,6 +374,24 @@ def run_tests(fast=False):
         rc_ov, _ = gpu_encode_batch(lib, ctx, cu, batch, 2, 8192, cap_override=16)
         assert rc_ov == SBZ_ERR_LIMIT, "Expected SBZ_ERR_LIMIT on overflow, got %d" % rc_ov
 
+        # 6. Python API (slabitz.encode_bound / Decoder.encode / Decoder.encode_device)
+        if ROOT not in sys.path:
+            sys.path.insert(0, ROOT)
+        import slabitz  # noqa: E402
+        with slabitz.Decoder(0, kernel_dir=KDIR) as dec:
+            assert slabitz.encode_bound(np.uint16, 8192, 2, batch[0].nbytes) > 0
+            for cname in ("lz4", "zstd"):
+                c1 = dec.encode(batch[0], codec=cname, block_bytes=8192)
+                out1, _ = dec.decode([c1], cname, batch[0].dtype, batch[0].shape)
+                dec.wait()
+                assert np.array_equal(out1.get()[0], batch[0])
+
+                cs = dec.encode(batch[:2], codec=cname, block_bytes=8192)
+                out2, _ = dec.decode(cs, cname, batch[0].dtype, batch[0].shape)
+                dec.wait()
+                got2 = out2.get()
+                assert np.array_equal(got2[0], batch[0]) and np.array_equal(got2[1], batch[1])
+
         assert total_chunks > 0 and total_gpu_bytes > 0
         print("T19 PASS: %d chunks, %d compressed bytes compared (check_rfc, zstd-1.5.2, Go, hdf5plugin, slabitz RT, overflow, zero-alloc)" % (total_chunks, total_gpu_bytes))
     finally:

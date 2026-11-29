@@ -87,6 +87,18 @@ def version():
     return _decode_str(_lib.load_library().sbz_version())
 
 
+def encode_bound(elem_size, block_bytes, nframes, frame_bytes):
+    """Return worst-case compressed output buffer size in bytes for `nframes`."""
+    if not isinstance(elem_size, (int, np.integer)):
+        elem_size = np.dtype(elem_size).itemsize
+    lib = _lib.load_library()
+    return int(
+        lib.sbz_bshuf_encode_bound(
+            int(elem_size), int(block_bytes), int(nframes), int(frame_bytes)
+        )
+    )
+
+
 def _as_u8_view(buf):
     """Return a flat uint8 memoryview/ndarray without copying."""
     if isinstance(buf, np.ndarray):
@@ -529,6 +541,131 @@ class Decoder(object):
         self._last_stream_h = stream_h
         return out, err
 
+    def encode_device(
+        self,
+        src,
+        dst,
+        chunk_offs=None,
+        codec=ZSTD,
+        elem_size=None,
+        block_bytes=None,
+        nframes=1,
+        frame_bytes=None,
+        stream=None,
+    ):
+        """Queue GPU bitshuffle-LZ4 or -ZSTD encode of `nframes` device frames without syncing."""
+        if not self._ctx:
+            raise SlabitzError("Decoder is closed")
+
+        c_codec = _coerce_codec(codec)
+        if not block_bytes:
+            block_bytes = 57344 if c_codec == LZ4 else 253952
+
+        nframes_i = int(nframes)
+        if isinstance(src, (int, np.integer)):
+            src_ptr = int(src)
+            if elem_size is None or frame_bytes is None:
+                raise ValueError("elem_size and frame_bytes are required when src is a raw pointer")
+        else:
+            src_ptr, src_bytes = _cai_ptr_nbytes(src, "src", writable=False)
+            if elem_size is None:
+                elem_size = np.dtype(src.__cuda_array_interface__["typestr"]).itemsize
+            if frame_bytes is None:
+                if nframes_i <= 0 or (src_bytes % nframes_i) != 0:
+                    raise ValueError("src bytes (%d) not divisible by nframes (%d)" % (src_bytes, nframes_i))
+                frame_bytes = src_bytes // nframes_i
+
+        if isinstance(dst, (int, np.integer)):
+            dst_ptr = int(dst)
+            dst_cap = int(
+                self._lib.sbz_bshuf_encode_bound(
+                    int(elem_size), int(block_bytes), nframes_i, int(frame_bytes)
+                )
+            )
+        else:
+            dst_ptr, dst_cap = _cai_ptr_nbytes(dst, "dst", writable=True)
+
+        if chunk_offs is None:
+            offs_ptr = 0
+        elif isinstance(chunk_offs, (int, np.integer)):
+            offs_ptr = int(chunk_offs)
+        else:
+            offs_ptr, offs_bytes = _cai_ptr_nbytes(chunk_offs, "chunk_offs", writable=True)
+            if offs_bytes < (nframes_i + 1) * 8:
+                raise ValueError("chunk_offs (%d bytes) smaller than %d uint64s" % (offs_bytes, nframes_i + 1))
+
+        cu = self._cu
+        cu.use_device(self._dev)
+        stream_h = cu._stream_handle(stream)
+        c_stream = ctypes.c_void_p(stream_h) if stream_h else None
+
+        rc = self._lib.sbz_bshuf_encode_device(
+            self._ctx,
+            c_codec,
+            int(elem_size),
+            int(block_bytes),
+            src_ptr,
+            nframes_i,
+            int(frame_bytes),
+            dst_ptr,
+            int(dst_cap),
+            offs_ptr,
+            c_stream,
+        )
+        if rc != _lib.SBZ_OK:
+            _raise_rc(rc, self._ctx_err() or "sbz_bshuf_encode_device failed")
+
+        self._last_err_ptr = 0
+        self._last_err_obj = None
+        self._last_n = 0
+        self._last_stream_h = stream_h
+
+    def encode(self, frames, codec=ZSTD, block_bytes=None):
+        """Encode a numpy array (or sequence of same-shape/dtype arrays) into bitshuffle chunk bytes."""
+        if not self._ctx:
+            raise SlabitzError("Decoder is closed")
+
+        single = isinstance(frames, np.ndarray)
+        arrs = [np.ascontiguousarray(frames)] if single else [np.ascontiguousarray(f) for f in frames]
+        if not arrs:
+            raise ValueError("frames must not be empty")
+        dt = arrs[0].dtype
+        fb = arrs[0].nbytes
+        if any(a.dtype != dt or a.nbytes != fb for a in arrs):
+            raise ValueError("all frames in a batch must have the same dtype and byte size")
+
+        c_codec = _coerce_codec(codec)
+        if not block_bytes:
+            block_bytes = 57344 if c_codec == LZ4 else 253952
+
+        nframes = len(arrs)
+        bound = encode_bound(dt.itemsize, block_bytes, nframes, fb)
+        cu = self._cu
+        cu.use_device(self._dev)
+
+        d_src = cu.empty((max(nframes * fb, 4),), np.uint8)
+        d_dst = cu.empty((max(bound, 16),), np.uint8)
+        d_offs = cu.empty((nframes + 1,), np.uint64)
+        raw = np.frombuffer(b"".join(a.tobytes() for a in arrs), dtype=np.uint8)
+        cu._check(cu.cuMemcpyHtoDAsync(d_src.ptr, raw.ctypes.data, raw.nbytes, 0))
+        self.encode_device(
+            d_src.ptr,
+            d_dst.ptr,
+            chunk_offs=d_offs.ptr,
+            codec=c_codec,
+            elem_size=dt.itemsize,
+            block_bytes=block_bytes,
+            nframes=nframes,
+            frame_bytes=fb,
+        )
+        self.wait()
+
+        offs = [int(x) for x in d_offs.get()]
+        total_out = offs[nframes]
+        blob = d_dst.get()[:total_out].tobytes() if total_out > 0 else b""
+        chunks = [blob[offs[i] : offs[i + 1]] for i in range(nframes)]
+        return chunks[0] if single else chunks
+
     def _raise_wait_error(self, rc):
         msg = self._ctx_err() or ("slabitz wait failed (rc=%d)" % rc)
         if rc in (_lib.SBZ_ERR_CORRUPT, _lib.SBZ_ERR_UNSUPPORTED) and self._last_err_ptr and self._last_n > 0:
@@ -611,6 +748,7 @@ __all__ = [
     "LimitError",
     "Decoder",
     "version",
+    "encode_bound",
     "codec_of_chunk",
     "geom_from_chunk",
 ]
