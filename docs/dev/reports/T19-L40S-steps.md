@@ -111,7 +111,7 @@ s4 = 898f177 (ballot BitShuffleEncode, 128B PacParse scan reverted), s6 = this r
   2. A warp-per-group ballot fallback made the last block of each frame (plane size not a
      multiple of 4, e.g. silicon 3357 B) the critical path: about 500 us of the 917 us kernel.
 - ptxas: 128 registers, 0 spills, 32.8 KB smem on both sm_89 and sm_61. slangc also compiles
-  it for SPIR-V and Metal. Not measured on sm_61 here.
+  it for SPIR-V and Metal. Not measured on sm_61 here (measured in [T19.md](T19.md) section 11).
 - Correctness: run_encode_stages (full), run_zstd_encode (matrix 35,271,603 B, unchanged),
   run_lz4_encode, run_kernel_id, old libzstd round trips (12 OK), sbz test, sbz test-kernels
   (30 PASS, 0 FAIL, 2 RETIRED), build-sm35 + build-fatbins: all pass. sbz gate --compare:

@@ -487,7 +487,7 @@ static int encode_device_async_common(sbz_ectx *ec, int codec, uint32_t elem_siz
         ec->queued_since_sync = 0u;
     }
 
-    ec->stage_slot = (ec->stage_slot + 1) & 3;
+    const int next_slot = (ec->stage_slot + 1) & 3;
     if (ec->be->ops->set_stream(ec->be, stream, 0) != SBZ_OK)
         return fail(ec, SBZ_ERR_BACKEND, "set_stream: %s", ec->be->err);
     if (ec->be->ops->wait_prev(ec->be) != SBZ_OK)
@@ -521,8 +521,9 @@ static int encode_device_async_common(sbz_ectx *ec, int codec, uint32_t elem_siz
         offs_bytes = ec->dev_dummy_offs.bytes;
     }
 
-    if (ensure_stage(ec, ec->stage_slot, (size_t)nblocks * sizeof(sbz_enc_block_meta), &stg) != SBZ_OK)
+    if (ensure_stage(ec, next_slot, (size_t)nblocks * sizeof(sbz_enc_block_meta), &stg) != SBZ_OK)
         return SBZ_ERR_NOMEM;
+    ec->stage_slot = next_slot;
     fill_meta((sbz_enc_block_meta *)stg, nframes, frame_bytes, block_bytes, blocks_per_frame, elem_size);
 
     if (ec->be->ops->upload(ec->be, ec->dev_meta.ptr, stg,

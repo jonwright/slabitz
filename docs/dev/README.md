@@ -42,7 +42,8 @@ correctness (T06-T11), API (T12-T16), performance (T04a, T20-T21) and encoder
 | T16 | [Wheel](T16_wheel.md) | worker | T05, T14 | todo |
 | T17 | [Encoder shared stages: GPU bitshuffle and plane-aware parse](T17_encoder_shared_stages.md) | Claude | T03 | done (merged with T19, 2026-11-29; L40S gate pass) |
 | T18 | [LZ4 encoder](T18_lz4_encoder.md) | worker (after T17 contracts) | T17 | done (merged with T19, 2026-11-29; L40S gate pass) |
-| T19 | [zstd encoder](T19_zstd_encoder.md) | Claude | T18, T07 | done (2026-11-29; L40S gate pass; still to do: erratum-guard test, see reports/T19.md section 4) |
+| T19 | [zstd encoder](T19_zstd_encoder.md) | Claude | T18, T07 | done (2026-11-29; L40S decode gate pass; erratum-guard test done; pre-Volta runtime pending crunch) |
+| T19b | Encoder performance gate (`bench/encode_gate.py` + L40S baseline, deferred from T19 2026-11-29) | Claude | T19 | todo |
 | T20 | [ExecuteSequences parallelism](T20_execute_sequences_parallel.md) | Claude | T03, T04, T04a | closed 2026-11-29 (no kernel change; see reports/T20.md) |
 | T21 | [Other decoder performance items](T21_perf_other.md) | Claude | T03 | todo |
 | T22 | [Slang target surveys (CPU, Metal, SPIR-V)](T22_slang_target_surveys.md) | worker | - | review |

@@ -368,7 +368,125 @@ def run_tests(fast=False):
             if not fast:
                 assert matrix_gpu_total <= matrix_pac_total * 1.05, "Matrix total exceeded +5%% (%+.2f%%)" % tot_ratio
 
-        # 4. External RFC 8878 + zstd 1.5.2 + Go validators
+        # 4. Erratum Guard 1 direct-kernel test: ub == 131072 with exact csize == 131072 (seqOverflow == 0)
+        def run_erratum_csize_131072_check():
+            if ROOT not in sys.path:
+                sys.path.insert(0, ROOT)
+            import kparams  # noqa: E402
+
+            class BufArg(ct.Structure):
+                _fields_ = [("data", ct.c_uint64), ("count", ct.c_uint64)]
+
+            kinfo = kparams.info("ZstdEncodeBlocks")
+            cubin_rel = kinfo["cubin"]
+            fatbin_path = os.path.join(KDIR, os.path.splitext(cubin_rel)[0] + ".fatbin")
+            cubin_path = os.path.join(KDIR, cubin_rel)
+            kpath = fatbin_path if os.path.isfile(fatbin_path) else cubin_path
+            assert os.path.isfile(kpath), "Missing ZstdEncodeBlocks kernel at %s" % kpath
+
+            rng_e = np.random.default_rng(131072)
+            t = bytearray(rng_e.integers(0, 256, size=131072, dtype=np.uint8).tobytes())
+            # Single 9-byte match (pos=8, off=8, ml=9) -> litCount=131063, nbSeq=1:
+            # Raw lits (3 + 131063 = 131066 B) + nbSeq=1 (1B) + modes (1B) + 3x RLE (3B) + 1B bitstream = 131072 B.
+            t[8:17] = t[0:9]
+            t_bytes = bytes(t)
+            raw_u8 = bitshuffle.bitunshuffle(np.frombuffer(t_bytes, dtype=np.uint8), 131072)
+
+            meta_bytes = struct.pack("<8I", 0, 0, 131072, 131072, 2, 131063, 1, 0)
+            sub_meta_bytes = struct.pack("<6I", 0, 131072, 0, 1, 131063, 1)
+
+            def pack_seq(ll, ml, off):
+                w0 = (ll & 0x3FFFF) | ((ml & 0x3FFF) << 18)
+                w1 = ((ml >> 14) & 0xF) | (off << 4)
+                return struct.pack("<2I", w0, w1)
+
+            seq_bytes = pack_seq(8, 9, 8) + pack_seq(131055, 0, 0)
+            slot_stride = 131072 + 512
+            lit_stride = 131072
+            seq_stride = 64
+
+            d_trans = cu.alloc(131072)
+            d_meta = cu.alloc(32)
+            d_sub_meta = cu.alloc(24)
+            d_seqs = cu.alloc(seq_stride * 8)
+            d_lits = cu.alloc(lit_stride)
+            d_slots = cu.alloc(slot_stride)
+            d_sub_sizes = cu.alloc(4)
+            d_blk_sizes = cu.alloc(4)
+            d_rec_sizes = cu.alloc(4)
+            mod = ct.c_void_p()
+            try:
+                cu.htod(d_trans, t_bytes)
+                cu.htod(d_meta, meta_bytes)
+                cu.htod(d_sub_meta, sub_meta_bytes)
+                cu.htod(d_seqs, seq_bytes)
+
+                args = [
+                    BufArg(d_trans, 131072),
+                    BufArg(d_meta, 1),
+                    BufArg(d_sub_meta, 1),
+                    BufArg(d_seqs, seq_stride),
+                    BufArg(d_lits, lit_stride),
+                    BufArg(d_slots, slot_stride),
+                    BufArg(d_sub_sizes, 1),
+                    BufArg(d_blk_sizes, 1),
+                    BufArg(d_rec_sizes, 1),
+                    ct.c_uint32(1),
+                    ct.c_uint32(seq_stride),
+                    ct.c_uint32(slot_stride),
+                    ct.c_uint32(lit_stride),
+                    ct.c_uint32(1),
+                    ct.c_uint32(1),
+                    ct.c_uint32(1),
+                    ct.c_uint32(0),
+                ]
+                kparams.check_args("ZstdEncodeBlocks", args)
+
+                cu.cu.cuCtxSetCurrent(cu._pctx)
+                cu.cu.cuModuleLoad.argtypes = [ct.POINTER(ct.c_void_p), ct.c_char_p]
+                cu.cu.cuModuleUnload.argtypes = [ct.c_void_p]
+                cu.cu.cuModuleGetFunction.argtypes = [ct.POINTER(ct.c_void_p), ct.c_void_p, ct.c_char_p]
+                cu.cu.cuLaunchKernel.argtypes = [
+                    ct.c_void_p,
+                    ct.c_uint, ct.c_uint, ct.c_uint,
+                    ct.c_uint, ct.c_uint, ct.c_uint,
+                    ct.c_uint, ct.c_void_p,
+                    ct.POINTER(ct.c_void_p), ct.c_void_p,
+                ]
+                cu.cu.cuCtxSynchronize.argtypes = []
+
+                assert cu.cu.cuModuleLoad(ct.byref(mod), kpath.encode()) == 0
+                fn = ct.c_void_p()
+                assert cu.cu.cuModuleGetFunction(ct.byref(fn), mod, kinfo["entry"].encode()) == 0
+                ptrs = (ct.c_void_p * len(args))(*[ct.cast(ct.byref(a), ct.c_void_p) for a in args])
+                rc_l = cu.cu.cuLaunchKernel(fn, 1, 1, 1, kinfo["block_x"], 1, 1, 0, None, ptrs, None)
+                assert rc_l == 0, "cuLaunchKernel ZstdEncodeBlocks failed: %d" % rc_l
+                assert cu.cu.cuCtxSynchronize() == 0
+
+                fsize = struct.unpack("<I", cu.dtoh(d_sub_sizes, 4))[0]
+                frame = cu.dtoh(d_slots, fsize)
+            finally:
+                if mod.value:
+                    cu.cu.cuModuleUnload(mod)
+                for ptr in (d_trans, d_meta, d_sub_meta, d_seqs, d_lits, d_slots, d_sub_sizes, d_blk_sizes, d_rec_sizes):
+                    cu.free(ptr)
+
+            # Frame header for 131072 bytes: 4B magic + 1B FHD (0xA0) + 4B FCS = 9B.
+            bh0 = frame[9] | (frame[10] << 8) | (frame[11] << 16)
+            assert ((bh0 >> 1) & 3) == 0 and (bh0 >> 3) == 131072, (
+                "erratum_csize_131072 Guard 1 failed: btype=%d bsize=%d" % ((bh0 >> 1) & 3, bh0 >> 3)
+            )
+            ch = struct.pack(">QI", 131072, 131072) + struct.pack(">I", len(frame)) + frame
+            gpu_decode_verify(lib, ctx, cu, [ch], [raw_u8], 1, 131072)
+            got_h5 = decode_hdf5plugin(ch, raw_u8.shape, raw_u8.dtype)
+            assert np.array_equal(got_h5, raw_u8), "erratum_csize_131072: hdf5plugin mismatch"
+            corpus_records.append(("erratum_csize_131072", 1, 131072, np.ascontiguousarray(raw_u8).tobytes(), ch))
+            return len(ch)
+
+        total_chunks += 1
+        total_gpu_bytes += run_erratum_csize_131072_check()
+
+        # 5. External RFC 8878 + zstd 1.5.2 + Go validators
         skip_ext = os.environ.get("SLABITZ_SKIP_EXTERNAL") in ("1", "true", "TRUE", "yes")
         ran_validators = []
         with tempfile.NamedTemporaryFile(suffix=".bin", delete=False) as tf:
