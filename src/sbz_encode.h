@@ -1,0 +1,61 @@
+/* Internal host C API for GPU compression stages (T17). */
+#ifndef SBZ_ENCODE_H
+#define SBZ_ENCODE_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include "sbz_backend.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define SBZ_ENC_CODEC_LZ4 1
+#define SBZ_ENC_CODEC_ZSTD 2
+
+typedef struct sbz_enc_seq {
+    uint32_t lit_len;
+    uint32_t match_len;
+    uint32_t offset;
+} sbz_enc_seq;
+
+typedef struct sbz_enc_block_meta {
+    uint32_t in_byte_off;
+    uint32_t out_byte_off;
+    uint32_t block_bytes;
+    uint32_t zero_from;
+    uint32_t seq_count;
+    uint32_t total_lits;
+    uint32_t num_zstd_blocks;
+    uint32_t flags;
+} sbz_enc_block_meta;
+
+typedef struct sbz_ectx sbz_ectx;
+
+SBZ_API sbz_ectx *sbz_ectx_create_cuda(int device, const char *kernel_dir,
+                                       char *errbuf, size_t errlen);
+SBZ_API void sbz_ectx_destroy(sbz_ectx *ec);
+SBZ_API const char *sbz_ectx_error(const sbz_ectx *ec);
+
+SBZ_API int sbz_ectx_transpose_and_parse(sbz_ectx *ec, const void *host_src,
+                                         uint32_t nframes, uint64_t frame_bytes,
+                                         uint32_t elem_size, uint32_t block_bytes,
+                                         int codec, int narrow);
+
+SBZ_API int sbz_ectx_transpose_and_parse_device(sbz_ectx *ec, uint64_t dev_src,
+                                                uint32_t nframes, uint64_t frame_bytes,
+                                                uint32_t elem_size, uint32_t block_bytes,
+                                                int codec, int narrow);
+
+/* Read back "Transposed", "BlockMeta", or "Sequences" after a call. */
+SBZ_API int sbz_ectx_read_buffer(sbz_ectx *ec, const char *name, void *dst, size_t *bytes);
+
+SBZ_API uint32_t sbz_ectx_block_count(const sbz_ectx *ec);
+SBZ_API uint32_t sbz_ectx_seq_stride(const sbz_ectx *ec);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* SBZ_ENCODE_H */

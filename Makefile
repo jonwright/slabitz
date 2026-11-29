@@ -16,7 +16,7 @@ BUILD   := build
 PREFIX  ?= /usr/local
 
 HOST_OBJ := $(BUILD)/host_walk.o
-LIB_OBJ  := $(HOST_OBJ) $(BUILD)/sbz_cuda.o $(BUILD)/sbz_chain.o
+LIB_OBJ  := $(HOST_OBJ) $(BUILD)/sbz_cuda.o $(BUILD)/sbz_chain.o $(BUILD)/sbz_encode.o
 
 .PHONY: all clean install
 
@@ -40,6 +40,9 @@ $(BUILD)/sbz_cuda.o: src/sbz_cuda.c include/slabitz.h src/sbz_backend.h src/sbz_
 	$(CC) $(CFLAGS) $(XFLAGS) -c -o $@ $<
 
 $(BUILD)/sbz_chain.o: src/sbz_chain.c include/slabitz.h src/sbz_chain.h src/sbz_backend.h src/sbz_kernels.h src/sbz_kernels_gen.h src/host_walk.h | $(BUILD)
+	$(CC) $(CFLAGS) $(XFLAGS) -c -o $@ $<
+
+$(BUILD)/sbz_encode.o: src/sbz_encode.c src/sbz_encode.h include/slabitz.h src/sbz_backend.h src/sbz_kernels.h src/sbz_kernels_gen.h | $(BUILD)
 	$(CC) $(CFLAGS) $(XFLAGS) -c -o $@ $<
 
 # No RPATH in the libraries: they need only libc and libdl. A conda compiler
