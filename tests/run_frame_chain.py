@@ -206,7 +206,8 @@ def main():
     kparams.check_args("ExecuteSequences", args)
 
     print(f"launching exec over {ncmp} CMP blocks ({nblk} total blocks)...", flush=True)
-    fn(grid=(1, 1, 1), block=(32, 1, 1), args=args, shared=0)
+    bx = kparams.info("ExecuteSequences")["block_x"]
+    fn(grid=(1, 1, 1), block=(bx, 1, 1), args=args, shared=0)
     drv.synchronize()
 
     g_out = bytes(out_mem.to_host(out_padded)[:out_size])

@@ -298,8 +298,9 @@ def main():
     ]
     kparams.check_args("ExecuteSequences", args)
 
-    print(f"launching exec (grid=(1,1,1) block=32) over {nblk} blocks...", flush=True)
-    fn(grid=(1, 1, 1), block=(32, 1, 1), args=args, shared=0)
+    bx = kparams.info("ExecuteSequences")["block_x"]
+    print(f"launching exec (grid=(1,1,1) block={bx}) over {nblk} blocks...", flush=True)
+    fn(grid=(1, 1, 1), block=(bx, 1, 1), args=args, shared=0)
     drv.synchronize()
 
     raw = out_mem.to_host(out_padded)
