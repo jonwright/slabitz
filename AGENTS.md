@@ -235,3 +235,7 @@ After updating `BitShuffleEncode`, `PacParse`, `ZstdEncodeBlocks`, and `ChunkCom
 1. `sbz build` (rebuild `sm_89` kernels + `libslabitz.so`) and `sbz build-sm35 && sbz build-fatbins`.
 2. `--bench` for `tests/run_encode_stages.py`, `tests/run_lz4_encode.py`, `tests/run_zstd_encode.py`, plus `SLABITZ_PROFILE=1` stage breakdown for `silicon_u16` (248k ZSTD & 56k LZ4) and `ceo2_u32` (248k ZSTD & 56k LZ4).
 3. `tests/run_zstd_encode.py`, `sbz test`, `sbz test-kernels`, and `sbatch bench/gate.sbatch --compare`.
+
+**Done 2026-11-29:** the L40S results for that request, measured step by step (c2ee867 baseline,
+9bf77f4, 12f6d3c and 8b868bc), are in `docs/dev/reports/T19-L40S-steps.md`. In short: step 1 is the
+fastest on the L40S; step 2's `BitShuffleEncode` and `PacParse` scan changes are slower there.
