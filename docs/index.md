@@ -4,14 +4,14 @@
 
 `slabitz` accelerates compression and decompression of X-ray detector frames
 stored in the HDF5 bitshuffle container format (filter ID `32008`, compatible
-with `hdf5plugin` and `pac-zstd`).
+with `hdf5plugin` and [`pac-zstd`](https://github.com/jonwright/pac-zstd)).
 
 ## Features
 
 - **Decode & Encode on NVIDIA GPUs:**
   - **Bitshuffle-ZSTD:** DirectStorage GPU zstd shaders ported to Slang/CUDA
     (decode) and a plane-aware GPU bitshuffle-zstd encoder (`-0.78%` smaller
-    than `pac-zstd` across the 12-case detector matrix).
+    than [`pac-zstd`](https://github.com/jonwright/pac-zstd) across the 12-case detector matrix).
   - **Bitshuffle-LZ4:** Slang port of the nvCOMP LZ4 decoder with fused
     decode+unshuffle, plus a GPU bitshuffle-LZ4 encoder (byte-identical to `pac`).
 - **Python & C APIs:**
