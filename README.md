@@ -9,7 +9,7 @@ Python and C.
 - **LZ4 decode:** Slang port of the nvCOMP decoder used by `bslz4_to_sparse`,
   with a fused decode + bit-unshuffle kernel.
 - **Encode:** GPU bitshuffle transpose and plane-aware LZ4/zstd encoders
-  (producing filter-32008 chunks compatible with `hdf5plugin` and `pac-zstd`).
+  (producing filter-32008 chunks compatible with `hdf5plugin` and [`pac-zstd`](https://github.com/jonwright/pac-zstd)).
 - **Host & Python:** Small C host library (`src/`, `build/libslabitz.so`) over
   the CUDA driver API (`dlopen("libcuda.so.1")`, no CUDA runtime dependency),
   wrapped by the `slabitz` Python package (`ctypes`, `__cuda_array_interface__`

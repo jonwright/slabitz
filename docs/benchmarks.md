@@ -6,6 +6,35 @@ All numbers below are measured on real Dectris Eiger detector frames across the
 `max-1`). Throughput is reported in **GB/s of raw uncompressed pixels** and
 **frames per second (fps)**.
 
+!!! note "These are kernel timings, not end-to-end throughput"
+    Every figure on this page is the time of the GPU kernels working on data that
+    is **already in GPU memory** and whose result stays there. Nothing here
+    includes reading the file, moving compressed data to the GPU (PCIe upload,
+    DMA from a NIC or storage), or copying results back. The timer is a host
+    wall-clock around the encode or decode call plus a synchronise, so it also
+    includes launch overhead, but no data transfer.
+
+    A real pipeline is limited by the slowest of: storage or network, the PCIe
+    link (or whatever DMA path feeds the GPU), and the kernels measured here.
+    Those depend on your machine and on how the kernels are wired into the
+    reader or writer. See [Streaming overlap](#decoder-streaming-overlap-benchstream_pipelinepy)
+    below for one measured example, and
+    [`bslz4_to_sparse`](https://github.com/jonwright/bslz4_to_sparse), where a
+    framework integration is on the
+    [`slabitz-decoder` branch](https://github.com/jonwright/bslz4_to_sparse/tree/slabitz-decoder),
+    ready to be merged.
+
+    **Why better-compressing data is faster.** GB/s and fps are counted against
+    the *uncompressed* size, but the kernels' work scales with the *compressed*
+    size and with the number of tokens, not with the raw pixel count. Highly
+    compressible frames (`silicon`, ratios of 70x to 540x) are mostly long runs
+    of zeros: the decoder reads very few input bytes, and most of the output is
+    written by wide fills and copies. Poorly compressible frames (`ceo2` u16,
+    2.3x) have many short literals and matches, so each output byte costs more
+    parsing, table lookups and irregular copies. `u32` is faster per byte than
+    `u16` for the same reason: the extra high bytes are almost all zero, so the
+    compressed size grows far less than the raw size.
+
 ## Run on your GPU
 
 ```bash
@@ -40,9 +69,11 @@ L40S, 16 frames per call except `thaumatin u32` at 14 to stay under the 1 GiB pe
 | `thaumatin` | `u32` | `mask0` | 14 | 44.1x / 144.7x | 121.31 GB/s (1,676) | 169.05 GB/s (2,336) | 101.87 GB/s (1,408) | 144.35 GB/s (1,994) |
 | `thaumatin` | `u32` | `maskmax-1` | 14 | 40.0x / 124.3x | 124.03 GB/s (1,714) | 165.17 GB/s (2,282) | 91.02 GB/s (1,258) | 127.57 GB/s (1,763) |
 
-Across the 24-cell `pac` detector matrix (`8 KiB` and `248 KiB` blocks), GPU
-ZSTD produces **-0.78%** smaller total output than `pac-zstd` (`35,271,603 B` vs
-`35,548,484 B`), and GPU LZ4 is **byte-identical** to `pac`.
+Across the 24-cell [`pac`](https://github.com/jonwright/pac-zstd) detector matrix
+(`8 KiB` and `248 KiB` blocks), GPU ZSTD produces **-0.78%** smaller total output
+than [`pac-zstd`](https://github.com/jonwright/pac-zstd) (`35,271,603 B` vs
+`35,548,484 B`), and GPU LZ4 is **byte-identical** to
+[`pac`](https://github.com/jonwright/pac-zstd).
 
 ---
 
