@@ -43,7 +43,22 @@ void main(RWStructuredBuffer<uint32_t> inoutDecompressedSequenceOffs,
     if ((inCounters[0].Frames_RequestTooLarge & 2u) != 0u ||
         inCounters[0].Seq_Streams_DecodedItems > seqCapacity)
         return;
+    // T25: the grid no longer has to cover the capacity. Thread i < workItemCount
+    // handles sequences i, i + workItemCount, ... below the count read on the device,
+    // so the host launches at most a fixed number of threads however large the
+    // sequence capacity (a capacity-sized grid tripled this kernel's time on CeO2).
+    // workItemCount >= the count gives one sequence per thread, as before. No wave
+    // ops inside: the loop's trip count may differ between lanes. Threads past
+    // workItemCount exit (each sequence is read-modify-written by exactly one).
     const uint32_t groupId = zstdgpu_ConvertTo32BitGroupId(groupId2, tgOffset);
     const uint32_t i = threadId + groupId * kzstdgpu_TgSizeX_FinaliseSequenceOffsets;
-    zstdgpu_ShaderEntry_FinaliseSequenceOffsets(srt, i);
+    const uint32_t seqCnt = inCounters[0].Seq_Streams_DecodedItems;
+    if (i >= workItemCount || workItemCount == 0u)
+        return;
+    for (uint32_t s = i; s < seqCnt; s += workItemCount)
+    {
+        zstdgpu_ShaderEntry_FinaliseSequenceOffsets(srt, s);
+        if (s > 0xFFFFFFFFu - workItemCount)
+            break;
+    }
 }

@@ -19,10 +19,14 @@ context and reusable scratch buffers.
 - `dec.decode(chunks, codec, dtype, shape, stream=None, out=None, offsets=None, lengths=None) -> (out, err)`
   Uploads host chunks via pinned staging and queues GPU decode onto `stream`.
   `chunks` can be a list of bytes-like objects, a `(buf, offsets, lengths)` tuple,
-  or `buf` with `offsets`/`lengths` keyword arguments.
+  or `buf` with `offsets`/`lengths` keyword arguments. Every chunk must decode to
+  one frame of `shape` and `dtype` (`ValueError` otherwise). The Decoder keeps the
+  call's staging buffers until the next `dec.wait()`.
 - `dec.decode_device(src, offsets, lengths, out, codec=..., geom=..., stride=None, err=None, stream=None)`
   Non-blocking decode from caller-owned device buffers (`__cuda_array_interface__`).
-  Zero hot-path allocations after warmup.
+  Zero hot-path allocations after warmup. `src` must not be changed before
+  `dec.wait()` returns, and should have 64 bytes of slack behind the last chunk
+  (the zstd decoder reads ahead).
 - `dec.encode(frames, codec=slabitz.ZSTD, block_bytes=None) -> bytes | list[bytes]`
   Encodes a `numpy.ndarray` (or sequence of same-shape/dtype `ndarray`s) into
   filter-32008 chunks. Default `block_bytes` is `57344` for LZ4 and `253952` for ZSTD.
@@ -30,8 +34,11 @@ context and reusable scratch buffers.
   Non-blocking encode from device memory `src` into back-to-back chunks in `dst`.
   `chunk_offs` (if provided) receives `uint64[nframes + 1]` byte offsets.
 - `dec.wait()`
-  Waits for queued GPU work on `dec` and raises `CorruptChunk`, `Unsupported`,
-  `LimitError`, or `SlabitzError` on failure.
+  Waits for every call queued on `dec` since the last wait and raises
+  `CorruptChunk`, `Unsupported`, `LimitError`, or `SlabitzError` on failure.
+  Several calls may be queued before one wait. A zstd call whose scratch was too
+  small is skipped on the GPU, with every `err` entry set to `-9`
+  (`SBZ_ERR_RETRY`); `wait()` decodes it again and rewrites `out` and `err`.
 - `dec.query() -> bool`
   Non-blocking completion check (`True` if complete, `False` if busy; raises on error).
 - `dec.alloc_count -> int`
@@ -59,3 +66,10 @@ The C header `include/slabitz.h` exposes `sbz_ctx_create`, `sbz_ctx_destroy`,
 `sbz_bshuf_decode_device`, `sbz_bshuf_decode`, `sbz_zstd_decode`,
 `sbz_bshuf_encode_bound`, `sbz_bshuf_encode_device`, `sbz_ctx_wait`,
 `sbz_ctx_query`, and `sbz_ctx_alloc_count`.
+
+Several calls may be queued on one context before one `sbz_ctx_wait`; it checks
+all of them. Until it returns, the inputs of every queued decode call
+(`host_src`, `dev_src`) must stay valid and unchanged; the chunk lists are copied
+during the call. `dev_err` entries read `SBZ_ERR_RETRY` (`-9`) for a call the
+wait will decode again. See the comment at the top of the header for the full
+contract.

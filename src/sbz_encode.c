@@ -40,6 +40,11 @@ struct sbz_ectx {
     size_t stage_cap[4];
     int stage_slot;
     uint32_t queued_since_sync;
+    /* T25: one overflow word per call in a ring of SBZ_ENC_OVF_RING (dev_overflow),
+     * so a later queued call cannot clear an earlier call's overflow. `unchecked`
+     * calls since the last check, the newest being call `call_seq - 1`; a found
+     * overflow is kept (ovf_call, 1-based) until sbz_ectx_wait_encode reports it. */
+    uint32_t call_seq, unchecked, ovf_call;
     uint32_t nblocks;
     uint32_t seq_stride;
     size_t total_bytes;
@@ -53,6 +58,30 @@ static int fail(sbz_ectx *ec, int code, const char *fmt, ...)
     vsnprintf(ec->err, sizeof(ec->err), fmt, ap);
     va_end(ap);
     return code;
+}
+
+#define SBZ_ENC_OVF_RING 64u
+
+/* After sync_done: read the overflow words of the unchecked calls. */
+static int check_overflow_words(sbz_ectx *ec)
+{
+    uint32_t w[SBZ_ENC_OVF_RING];
+    uint32_t k;
+    if (ec->unchecked == 0u || !ec->dev_overflow.ptr)
+        return SBZ_OK;
+    if (ec->be->ops->set_stream(ec->be, NULL, 1) != SBZ_OK)
+        return fail(ec, SBZ_ERR_BACKEND, "set_stream: %s", ec->be->err);
+    if (ec->be->ops->download(ec->be, w, ec->dev_overflow.ptr, sizeof(w)) != SBZ_OK)
+        return fail(ec, SBZ_ERR_BACKEND, "download overflow: %s", ec->be->err);
+    if (ec->be->ops->sync(ec->be) != SBZ_OK)
+        return fail(ec, SBZ_ERR_BACKEND, "sync overflow: %s", ec->be->err);
+    for (k = ec->unchecked; k > 0u; --k) {
+        const uint32_t seq = ec->call_seq - k;
+        if (w[seq % SBZ_ENC_OVF_RING] != 0u && ec->ovf_call == 0u)
+            ec->ovf_call = ec->unchecked - k + 1u;
+    }
+    ec->unchecked = 0u;
+    return SBZ_OK;
 }
 
 static int ensure_buf(sbz_ectx *ec, sbz_ebuf *b, size_t bytes)
@@ -438,6 +467,7 @@ static int encode_device_async_common(sbz_ectx *ec, int codec, uint32_t elem_siz
     sbz_devptr offs_ptr;
     size_t offs_bytes;
     int rc, launched = 0;
+    sbz_devptr ovf_ptr;
 
     if (!ec)
         return SBZ_ERR_ARGS;
@@ -481,10 +511,12 @@ static int encode_device_async_common(sbz_ectx *ec, int codec, uint32_t elem_siz
     env_narrow = getenv("SLABITZ_ENC_NARROW");
     narrow = (env_narrow && atoi(env_narrow) == 0) ? 0u : 1u;
 
-    if (ec->queued_since_sync >= 4u) {
+    if (ec->queued_since_sync >= 4u || ec->unchecked >= SBZ_ENC_OVF_RING) {
         if (ec->be->ops->sync_done(ec->be) != SBZ_OK)
             return fail(ec, SBZ_ERR_BACKEND, "sync_done: %s", ec->be->err);
         ec->queued_since_sync = 0u;
+        if (ec->unchecked >= SBZ_ENC_OVF_RING && check_overflow_words(ec) != SBZ_OK)
+            return SBZ_ERR_BACKEND;
     }
 
     const int next_slot = (ec->stage_slot + 1) & 3;
@@ -506,7 +538,7 @@ static int encode_device_async_common(sbz_ectx *ec, int codec, uint32_t elem_siz
         ensure_buf(ec, &ec->dev_blk_sizes, (size_t)nblocks * sizeof(uint32_t)) != SBZ_OK ||
         ensure_buf(ec, &ec->dev_blk_offs, (size_t)nblocks * sizeof(uint32_t)) != SBZ_OK ||
         ensure_buf(ec, &ec->dev_lookback, (size_t)ps_groups * sizeof(uint32_t)) != SBZ_OK ||
-        ensure_buf(ec, &ec->dev_overflow, sizeof(uint32_t)) != SBZ_OK ||
+        ensure_buf(ec, &ec->dev_overflow, SBZ_ENC_OVF_RING * sizeof(uint32_t)) != SBZ_OK ||
         ensure_buf(ec, &ec->dev_dummy_args, sizeof(uint32_t)) != SBZ_OK ||
         ensure_buf(ec, &ec->dev_dummy_cnt, 88u) != SBZ_OK)
         return SBZ_ERR_BACKEND;
@@ -626,7 +658,8 @@ static int encode_device_async_common(sbz_ectx *ec, int codec, uint32_t elem_siz
     }
 
     /* 5. ChunkCompact */
-    if (ec->be->ops->fill32(ec->be, ec->dev_overflow.ptr, 0u, 1u) != SBZ_OK) {
+    ovf_ptr = ec->dev_overflow.ptr + (sbz_devptr)(ec->call_seq % SBZ_ENC_OVF_RING) * 4u;
+    if (ec->be->ops->fill32(ec->be, ovf_ptr, 0u, 1u) != SBZ_OK) {
         rc = fail(ec, SBZ_ERR_BACKEND, "fill32 overflow: %s", ec->be->err);
         goto fail_launch;
     }
@@ -637,11 +670,11 @@ static int encode_device_async_common(sbz_ectx *ec, int codec, uint32_t elem_siz
         const sbz_devptr bptrs[] = { ec->dev_slots.ptr, ec->dev_transposed.ptr, ec->dev_meta.ptr,
                                      ec->dev_sub_meta.ptr, ec->dev_sub_sizes.ptr,
                                      ec->dev_blk_sizes.ptr, ec->dev_blk_offs.ptr,
-                                     (sbz_devptr)dev_dst, offs_ptr, ec->dev_overflow.ptr };
+                                     (sbz_devptr)dev_dst, offs_ptr, ovf_ptr };
         const size_t bbytes[] = { ec->dev_slots.bytes, ec->dev_transposed.bytes, ec->dev_meta.bytes,
                                   ec->dev_sub_meta.bytes, ec->dev_sub_sizes.bytes,
                                   ec->dev_blk_sizes.bytes, ec->dev_blk_offs.bytes,
-                                  (size_t)dst_capacity, offs_bytes, ec->dev_overflow.bytes };
+                                  (size_t)dst_capacity, offs_bytes, sizeof(uint32_t) };
         const char *snames[] = { "slotStride", "blocksPerFrame", "nframes",
                                  "frameBytesLo", "frameBytesHi", "blockBytesArg",
                                  "dstCapLo", "dstCapHi", "maxSubs", "numBlocks", "tgOffset" };
@@ -656,6 +689,8 @@ static int encode_device_async_common(sbz_ectx *ec, int codec, uint32_t elem_siz
             goto fail_launch;
     }
 
+    ec->call_seq++; /* this call's overflow word is now queued to be written */
+    ec->unchecked++;
     if (ec->be->ops->record_done(ec->be) != SBZ_OK)
         return fail(ec, SBZ_ERR_BACKEND, "record_done: %s", ec->be->err);
 
@@ -703,15 +738,14 @@ int sbz_ectx_wait_encode(sbz_ectx *ec)
     if (ec->be->ops->sync_done(ec->be) != SBZ_OK)
         return fail(ec, SBZ_ERR_BACKEND, "sync_done: %s", ec->be->err);
     ec->queued_since_sync = 0u;
-    if (ec->dev_overflow.ptr) {
-        if (ec->be->ops->set_stream(ec->be, NULL, 1) != SBZ_OK)
-            return fail(ec, SBZ_ERR_BACKEND, "set_stream: %s", ec->be->err);
-        if (ec->be->ops->download(ec->be, &ov, ec->dev_overflow.ptr, sizeof(ov)) != SBZ_OK)
-            return fail(ec, SBZ_ERR_BACKEND, "download overflow: %s", ec->be->err);
-        if (ec->be->ops->sync(ec->be) != SBZ_OK)
-            return fail(ec, SBZ_ERR_BACKEND, "sync overflow: %s", ec->be->err);
-        if (ov != 0u)
-            return fail(ec, SBZ_ERR_LIMIT, "dst_capacity too small for compressed chunks");
+    if (check_overflow_words(ec) != SBZ_OK)
+        return SBZ_ERR_BACKEND;
+    if (ec->ovf_call != 0u) {
+        ov = ec->ovf_call;
+        ec->ovf_call = 0u;
+        return fail(ec, SBZ_ERR_LIMIT,
+                    "dst_capacity too small for compressed chunks (encode call %u since the "
+                    "last wait)", ov);
     }
     return SBZ_OK;
 }
