@@ -8,6 +8,8 @@ and summarized in `docs/history.md`.
 
 | # | Task | Executor | Depends on | Status |
 |---|---|---|---|---|
+| T25 | [Correct results with several calls in flight](T25_async_api_correctness.md) | Claude | T13, T14 | in review (branch `t25-async-api`) |
+| T26 | [Multi-GPU: restore the caller's context, honour `device`](T26_multi_gpu_context.md) | Claude | T25 | todo (test node: `low-p9gpu`, 2x V100) |
 | T16 | [Wheel](T16_wheel.md) | worker | T05, T14 | review (`tools/build_wheel.py` -> `dist/slabitz-0.1.0-py2.py3-none-manylinux_2_17_x86_64.whl` verified on `sm_61`; `ppc64le` in CI; L40S/`crunch` check pending) |
 | T15 | [bslz4_to_sparse decoder hook (other repo)](T15_bslz4_to_sparse_hook.md) | Claude + worker | T14 | implemented on `bslz4_to_sparse` branch `slabitz-decoder` (`c483f9e`); awaiting `slabitz` wheel (`T16`) before merge |
 | T19b | Encoder performance gate (`bench/encode_gate.py` + L40S baseline, deferred from T19) | Claude | T19 | todo |

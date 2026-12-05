@@ -14,6 +14,7 @@ SBZ_ERR_CORRUPT = -5
 SBZ_ERR_LIMIT = -6
 SBZ_ERR_UNSUPPORTED = -7
 SBZ_ERR_BUSY = -8
+SBZ_ERR_RETRY = -9  # in err arrays only: not decoded yet; wait() decodes it again
 
 SBZ_CODEC_LZ4 = 1
 SBZ_CODEC_ZSTD = 2

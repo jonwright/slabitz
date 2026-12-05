@@ -2,6 +2,13 @@
 // per-chunk/per-frame int32_t dev_err[count] array on the caller's stream.
 // No host readback or sync required on the fast path.
 //
+// T25: a zstd call (checkCounters != 0) whose literal, sequence or block counts
+// exceeded the scratch capacities was skipped by the decode kernels: every entry
+// gets SBZ_ERR_RETRY (-9), and sbz_ctx_wait decodes the call again. A chunk the
+// device walk could not take (chunk status 2) gets SBZ_ERR_RETRY too (the wait
+// decodes it through the host walk). inoutCallStatus[0] (zeroed by the host)
+// receives the minimum (most negative, so RETRY first) entry of the call.
+//
 // Modes:
 //   0: bitshuffle-LZ4 (inChunkStatus[i] != 0 -> SBZ_ERR_CORRUPT (-5))
 //   1: plain zstd (mapFrameStatus(inFrameStatus[i]))
@@ -23,13 +30,18 @@ int32_t mapFrameStatus(uint32_t st)
 
 [shader("compute")]
 [numthreads(64, 1, 1)]
-void main(StructuredBuffer<uint32_t> inChunkStatus,
+void main(StructuredBuffer<zstdgpu_Counters> inCounters,
+          RWStructuredBuffer<int32_t> inoutCallStatus,
+          StructuredBuffer<uint32_t> inChunkStatus,
           StructuredBuffer<uint32_t> inFrameStatus,
           StructuredBuffer<uint2> inChunkRanges,
           RWStructuredBuffer<int32_t> inoutDevErr,
           uint32_t count,
           uint32_t mode,
           uint32_t framesPerChunk,
+          uint32_t checkCounters,
+          uint32_t litCapacity,
+          uint32_t seqCapacity,
           uint32_t tgOffset,
           uint2 groupId2 : SV_GroupID, uint32_t t : SV_GroupThreadID)
 {
@@ -38,7 +50,25 @@ void main(StructuredBuffer<uint32_t> inChunkStatus,
         return;
 
     int32_t err = 0;
-    if (mode == 0u)
+    // nested ifs, not &&: the buffers bound in the other modes hold one element
+    bool retry = false;
+    if (checkCounters != 0u)
+    {
+        const zstdgpu_Counters c = inCounters[0];
+        retry = (c.Frames_RequestTooLarge & 2u) != 0u ||
+                c.HUF_Streams_DecodedBytes > litCapacity ||
+                c.Seq_Streams_DecodedItems > seqCapacity;
+    }
+    if (!retry && (mode == 0u || mode == 2u))
+    {
+        if (inChunkStatus[i] == 2u)
+            retry = true;
+    }
+    if (retry)
+    {
+        err = -9; // SBZ_ERR_RETRY
+    }
+    else if (mode == 0u)
     {
         if (inChunkStatus[i] != 0u)
             err = -5;
@@ -81,4 +111,6 @@ void main(StructuredBuffer<uint32_t> inChunkStatus,
         }
     }
     inoutDevErr[i] = err;
+    if (err != 0)
+        InterlockedMin(inoutCallStatus[0], err);
 }

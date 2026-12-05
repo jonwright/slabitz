@@ -77,6 +77,8 @@ typedef struct sbz_cuda {
     CUstream own_stream; /* backend's own non-blocking stream */
     CUevent done_ev;     /* event recorded at end of each public API call */
     int has_done_ev;
+    CUevent slot_ev[SBZ_SLOT_EVENTS]; /* T25: staging-slot events (record_slot) */
+    int has_slot_ev[SBZ_SLOT_EVENTS];
     uint64_t n_allocs;
     char kernel_dir[1024];
     CUmodule mod[SBZK_COUNT];
@@ -337,6 +339,9 @@ static void cuda_destroy(sbz_backend *be)
                 c->cu.ModuleUnload(c->mod[k]);
         if (c->done_ev)
             c->cu.EventDestroy(c->done_ev);
+        for (k = 0; k < SBZ_SLOT_EVENTS; ++k)
+            if (c->slot_ev[k])
+                c->cu.EventDestroy(c->slot_ev[k]);
         if (c->own_stream)
             c->cu.StreamDestroy(c->own_stream);
         if (c->own_ctx) {
@@ -513,8 +518,12 @@ static int load_kernel(sbz_cuda *c, int k)
         return SBZ_ERR_KERNEL;
     }
     if (CU(c->cu.ModuleGetFunction(&c->fn[k], c->mod[k], sbz_kernel_table[k].entry),
-           "cuModuleGetFunction"))
+           "cuModuleGetFunction")) {
+        c->cu.ModuleUnload(c->mod[k]); /* T25 (1.10): do not leak the module */
+        c->mod[k] = NULL;
+        c->fn[k] = NULL;
         return SBZ_ERR_KERNEL;
+    }
     return SBZ_OK;
 }
 
@@ -619,6 +628,34 @@ static int cuda_sync_done(sbz_backend *be)
     return CU(c->cu.EventSynchronize(c->done_ev), "cuEventSynchronize");
 }
 
+static int cuda_record_slot(sbz_backend *be, int slot)
+{
+    sbz_cuda *c = (sbz_cuda *)be;
+    if (slot < 0 || slot >= SBZ_SLOT_EVENTS)
+        return SBZ_ERR_ARGS;
+    if (make_current(c))
+        return SBZ_ERR_BACKEND;
+    if (!c->slot_ev[slot] &&
+        CU(c->cu.EventCreate(&c->slot_ev[slot], 2 /* CU_EVENT_DISABLE_TIMING */), "cuEventCreate"))
+        return SBZ_ERR_BACKEND;
+    if (CU(c->cu.EventRecord(c->slot_ev[slot], c->stream), "cuEventRecord"))
+        return SBZ_ERR_BACKEND;
+    c->has_slot_ev[slot] = 1;
+    return SBZ_OK;
+}
+
+static int cuda_sync_slot(sbz_backend *be, int slot)
+{
+    sbz_cuda *c = (sbz_cuda *)be;
+    if (slot < 0 || slot >= SBZ_SLOT_EVENTS)
+        return SBZ_ERR_ARGS;
+    if (!c->has_slot_ev[slot])
+        return SBZ_OK;
+    if (make_current(c))
+        return SBZ_ERR_BACKEND;
+    return CU(c->cu.EventSynchronize(c->slot_ev[slot]), "cuEventSynchronize");
+}
+
 static uint64_t cuda_alloc_count(sbz_backend *be)
 {
     sbz_cuda *c = (sbz_cuda *)be;
@@ -629,7 +666,7 @@ static const sbz_backend_ops cuda_ops = {
     cuda_destroy, cuda_alloc, cuda_free, cuda_upload, cuda_download,
     cuda_fill32, cuda_launch, cuda_sync, cuda_host_alloc, cuda_host_free,
     cuda_set_stream, cuda_wait_prev, cuda_record_done, cuda_query_done,
-    cuda_sync_done, cuda_alloc_count,
+    cuda_sync_done, cuda_alloc_count, cuda_record_slot, cuda_sync_slot,
 };
 
 /* The kernel directory must hold the kernel set this library was generated

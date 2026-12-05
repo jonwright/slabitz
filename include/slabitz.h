@@ -4,7 +4,25 @@
  * (CUstream as void *, NULL = legacy default stream). Decode calls queue
  * work on the caller's stream without synchronizing, write per-chunk or
  * per-frame status into dev_err (int32_t[n], 0 = ok), and order scratch
- * reuse across calls on one context with CUDA events.
+ * reuse across calls on one context with CUDA events. The calls of one
+ * context run one after another on the GPU, in the order they were made.
+ *
+ * Several calls may be queued before one sbz_ctx_wait. Until that wait returns:
+ *   - host_src and dev_src of every queued decode call must stay valid and
+ *     unchanged (uploads from pinned host memory run after the call returns,
+ *     and the wait may decode a call again from its inputs). The chunk and
+ *     frame lists are copied: they may be reused when the call returns.
+ *   - dev_dst and dev_err must stay allocated.
+ * A zstd call whose scratch capacities were too small is skipped on the GPU:
+ * every dev_err entry of the call reads SBZ_ERR_RETRY, so work queued behind
+ * it can tell. sbz_ctx_wait then decodes it again (synchronously) and rewrites
+ * its dev_dst and dev_err. The capacities grow from what each call needed, so
+ * this happens at most a few times per context.
+ *
+ * Device input (dev_src) is read up to 64 bytes past the end of the last chunk
+ * by the zstd decoder (literal copies read ahead; the values are not used):
+ * allocate dev_src with at least 64 bytes behind the input. The library's own
+ * upload buffers have this slack.
  */
 #ifndef SLABITZ_H
 #define SLABITZ_H
@@ -38,7 +56,10 @@ enum {
     SBZ_ERR_LIMIT = -6,       /* input or output exceeds decoder limits */
     SBZ_ERR_UNSUPPORTED = -7, /* valid zstd feature not supported (dictionary,
                                * window >= 2^29, or missing content size) */
-    SBZ_ERR_BUSY = -8         /* non-blocking query: GPU work still in flight */
+    SBZ_ERR_BUSY = -8,        /* non-blocking query: GPU work still in flight */
+    SBZ_ERR_RETRY = -9        /* in dev_err only: not decoded yet, scratch too small
+                               * (or a chunk the device walk cannot take); the
+                               * next sbz_ctx_wait decodes it */
 };
 
 /* Compression codec for bitshuffle chunk decoders. */
@@ -109,7 +130,8 @@ SBZ_API int sbz_bshuf_decode_device(sbz_ctx *ctx, int codec,
 /* Decode n bitshuffle chunks using host_src for the header/block walk.
  * If dev_src != 0, the compressed bytes are already on the device (or queued
  * on `stream`); if dev_src == 0, the library uploads host_src on `stream`.
- * host_src is read only during this call. */
+ * host_src (and dev_src) must stay valid and unchanged until sbz_ctx_wait
+ * returns (see the top of this file). */
 SBZ_API int sbz_bshuf_decode(sbz_ctx *ctx, int codec, uint32_t elem_size,
                              const void *host_src, uint64_t dev_src,
                              const sbz_chunk *chunks, uint32_t n,
@@ -126,8 +148,10 @@ SBZ_API int sbz_zstd_decode(sbz_ctx *ctx, const void *host_src,
                             uint64_t dev_dst, uint64_t dst_capacity,
                             uint64_t dev_err, void *stream);
 
-/* Wait for the last queued call on ctx, check zstd capacities / chunk
- * status, and replay on the slow path if needed. Returns SBZ_OK or error. */
+/* Wait for every call queued on ctx since the last wait. Checks each decode
+ * call, decodes again any call marked SBZ_ERR_RETRY, and returns SBZ_OK or the
+ * first error (the message names the call: 0 = first queued since the wait).
+ * For encodes, SBZ_ERR_LIMIT if any queued encode overflowed dst_capacity. */
 SBZ_API int sbz_ctx_wait(sbz_ctx *ctx);
 
 /* Non-blocking check: returns SBZ_ERR_BUSY if GPU work is still running,
