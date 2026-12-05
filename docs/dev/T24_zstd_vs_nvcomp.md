@@ -1,6 +1,6 @@
 # T24: Why nvCOMP zstd is faster, and one fused-kernel test
 
-Status: todo (planning note, nothing run yet)
+Status: Part 1 done (report `docs/dev/reports/T24.md`); Part 2 not started
 Executor: Claude
 Depends on: T03 (gate); background in `T20` and `T21d` reports (archive)
 Branch: `t24-zstd-vs-nvcomp`
@@ -85,7 +85,7 @@ unfused path still passes when forced.
 
 - nvCOMP is internal-use only. Do not bundle it in the MIT wheel. Keep
   harness imports optional (`SLABITZ_NVCOMP_PATH`).
-- The harness changes in `wt/nvcomp-decode/bench/` are uncommitted. Commit
-  them first, or this task cannot be reproduced.
+- The harness is committed on this branch (`bench/nvcomp_decode.py`,
+  `bench/t24_part1.py`, `bench/t24_part1.sbatch`).
 - Untested alternative: T20 approach 1 (block waves) for single-frame
   latency, ceiling about 2x on mask0 cells only.
