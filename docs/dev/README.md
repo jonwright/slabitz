@@ -15,7 +15,7 @@ and summarized in `docs/history.md`.
 | T05 | [Portable kernels and old cards re-check](T05_old_cards.md) | worker + user (hardware) | T01 | in-progress (L40S, sm_61, sm_35 TITAN Black done; sm_50 GTX 960M pending) |
 | T21 | [Other decoder performance items](T21_perf_other.md) | Claude | T03 | optional/deferred (`T21d`/`e`/`f` merged; remaining items 1/2/3/7 not started) |
 | T11b | [GPU faults on corrupt Huffman, FSE and sequence data](T11b_gpu_faults_corrupt_blocks.md) | Claude | T11, T09 | deferred (11 faults in 2008 corrupt inputs; v1 hard limit: do not decode untrusted data) |
-| T24 | [Why nvCOMP zstd is faster; fused-kernel test](T24_zstd_vs_nvcomp.md) | Claude | T03 | Done, awaiting review: gap was per-sequence cost in `ExecuteSequences`; batched rewrite 1.18-2.19x on it, ceo2 u16 mask0 decode -36 %, gate pass (`reports/T24.md`) |
+| T24 | [Why nvCOMP zstd is faster; fused-kernel test](T24_zstd_vs_nvcomp.md) | Claude | T03 | Done, awaiting review: gap was per-sequence cost in `ExecuteSequences`; batched rewrite 1.18-2.19x on it, ceo2 u16 mask0 decode -36 %, gate pass; unshuffle fused into ExecuteSequences for blocks <= 32 KiB (decode 1.07-1.16x at 8 KiB, no gain at 248 KiB) (`reports/T24.md`) |
 | T10p2 | Plain `.zst` streams without `Frame_Content_Size` (bitshuffle chunks already work) | Claude | T09 | deferred |
 
 ## Minor debugging & polish items

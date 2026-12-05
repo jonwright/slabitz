@@ -185,6 +185,9 @@ SBZ_API int sbz_dctx_counters(const sbz_dctx *dc, sbz_counters *out);
  * decoded by the fused Lz4DecodeUnshuffle kernel (fused) and how many by
  * Lz4DecodeBlocks + the separate unshuffle (unfused). */
 SBZ_API int sbz_dctx_lz4_blocks(const sbz_dctx *dc, uint32_t *fused, uint32_t *unfused);
+/* T24: how many zstd frames of the last bitshuffle-zstd call were unshuffled inside
+ * ExecuteSequences (0 with SLABITZ_ZSTD_FUSED=0). Debug/tests. */
+SBZ_API int sbz_dctx_zstd_fused_frames(const sbz_dctx *dc, uint32_t *frames);
 
 /* Debug hook: copies device buffer `name` (DS resource name, e.g.
  * "BlocksCMPRefs") into dst. *bytes_inout: capacity in, bytes written out.

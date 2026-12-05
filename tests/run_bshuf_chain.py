@@ -58,6 +58,7 @@ def load():
     lib.sbz_dctx_error.argtypes = [ct.c_void_p]
     lib.sbz_dctx_bshuf_decompress.argtypes = [ct.c_void_p, ct.c_char_p, ct.c_size_t,
                                              ct.POINTER(Span), ct.c_uint32, ct.c_uint32]
+    lib.sbz_dctx_zstd_fused_frames.argtypes = [ct.c_void_p, ct.POINTER(ct.c_uint32)]
     lib.sbz_dctx_read_buffer.argtypes = [ct.c_void_p, ct.c_char_p, ct.c_void_p,
                                         ct.POINTER(ct.c_size_t)]
     lib.sbz_dctx_bshuf_decompress_async.argtypes = lib.sbz_dctx_bshuf_decompress.argtypes
@@ -128,6 +129,52 @@ MULTI_DTYPES = {"uint8": ct.c_uint8, "uint16": ct.c_uint16, "uint32": ct.c_uint3
                 "uint64": ct.c_uint64}
 
 
+ZSTD_FUSED_MAX_BLOCK = 32768  # src/sbz_chain.c SBZ_ZSTD_FUSED_MAX_BLOCK
+
+
+def fused_mode():
+    """T24: SLABITZ_ZSTD_FUSED as this process runs it: 1 (default) unshuffle inside
+    ExecuteSequences for blocks up to 32 KiB, 2 for every eligible block, 0 never."""
+    v = os.environ.get("SLABITZ_ZSTD_FUSED", "1")
+    return 0 if v == "0" else (2 if v == "2" else 1)
+
+
+def expect_fused(raw_chunks, e):
+    """T24: how many zstd frames of these chunks the fused path unshuffles inside
+    ExecuteSequences: blocks (full or last) with e in {1,2,4} and a nonzero element
+    count divisible by 32, at most 32 KiB unless SLABITZ_ZSTD_FUSED=2. With
+    SLABITZ_ZSTD_FUSED=0 the answer is 0."""
+    mode = fused_mode()
+    if not mode or e not in (1, 2, 4):
+        return 0
+
+    def ok(elems):
+        return elems > 0 and elems % 32 == 0 and (mode == 2 or elems * e <= ZSTD_FUSED_MAX_BLOCK)
+    n = 0
+    for r in raw_chunks:
+        total = struct.unpack(">Q", r[0:8])[0] // e
+        bs = struct.unpack(">I", r[8:12])[0] // e
+        if bs == 0:
+            continue
+        rem = total % bs
+        last = rem - rem % 8
+        n += (total // bs) * (1 if ok(bs) else 0)
+        n += 1 if ok(last) else 0
+    return n
+
+
+def check_fused(lib, dc, raw_chunks, e, label):
+    """T24: the last call unshuffled exactly the expected frames inside ExecuteSequences."""
+    got = ct.c_uint32()
+    lib.sbz_dctx_zstd_fused_frames(dc, ct.byref(got))
+    want = expect_fused(raw_chunks, e)
+    if got.value != want:
+        print("FAIL %s: fused frames %d, want %d (SLABITZ_ZSTD_FUSED=%d)"
+              % (label, got.value, want, fused_mode()))
+        return False
+    return True
+
+
 def buf_eq(got, want):
     """BshufOutput is a raw buffer padded to 4 bytes; compare the real bytes."""
     return len(got) >= len(want) and got[:len(want)] == want
@@ -159,14 +206,16 @@ def run_one(name):
             if not buf_eq(got, ref):
                 print("FAIL %s: mismatch (got %d want %d bytes)" % (name, len(got), len(ref)))
                 return 1
+            if not check_fused(lib, dc, raw, e, name):
+                return 1
             # corrupt: wrong elemSize on the same context (must stay usable)
             rc1 = decode(lib, dc, raw, 3 if e != 3 else 5)
             rc2 = decode(lib, dc, raw, e)
             if rc1 == 0 or rc2 != 0:
                 print("FAIL %s: corrupt/wrong-elem rc=%d,%d (want !=0, 0)" % (name, rc1, rc2))
                 return 1
-            print("ok   %s (e=%d, chunks=%d, out %d B, matches h5py)"
-                  % (name, e, len(raw), len(ref)))
+            print("ok   %s (e=%d, chunks=%d, out %d B, matches h5py; zstd fused=%d, %d fused "
+                  "frames)" % (name, e, len(raw), len(ref), fused_mode(), expect_fused(raw, e)))
             return 0
         finally:
             lib.sbz_dctx_destroy(dc)
@@ -202,14 +251,17 @@ def run_multi(name):
             if not buf_eq(got, want):
                 print("FAIL %s: multi mismatch (got %d want %d bytes)" % (name, len(got), len(want)))
                 return 1
+            if not check_fused(lib, dc, raws, e, name):
+                return 1
             # one chunk per call, each must match its own dataset
             for i, (r, ref) in enumerate(zip(raws, refs)):
                 rc = decode(lib, dc, [r], e)
                 if rc != 0 or not buf_eq(read_buf(lib, dc, "BshufOutput"), ref):
                     print("FAIL %s: single chunk %d rc=%d" % (name, i, rc))
                     return 1
-            print("ok   %s (e=%d, %d chunks in one call, out %d B, matches h5py)"
-                  % (name, e, len(raws), len(want)))
+            print("ok   %s (e=%d, %d chunks in one call, out %d B, matches h5py; zstd fused=%d, "
+                  "%d fused frames)" % (name, e, len(raws), len(want), fused_mode(),
+                                        expect_fused(raws, e)))
             return 0
         finally:
             lib.sbz_dctx_destroy(dc)
@@ -313,6 +365,8 @@ def run_h5(path, frames):
             if not buf_eq(read_buf(lib, dc, "BshufOutput"), want):
                 print("FAIL h5 %s: mismatch in first %d chunks" % (path, len(raw)))
                 return 1
+            if not check_fused(lib, dc, raw, e, "h5 " + os.path.basename(path)):
+                return 1
             t0 = time.monotonic()
             rc = decode(lib, dc, raw, e)
             dt = time.monotonic() - t0
@@ -320,8 +374,9 @@ def run_h5(path, frames):
                 print("FAIL h5 %s: timed rc=%d: %s" % (path, rc, lib.sbz_dctx_error(dc).decode()))
                 return 1
             gbs = (nout / dt) / 1e9
-            print("ok   h5 %s: %d chunks (%d B compared) decoded in %.4f s (%.2f GB/s)"
-                  % (os.path.basename(path), len(raw), nout, dt, gbs))
+            print("ok   h5 %s: %d chunks (%d B compared) decoded in %.4f s (%.2f GB/s); zstd "
+                  "fused=%d, %d fused frames" % (os.path.basename(path), len(raw), nout, dt, gbs,
+                                                fused_mode(), expect_fused(raw, e)))
             return 0
         finally:
             lib.sbz_dctx_destroy(dc)
@@ -435,19 +490,24 @@ def main():
         return run_nofcs(argv[1])
     subprocess.run(["make", "-s", "-C", ROOT], check=True)
     bad = 0
-    for name, *_ in SPECS:
+    # T24: every decode case runs with the unshuffle fused into ExecuteSequences (=1, the
+    # default: blocks up to 32 KiB; =2: every eligible block, so the fused code also runs on
+    # 248/256 KiB blocks) and with the separate unshuffle kernels (=0, the oracle); all
+    # must match h5py.
+    def sub(args, label, mode):
+        env = dict(os.environ)
+        env["SLABITZ_ZSTD_FUSED"] = str(mode)
         try:
-            r = subprocess.run([sys.executable, __file__, "--one", name], timeout=TIMEOUT)
-            bad += r.returncode != 0
+            r = subprocess.run([sys.executable, __file__] + args, timeout=TIMEOUT, env=env)
+            return 1 if r.returncode != 0 else 0
         except subprocess.TimeoutExpired:
-            print("FAIL %s: timeout (%ds) -- GPU hang?" % (name, TIMEOUT))
-            bad += 1
-    try:
-        r = subprocess.run([sys.executable, __file__, "--multi", MULTI[0]], timeout=TIMEOUT)
-        bad += r.returncode != 0
-    except subprocess.TimeoutExpired:
-        print("FAIL %s: timeout (%ds) -- GPU hang?" % (MULTI[0], TIMEOUT))
-        bad += 1
+            print("FAIL %s (SLABITZ_ZSTD_FUSED=%d): timeout (%ds) -- GPU hang?"
+                  % (label, mode, TIMEOUT))
+            return 1
+    for mode in (1, 2, 0):
+        for name, _a, _b, _c, _d, _e in SPECS:
+            bad += sub(["--one", name], name, mode)
+        bad += sub(["--multi", MULTI[0]], MULTI[0], mode)
     for case in ("trunc", "flip", "badblock0"):
         try:
             r = subprocess.run([sys.executable, __file__, "--corrupt", case], timeout=TIMEOUT)
@@ -471,13 +531,8 @@ def main():
         else:
             bad += data_required(path)  # T02: REQUIRE_DATA turns the skip into a failure
     for path in paths:
-        try:
-            r = subprocess.run([sys.executable, __file__, "--h5", path, "--frames", "16"],
-                               timeout=TIMEOUT)
-            bad += r.returncode != 0
-        except subprocess.TimeoutExpired:
-            print("FAIL h5 %s: timeout (%ds) -- GPU hang?" % (path, TIMEOUT))
-            bad += 1
+        for mode in (1, 2, 0):
+            bad += sub(["--h5", path, "--frames", "16"], "h5 " + path, mode)
     print("%s: %d case(s) failed" % ("FAIL" if bad else "PASS", bad))
     return 1 if bad else 0
 

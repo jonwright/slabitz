@@ -317,6 +317,11 @@ static const sbz_kparam sbz_kparams_ExecuteSequences[] = {
     { "inCompressedBlocks", 0, 16, 0 },
     { "litCapacity", 2, 4, 0 },
     { "seqCapacity", 2, 4, 0 },
+    { "inoutBshufOutput", 0, 1, 1 },
+    { "inoutBshufOutput32", 0, 4, 1 },
+    { "inoutBshufOutput16", 0, 16, 1 },
+    { "inFrameUnshuffle", 0, 16, 0 },
+    { "unshuffleElemSize", 2, 4, 0 },
 };
 static const sbz_kparam sbz_kparams_BitUnshuffleSlow[] = {
     { "inUnCompressedFramesData", 0, 1, 0 },
@@ -498,7 +503,7 @@ static const sbz_kinfo sbz_kernel_table[SBZK_COUNT] = {
     { "DecompressSequencesMultiStream", "seqms/seqms.cubin", "main_0", 32, 21, sbz_kparams_DecompressSequencesMultiStream },
     { "FinaliseSequenceOffsets", "fso/fso.cubin", "main_0", 256, 13, sbz_kparams_FinaliseSequenceOffsets },
     { "CheckSequenceOffsets", "cso/cso.cubin", "main_0", 256, 13, sbz_kparams_CheckSequenceOffsets },
-    { "ExecuteSequences", "exec/exec.cubin", "main_0", 32, 17, sbz_kparams_ExecuteSequences },
+    { "ExecuteSequences", "exec/exec.cubin", "main_0", 32, 22, sbz_kparams_ExecuteSequences },
     { "BitUnshuffleSlow", "unshuf/unshuf.cubin", "main_0", 256, 7, sbz_kparams_BitUnshuffleSlow },
     { "BitUnshuffleWarp", "unshufw/unshufw.cubin", "main_0", 256, 10, sbz_kparams_BitUnshuffleWarp },
     { "Lz4DecodeBlocks", "lz4/lz4.cubin", "main_0", 32, 6, sbz_kparams_Lz4DecodeBlocks },
@@ -515,6 +520,6 @@ static const sbz_kinfo sbz_kernel_table[SBZK_COUNT] = {
 
 /* Build ID of the kernel set this library was generated with; a kernel
  * directory must carry the same ID in its sbz_kernels.id file. */
-#define SBZ_KERNELS_ID "a03cdb63e0ada145"
+#define SBZ_KERNELS_ID "3a248c73185ee21f"
 
 #endif /* SBZ_KERNELS_GEN_H */

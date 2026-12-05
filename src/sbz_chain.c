@@ -45,6 +45,11 @@ static uint32_t lookback_count(uint32_t n) { return TG_COUNT(n, DS_WAVE_SIZE_MIN
 /* Phase 3 step 2: the fused LZ4 decode+unshuffle kernel's groupshared tile size
  * (kernels/Lz4DecodeUnshuffle.slang); full blocks bigger than this go unfused. */
 #define SBZ_LZ4_FUSED_MAX_BLOCK 8192u
+/* T24: bitshuffle-zstd blocks up to this many bytes are unshuffled inside ExecuteSequences
+ * (SLABITZ_ZSTD_FUSED=1, default). Measured on the L40S (docs/dev/reports/T24.md): 1.03-1.14x
+ * at 8-32 KiB, mixed at 64 KiB, slower (to 0.83x) from 128 KiB, where one warp's serial
+ * unshuffle of its frame is longer than the separate, GPU-wide pass. */
+#define SBZ_ZSTD_FUSED_MAX_BLOCK 32768u
 
 /* FSE table data layout (zstdgpu_structs.h). The FseElems array is laid out as:
  * [256 RLE tables][cmp * HufW][cmp * LLen][cmp * Offs][cmp * MLen][LLen][Offs][MLen],
@@ -166,6 +171,9 @@ static const int32_t kFseProbsDefault[DS_FSE_DEFAULT_PROB_COUNT_LLEN + DS_FSE_DE
     X(GzLz4Status, 4, 0)                                                           \
     /* batched unshuffle (Phase 3 step 3): uint2 {inByteOffset, outByteOffset} */   \
     X(GzUnshuffleRef, 8, 0)                                                        \
+    /* T24: unshuffle fused into ExecuteSequences, per zstd frame:                  \
+     * uint4 {inByteOffset, outByteOffset, blockElems (0: not fused), 0} */         \
+    X(FrameUnshuffle, 16, 0)                                                       \
     /* P4 step 2c: bitshuffle chunk spans {offs, size} for the device chunk walk */ \
     X(ChunkSpans, 8, 0)                                                            \
     /* P4 step 3: per-chunk frame ranges {start, count} and caller dev_err */      \
@@ -218,6 +226,14 @@ struct sbz_dctx {
     int stage_done; /* last completed stage, -1 none */
     int lz4_fused;  /* 1: fused LZ4 decode+unshuffle kernel (default); 0: SLABITZ_LZ4_FUSED=0 */
     uint32_t lz4_fused_blocks, lz4_unfused_blocks; /* last bslz4 call's split (debug/tests) */
+    /* T24: bitshuffle-zstd frames unshuffled inside ExecuteSequences: 1 (default) blocks up
+     * to SBZ_ZSTD_FUSED_MAX_BLOCK bytes; 2 (SLABITZ_ZSTD_FUSED=2, tests) every eligible
+     * block; 0 (SLABITZ_ZSTD_FUSED=0) none, the separate unshuffle kernels. unsh_elem: the element size
+     * passed to ExecuteSequences for the call being queued (0: no fused unshuffle, every
+     * plain zstd call); zstd_fused_frames: last bitshuffle-zstd call's fused frames. */
+    int zstd_fused;
+    uint32_t unsh_elem;
+    uint32_t zstd_fused_frames;
     /* P4 step 2a: a bslz4 call queued by sbz_dctx_bslz4_decompress_async and not yet
      * waited for; its per-chunk status (GzLz4Status, pending_nchunks entries) is
      * still on the device and is checked by sbz_dctx_wait. */
@@ -1237,9 +1253,17 @@ static int stage2(sbz_dctx *dc)
 
     /* [Execute Sequences] (one threadgroup per frame). */
     {
+        /* T24: unshuffleElemSize != 0 only for a bitshuffle-zstd call (bshuf_common set
+         * up FrameUnshuffle and sized BshufOutput); the kernel then unshuffles each
+         * frame of FrameUnshuffle with a nonzero element count into BshufOutput. */
         const sbz_bind b[] = { { "inoutUnCompressedFramesData32", B_UnCompressedFramesData },
-                               { "inoutUnCompressedFramesData16", B_UnCompressedFramesData } };
-        const sbz_scalar s[] = { { "litCapacity", cntLit }, { "seqCapacity", cntSeq } };
+                               { "inoutUnCompressedFramesData16", B_UnCompressedFramesData },
+                               { "inoutBshufOutput", B_BshufOutput },
+                               { "inoutBshufOutput32", B_BshufOutput },
+                               { "inoutBshufOutput16", B_BshufOutput },
+                               { "inFrameUnshuffle", B_FrameUnshuffle } };
+        const sbz_scalar s[] = { { "litCapacity", cntLit }, { "seqCapacity", cntSeq },
+                                 { "unshuffleElemSize", dc->unsh_elem } };
         TRY(launch(dc, SBZK_ExecuteSequences, nf, b, NB(b), s, NB(s)));
     }
     if (getenv("SLABITZ_DEBUG_SYNC")) BE_TRY(dc->be->ops->sync(dc->be), "chk:Execute");
@@ -1292,6 +1316,11 @@ sbz_dctx *sbz_dctx_create(sbz_backend *be, int own_backend)
     dc->lz4_fused = 1;
     if (getenv("SLABITZ_LZ4_FUSED") && atoi(getenv("SLABITZ_LZ4_FUSED")) == 0)
         dc->lz4_fused = 0;
+    dc->zstd_fused = 1;
+    if (getenv("SLABITZ_ZSTD_FUSED")) {
+        const int m = atoi(getenv("SLABITZ_ZSTD_FUSED"));
+        dc->zstd_fused = m == 0 ? 0 : (m == 2 ? 2 : 1);
+    }
     return dc;
 }
 
@@ -1610,6 +1639,64 @@ static int bshuf_chunk_full_fused(sbz_dctx *dc, uint32_t elemSize, uint32_t bloc
     return 1;
 }
 
+/* T24: whether a bitshuffle-zstd block of `blockElems` elements is unshuffled inside
+ * ExecuteSequences (its group, after executing the frame): the BitUnshuffleWarp cases, up
+ * to SBZ_ZSTD_FUSED_MAX_BLOCK bytes unless SLABITZ_ZSTD_FUSED=2. */
+static int zstd_block_fused(const sbz_dctx *dc, uint32_t elemSize, uint32_t blockElems)
+{
+    if (!dc->zstd_fused)
+        return 0;
+    if (!(elemSize == 1u || elemSize == 2u || elemSize == 4u) || blockElems == 0u ||
+        blockElems % 32u != 0u)
+        return 0;
+    return dc->zstd_fused == 2 || (uint64_t)blockElems * elemSize <= SBZ_ZSTD_FUSED_MAX_BLOCK;
+}
+
+/* T24: the per-frame table of the fused zstd unshuffle, in frame order (chunk by chunk,
+ * block by block, as the frames are decoded into UnCompressedFramesData). Uploads it,
+ * sets dc->unsh_elem and returns in *any whether a frame is fused. */
+static int zstd_fused_table(sbz_dctx *dc, const sbz_bshuf_chunk *ci, uint32_t nchunks,
+                            uint32_t elemSize, uint64_t nframes, int *any)
+{
+    uint32_t *t;
+    uint32_t c, k, fi = 0, nfused = 0;
+    *any = 0;
+    dc->unsh_elem = 0;
+    dc->zstd_fused_frames = 0;
+    if (!dc->zstd_fused || nframes == 0 || nframes > 0xFFFFFFFFull)
+        return SBZ_OK;
+    t = (uint32_t *)calloc((size_t)nframes, 16u);
+    if (!t)
+        return fail(dc, SBZ_ERR_NOMEM, "fused unshuffle table");
+    for (c = 0; c < nchunks; ++c) {
+        const uint32_t nb = ci[c].nfull + (ci[c].lastElems ? 1u : 0u);
+        const uint64_t step = (uint64_t)ci[c].blockElems * elemSize;
+        for (k = 0; k < nb && fi < nframes; ++k, ++fi) {
+            const uint32_t elems = k < ci[c].nfull ? ci[c].blockElems : ci[c].lastElems;
+            if (!zstd_block_fused(dc, elemSize, elems))
+                continue;
+            t[4u * fi] = (uint32_t)(ci[c].inOffs + k * step);
+            t[4u * fi + 1u] = (uint32_t)(ci[c].outOffs + k * step);
+            t[4u * fi + 2u] = elems;
+            ++nfused;
+        }
+    }
+    if (nfused > 0) {
+        int rc = buf_size(dc, B_FrameUnshuffle, nframes);
+        if (rc == SBZ_OK)
+            rc = upload_staged(dc, dc->buf[B_FrameUnshuffle].ptr, t, (size_t)nframes * 16u);
+        if (rc != SBZ_OK) {
+            free(t);
+            return be_fail(dc, rc, "upload fused unshuffle table");
+        }
+        dc->unsh_elem = elemSize;
+        dc->zstd_fused_frames = nfused;
+        *any = 1;
+    }
+    free(t);
+    return SBZ_OK;
+}
+
 /* ---- batched unshuffle (Phase 3, step 3) ----
  * The unshuffle kernels take a block table (uint2 {inByteOffset, outByteOffset} per
  * block). All blocks of a call are collected into buckets keyed by
@@ -1701,12 +1788,13 @@ static int bshuf_bucket_add(sbz_dctx *dc, sbz_unsh_set *set, uint32_t elemSize,
     return SBZ_OK;
 }
 
-/* Collect one chunk's unshuffle parts into the buckets: its full blocks (unless the
- * fused kernel already handled them, `fullFused`) and its partial last block. */
+/* Collect one chunk's unshuffle parts into the buckets: its full blocks (unless a
+ * fused kernel handles them, `fullFused`) and its partial last block (unless
+ * `lastFused`: only the zstd path fuses a last block). */
 static int bshuf_unshuffle_collect(sbz_dctx *dc, sbz_unsh_set *set,
                                    uint32_t blockElems, uint32_t nfull, uint32_t lastElems,
                                    uint32_t elemSize, uint32_t inOff, uint32_t outOff,
-                                   uint32_t fullFused)
+                                   uint32_t fullFused, uint32_t lastFused)
 {
     uint32_t b;
     if (nfull > 0 && !fullFused) {
@@ -1715,7 +1803,7 @@ static int bshuf_unshuffle_collect(sbz_dctx *dc, sbz_unsh_set *set,
             TRY(bshuf_bucket_add(dc, set, elemSize, blockElems, inOff + b * step,
                                  outOff + b * step));
     }
-    if (lastElems > 0) {
+    if (lastElems > 0 && !lastFused) {
         const uint32_t step = (uint32_t)((uint64_t)nfull * blockElems * elemSize);
         TRY(bshuf_bucket_add(dc, set, elemSize, lastElems, inOff + step, outOff + step));
     }
@@ -2112,6 +2200,7 @@ static int bshuf_common(sbz_dctx *dc, const void *src, size_t srcSize,
     uint64_t totalOut = 0, reqOut = 0, decoded = 0, nblocksTot = 0;
     uint32_t i;
     int rc = SBZ_OK;
+    int zfused = 0; /* T24: some zstd frames of this call are unshuffled by ExecuteSequences */
     if (!dc || (!src && !dc->geom) || !chunks || nchunks == 0)
         return SBZ_ERR_ARGS;
     if (elemSize == 0 || elemSize > 8)
@@ -2182,7 +2271,7 @@ static int bshuf_common(sbz_dctx *dc, const void *src, size_t srcSize,
     /* staged uploads of this call: the LZ4 block tables (both together hold each
      * block once, 20 bytes) and the unshuffle tables (8 bytes per block), plus
      * UnCompressedFramesRefs (8 bytes per block) + FseProbsDefault + alignment */
-    stage_reserve(dc, (size_t)nblocksTot * (20u + 8u + 8u) + (size_t)nchunks * 8u + 512u + 64u * 16u);
+    stage_reserve(dc, (size_t)nblocksTot * (20u + 8u + 8u + 16u) + (size_t)nchunks * 8u + 512u + 64u * 16u);
     if (!lz4 && !dc->geom && dc->ext_err) {
         uint32_t *ranges = (uint32_t *)malloc((size_t)nchunks * 8u);
         uint32_t fstart = 0;
@@ -2205,12 +2294,22 @@ static int bshuf_common(sbz_dctx *dc, const void *src, size_t srcSize,
             goto out;
         }
     }
+    if (!lz4) {
+        /* T24: frames unshuffled inside ExecuteSequences need BshufOutput sized and the
+         * per-frame table on the device before the decode is queued. */
+        rc = buf_size(dc, B_BshufOutput, reqOut);
+        if (rc == SBZ_OK)
+            rc = zstd_fused_table(dc, ci, nchunks, elemSize, nblocksTot, &zfused);
+        if (rc)
+            goto out;
+    }
     if (lz4)
         rc = bshuf_decode_lz4(dc, src, srcSize, chunks, nchunks, elemSize, ci, nblocksTot,
                               decoded, reqOut, &lz4_col);
     else
         rc = bshuf_decode_zstd(dc, src, srcSize, chunks, nchunks, elemSize, ci, nblocksTot,
                               decoded, reqOut);
+    dc->unsh_elem = 0; /* only this call's ExecuteSequences launch unshuffles */
     if (rc)
         goto out;
 
@@ -2222,10 +2321,12 @@ static int bshuf_common(sbz_dctx *dc, const void *src, size_t srcSize,
         const sbz_devptr dst_base = dc->ext_dst ? dc->ext_dst : dc->buf[B_BshufOutput].ptr;
         sbz_unsh_set set = { NULL, 0, 0, 0 };
         for (i = 0; i < nchunks; ++i) {
-            const uint32_t fused = (lz4 && bshuf_chunk_full_fused(dc, elemSize, ci[i].blockElems));
+            const uint32_t fused = lz4 ? (uint32_t)bshuf_chunk_full_fused(dc, elemSize, ci[i].blockElems)
+                                       : (uint32_t)(zfused && zstd_block_fused(dc, elemSize, ci[i].blockElems));
+            const uint32_t lastFused = !lz4 && zfused && zstd_block_fused(dc, elemSize, ci[i].lastElems);
             rc = bshuf_unshuffle_collect(dc, &set, ci[i].blockElems, ci[i].nfull,
                                          ci[i].lastElems, elemSize, (uint32_t)ci[i].inOffs,
-                                         (uint32_t)ci[i].outOffs, fused);
+                                         (uint32_t)ci[i].outOffs, fused, lastFused);
             if (rc) {
                 bshuf_set_free(&set);
                 goto out;
@@ -2267,6 +2368,7 @@ static int bshuf_common(sbz_dctx *dc, const void *src, size_t srcSize,
     dc->stage_done = 2;
 
 out:
+    dc->unsh_elem = 0;
     if (rc != SBZ_OK) { /* nothing queued is waited for after a failure */
         dc->pending = 0;
         dc->pending_zstd = 0;
@@ -2663,6 +2765,15 @@ int sbz_dctx_lz4_blocks(const sbz_dctx *dc, uint32_t *fused, uint32_t *unfused)
         *fused = dc->lz4_fused_blocks;
     if (unfused)
         *unfused = dc->lz4_unfused_blocks;
+    return SBZ_OK;
+}
+
+int sbz_dctx_zstd_fused_frames(const sbz_dctx *dc, uint32_t *frames)
+{
+    if (!dc)
+        return SBZ_ERR_ARGS;
+    if (frames)
+        *frames = dc->zstd_fused_frames;
     return SBZ_OK;
 }
 
