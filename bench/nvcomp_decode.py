@@ -33,6 +33,8 @@ import numpy as np
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, _ROOT)
 sys.path.insert(0, os.path.join(_ROOT, "bench"))
+# SBZ_T24_SLABITZ_ROOT: take the slabitz package (and its build) from another checkout, e.g. main/.
+sys.path.insert(0, os.environ.get("SBZ_T24_SLABITZ_ROOT") or _ROOT)
 _NV = os.environ.get("SLABITZ_NVCOMP_PATH") or os.path.join(
     os.environ.get("SLABITZ_DEV_ROOT", ""), "shared", "nvcomp")
 sys.path.insert(0, _NV)
@@ -186,10 +188,19 @@ def run_case(name, dt, mode, frame, nframes, reps, tools, dec, stream, lz4_bb=57
             d_out = drv.empty((nframes,) + frame.shape, frame.dtype)
             d_err = drv.empty((nframes,), np.int32)
             for _ in range(2):
+                d_out.fill(0, stream=stream)
                 dec.decode_device(d_dst, c_offs, c_lens, d_out, codec=codec, geom=geom,
                                   err=d_err, stream=stream)
                 dec.wait()
             assert (d_err.get(stream=stream) == 0).all()
+            got = d_out.get(stream=stream)
+            if os.environ.get("SBZ_T24_NOVERIFY"):  # timing experiments with deliberately wrong output
+                print("slabitz %s %s: NOT VERIFIED (SBZ_T24_NOVERIFY)" % (case, cname))
+                if os.environ.get("SBZ_T24_DUMPOUT"):
+                    np.save(os.path.join(os.environ["SBZ_T24_DUMPOUT"], case + ".npy"), got.reshape(-1)[:frame.nbytes].view(np.uint32))
+            else:
+                assert np.array_equal(got.reshape(frames.shape), frames), "slabitz mismatch %s %s" % (case, cname)
+                print("slabitz %s %s: %d B compared" % (case, cname, got.nbytes))
             walls = []
             for r in range(reps + 2):
                 with Range("slabitz|%s|%s|%d" % (case, cname, r)):

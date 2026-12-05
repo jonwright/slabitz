@@ -9,6 +9,7 @@
 #SBATCH --partition=low-gpu
 #SBATCH --gres=gpu:nvidia_l40s:1
 #SBATCH --time=01:30:00
+#SBATCH --mem=48G
 #SBATCH --job-name=t24-part1
 #SBATCH --output=t24-part1-%j.log
 set -euo pipefail

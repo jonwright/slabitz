@@ -1,6 +1,6 @@
 # T24: Why nvCOMP zstd is faster, and one fused-kernel test
 
-Status: Part 1 done (report `docs/dev/reports/T24.md`); Part 2 not started
+Status: Part 1 and Part 2 done (report `docs/dev/reports/T24.md`): batched ExecuteSequences, 1.18-2.19x on the T24 matrix at 248 KiB, gate pass, baseline refreshed; awaiting review
 Executor: Claude
 Depends on: T03 (gate); background in `T20` and `T21d` reports (archive)
 Branch: `t24-zstd-vs-nvcomp`

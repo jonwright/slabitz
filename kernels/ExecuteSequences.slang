@@ -7,6 +7,9 @@
 // CheckSequenceOffsets) are skipped.
 #include "slang_compat.h"
 
+// T24: batched sequences with a groupshared literal tile (tools/transform_ds_for_slang.py).
+#define SBZ_EXEC_TILE 1
+
 #include "zstdgpu_shaders.h"
 #include "srt_headers/zstdgpu_srt_structs.h"
 
