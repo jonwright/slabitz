@@ -397,6 +397,8 @@ static const sbz_kparam sbz_kparams_BshufWalkZstd[] = {
     { "tgOffset", 2, 4, 0 },
 };
 static const sbz_kparam sbz_kparams_FinalizeStatus[] = {
+    { "inCounters", 0, 88, 0 },
+    { "inoutCallStatus", 0, 4, 1 },
     { "inChunkStatus", 0, 4, 0 },
     { "inFrameStatus", 0, 4, 0 },
     { "inChunkRanges", 0, 8, 0 },
@@ -404,6 +406,9 @@ static const sbz_kparam sbz_kparams_FinalizeStatus[] = {
     { "count", 2, 4, 0 },
     { "mode", 2, 4, 0 },
     { "framesPerChunk", 2, 4, 0 },
+    { "checkCounters", 2, 4, 0 },
+    { "litCapacity", 2, 4, 0 },
+    { "seqCapacity", 2, 4, 0 },
     { "tgOffset", 2, 4, 0 },
 };
 static const sbz_kparam sbz_kparams_BitShuffleEncode[] = {
@@ -510,7 +515,7 @@ static const sbz_kinfo sbz_kernel_table[SBZK_COUNT] = {
     { "Lz4DecodeUnshuffle", "lz4fus/lz4fus.cubin", "main_0", 32, 9, sbz_kparams_Lz4DecodeUnshuffle },
     { "BshufWalkChunks", "bswalk/bswalk.cubin", "main_0", 32, 16, sbz_kparams_BshufWalkChunks },
     { "BshufWalkZstd", "bswalkz/bswalkz.cubin", "main_0", 32, 13, sbz_kparams_BshufWalkZstd },
-    { "FinalizeStatus", "status/status.cubin", "main_0", 64, 8, sbz_kparams_FinalizeStatus },
+    { "FinalizeStatus", "status/status.cubin", "main_0", 64, 13, sbz_kparams_FinalizeStatus },
     { "BitShuffleEncode", "bshuf_enc/bshuf_enc.cubin", "main_0", 256, 9, sbz_kparams_BitShuffleEncode },
     { "PacParse", "pacparse/pacparse.cubin", "main_0", 256, 10, sbz_kparams_PacParse },
     { "Lz4EncodeBlocks", "lz4enc/lz4enc.cubin", "main_0", 32, 11, sbz_kparams_Lz4EncodeBlocks },
@@ -520,6 +525,6 @@ static const sbz_kinfo sbz_kernel_table[SBZK_COUNT] = {
 
 /* Build ID of the kernel set this library was generated with; a kernel
  * directory must carry the same ID in its sbz_kernels.id file. */
-#define SBZ_KERNELS_ID "3a248c73185ee21f"
+#define SBZ_KERNELS_ID "5aa7d75f83d7b183"
 
 #endif /* SBZ_KERNELS_GEN_H */

@@ -154,6 +154,13 @@ static uint64_t mock_alloc_count(sbz_backend *be)
     return 0;
 }
 
+static int mock_slot(sbz_backend *be, int slot)
+{
+    (void)be;
+    (void)slot;
+    return SBZ_OK;
+}
+
 static const sbz_backend_ops kMockOps = {
     mock_destroy,
     mock_alloc,
@@ -170,7 +177,9 @@ static const sbz_backend_ops kMockOps = {
     mock_record_done,
     mock_query_done,
     mock_sync_done,
-    mock_alloc_count
+    mock_alloc_count,
+    mock_slot,
+    mock_slot
 };
 
 /* Stub required by sbz_ectx_create_cuda in sbz_encode.c */

@@ -180,9 +180,12 @@ def _alloc_on_stream(cu, shape, dtype, c_stream, stream_obj=None):
     dt = np.dtype(dtype)
     n = int(np.prod(shape_t, dtype=np.int64)) * dt.itemsize
     arr = cu.ndarray(shape_t, dt, cu._Alloc(n, c_stream))
-    if c_stream is not None and stream_obj is not None:
+    if c_stream is not None:
+        # also for a raw handle (T25): the block must not go back to the pool before
+        # the work queued on this stream is done
         arr.record_stream(c_stream)
-        arr._alloc._stream_ref = stream_obj
+        if stream_obj is not None:
+            arr._alloc._stream_ref = stream_obj
     return arr
 
 
@@ -274,18 +277,11 @@ class Decoder(object):
         self._chunks_buf = None
         self._chunks_cap = 0
 
-        self._ring_h = [None, None, None, None]
-        self._ring_cap = [0, 0, 0, 0]
-        self._ring_ev = [None, None, None, None]
-        self._ring_idx = 0
-        self._d_slab = None
-        self._d_slab_cap = 0
-        self._d_slab_ev = None
-
-        self._last_err_ptr = 0
-        self._last_err_obj = None
-        self._last_n = 0
-        self._last_stream_h = 0
+        # T25: every call queued since the last wait keeps its inputs, outputs and
+        # err array here until the wait (the C library may decode a call again from
+        # its inputs inside sbz_ctx_wait). Entries: (objects to keep, err_ptr, n).
+        self._pending = []
+        self._pinned_free = []  # page-locked upload buffers, reused after a wait
 
     @property
     def device(self):
@@ -371,9 +367,6 @@ class Decoder(object):
                 raise ValueError("err buffer (%d bytes) smaller than %d int32s" % (err_bytes, n))
 
         if n == 0:
-            self._last_err_ptr = err_ptr
-            self._last_err_obj = err
-            self._last_n = 0
             return err
 
         cbuf = self._ensure_chunks(n)
@@ -399,10 +392,7 @@ class Decoder(object):
         if rc != _lib.SBZ_OK:
             _raise_rc(rc, self._ctx_err() or "sbz_bshuf_decode_device failed")
 
-        self._last_err_ptr = err_ptr
-        self._last_err_obj = err
-        self._last_n = n
-        self._last_stream_h = stream_h
+        self._pending.append(((src, out, err), err_ptr, n))
         return err
 
     def decode(
@@ -495,15 +485,18 @@ class Decoder(object):
         offs = ends - lens
         total_bytes = int(ends[-1])
 
-        slot = self._ring_idx % 4
-        if self._ring_ev[slot] is not None:
-            cu._check(_cuEventSynchronize(self._ring_ev[slot]))
-        if total_bytes > self._ring_cap[slot]:
-            cap = max(total_bytes, self._ring_cap[slot] * 2 if self._ring_cap[slot] else 4096)
-            self._ring_h[slot] = cu.pinned(cap)
-            self._ring_cap[slot] = cap
+        # 2.1 (T25): every chunk must decode to one frame of `shape`; the output is
+        # laid out with that stride
+        for i, v in enumerate(views):
+            if v.size < 12:
+                continue
+            tot_i = struct.unpack_from(">Q", memoryview(v), 0)[0]
+            if tot_i != frame_bytes:
+                raise ValueError(
+                    "chunk %d decodes to %d bytes, not one frame of shape %s %s (%d bytes)"
+                    % (i, tot_i, frame_shape, dt.name, frame_bytes))
 
-        h_slab = self._ring_h[slot]
+        h_slab = self._take_pinned(total_bytes)
         if total_bytes > 0:
             dst_arr = np.frombuffer(h_slab, np.uint8, total_bytes)
             for v, o, l in zip(views, offs, lens):
@@ -511,27 +504,15 @@ class Decoder(object):
                 if l_i:
                     dst_arr[o_i : o_i + l_i] = v
 
-        if total_bytes > self._d_slab_cap:
-            if self._d_slab_ev is not None:
-                cu._check(_cuEventSynchronize(self._d_slab_ev))
-            d_cap = max(total_bytes, self._d_slab_cap * 2 if self._d_slab_cap else 4096)
-            self._d_slab = _alloc_on_stream(cu, (d_cap,), np.uint8, c_stream)
-            self._d_slab_cap = d_cap
-        elif self._d_slab is not None and self._d_slab_ev is not None and self._last_stream_h != stream_h:
-            cu._check(cu.cuStreamWaitEvent(c_stream, self._d_slab_ev, 0))
-
+        # this call's own device copy of the input, kept until the wait; 64 bytes of
+        # read slack behind it (include/slabitz.h)
+        d_slab = _alloc_on_stream(cu, (total_bytes + 64,), np.uint8, c_stream)
         if total_bytes > 0:
             cu._check(
                 cu.cuMemcpyHtoDAsync(
-                    self._d_slab.ptr, ctypes.addressof(h_slab), total_bytes, c_stream
+                    d_slab.ptr, ctypes.addressof(h_slab), total_bytes, c_stream
                 )
             )
-            if self._ring_ev[slot] is None:
-                ev = cu._P()
-                cu._check(cu.cuEventCreate(ctypes.byref(ev), cu.CU_EVENT_DISABLE_TIMING))
-                self._ring_ev[slot] = ev
-            cu._check(cu.cuEventRecord(self._ring_ev[slot], c_stream))
-        self._ring_idx += 1
 
         if out is None:
             out = _alloc_on_stream(cu, (n,) + frame_shape, dt, c_stream, stream_obj=stream_obj)
@@ -563,9 +544,6 @@ class Decoder(object):
             tot_i, bb_i = struct.unpack_from(">QI", memoryview(v), 0)
             if bb_i == 0:
                 bb_i = DEFAULT_BLOCK_BYTES
-            if tot_i != frame_bytes:
-                use_device_walk = False
-                break
             block_bytes_set.add(int(bb_i))
             if len(block_bytes_set) > 1:
                 use_device_walk = False
@@ -578,7 +556,7 @@ class Decoder(object):
                 self._ctx,
                 c_codec,
                 ctypes.byref(c_geom),
-                self._d_slab.ptr if self._d_slab is not None else 0,
+                d_slab.ptr,
                 c_chunks,
                 n,
                 dst_ptr,
@@ -591,17 +569,16 @@ class Decoder(object):
                 _raise_rc(rc, self._ctx_err() or "sbz_bshuf_decode_device failed")
         else:
             h_ptr = ctypes.addressof(h_slab) if total_bytes > 0 else 0
-            d_ptr = self._d_slab.ptr if self._d_slab is not None else 0
             rc = self._lib.sbz_bshuf_decode(
                 self._ctx,
                 c_codec,
                 dt.itemsize,
                 h_ptr,
-                d_ptr,
+                d_slab.ptr,
                 c_chunks,
                 n,
                 dst_ptr,
-                0,
+                frame_bytes,
                 dst_cap,
                 err_ptr,
                 c_stream,
@@ -609,16 +586,7 @@ class Decoder(object):
             if rc != _lib.SBZ_OK:
                 _raise_rc(rc, self._ctx_err() or "sbz_bshuf_decode failed")
 
-        if self._d_slab_ev is None:
-            ev = cu._P()
-            cu._check(cu.cuEventCreate(ctypes.byref(ev), cu.CU_EVENT_DISABLE_TIMING))
-            self._d_slab_ev = ev
-        cu._check(cu.cuEventRecord(self._d_slab_ev, c_stream))
-
-        self._last_err_ptr = err_ptr
-        self._last_err_obj = err
-        self._last_n = n
-        self._last_stream_h = stream_h
+        self._pending.append(((h_slab, d_slab, out, err, views), err_ptr, n))
         return out, err
 
     def encode_device(
@@ -726,10 +694,7 @@ class Decoder(object):
         if rc != _lib.SBZ_OK:
             _raise_rc(rc, self._ctx_err() or "sbz_bshuf_encode_device failed")
 
-        self._last_err_ptr = 0
-        self._last_err_obj = None
-        self._last_n = 0
-        self._last_stream_h = stream_h
+        self._pending.append(((src, dst, chunk_offs), 0, 0))
 
     def encode(self, frames, codec=ZSTD, block_bytes=None):
         """Encode a numpy array (or sequence of same-shape/dtype arrays) into bitshuffle chunk bytes."""
@@ -790,71 +755,71 @@ class Decoder(object):
         chunks = [blob[offs[i] : offs[i + 1]] for i in range(nframes)]
         return chunks[0] if single else chunks
 
+    def _take_pinned(self, nbytes):
+        """A page-locked upload buffer of at least nbytes, not used by a pending call."""
+        best = None
+        for i, b in enumerate(self._pinned_free):
+            if len(b) >= nbytes and (best is None or len(b) < len(self._pinned_free[best])):
+                best = i
+        if best is not None:
+            return self._pinned_free.pop(best)
+        return self._cu.pinned(max(int(nbytes), 4096))
+
+    def _release_pending(self):
+        """After a wait: every queued call is done; reuse the upload buffers."""
+        for keep, _ptr, _n in self._pending:
+            if keep and isinstance(keep[0], ctypes.Array):
+                self._pinned_free.append(keep[0])
+        self._pending = []
+        self._pinned_free.sort(key=len)
+        del self._pinned_free[:-4]  # keep the 4 largest
+
     def _raise_wait_error(self, rc):
         msg = self._ctx_err() or ("slabitz wait failed (rc=%d)" % rc)
-        if rc in (_lib.SBZ_ERR_CORRUPT, _lib.SBZ_ERR_UNSUPPORTED) and self._last_err_ptr and self._last_n > 0:
+        if rc in (_lib.SBZ_ERR_CORRUPT, _lib.SBZ_ERR_UNSUPPORTED, _lib.SBZ_ERR_LIMIT):
             cu = self._cu
             cu.use_device(self._dev)
-            host_err = np.empty(self._last_n, dtype=np.int32)
-            cu._check(
-                cu.cuMemcpyDtoHAsync(
-                    host_err.ctypes.data,
-                    self._last_err_ptr,
-                    self._last_n * 4,
-                    None,
-                )
-            )
-            cu._check(cu.cuStreamSynchronize(None))
-            bad = [int(i) for i in np.flatnonzero(host_err != 0)]
-            _raise_rc(rc, msg, indices=bad, codes=host_err)
+            for _keep, err_ptr, n in self._pending:
+                if not err_ptr or n <= 0:
+                    continue
+                host_err = np.empty(n, dtype=np.int32)
+                cu._check(cu.cuMemcpyDtoHAsync(host_err.ctypes.data, err_ptr, n * 4, None))
+                cu._check(cu.cuStreamSynchronize(None))
+                bad = [int(i) for i in np.flatnonzero(host_err != 0)]
+                if bad:
+                    _raise_rc(rc, msg, indices=bad, codes=host_err)
         _raise_rc(rc, msg)
 
     def wait(self):
-        """Wait for queued GPU work on this Decoder and raise on error."""
+        """Wait for every call queued on this Decoder since the last wait; raise on error.
+
+        Until it returns, the inputs of the queued calls are kept alive by the
+        Decoder; the arrays it returned (out, err) are complete only after it."""
         if not self._ctx:
             raise SlabitzError("Decoder is closed")
         rc = self._lib.sbz_ctx_wait(self._ctx)
-        if rc != _lib.SBZ_OK:
-            self._raise_wait_error(rc)
+        try:
+            if rc != _lib.SBZ_OK:
+                self._raise_wait_error(rc)
+        finally:
+            self._release_pending()
 
     def query(self):
         """Non-blocking check: True if complete, False if busy; raises on error."""
         if not self._ctx:
             raise SlabitzError("Decoder is closed")
         rc = self._lib.sbz_ctx_query(self._ctx)
-        if rc == _lib.SBZ_OK:
-            return True
         if rc == _lib.SBZ_ERR_BUSY:
             return False
-        self._raise_wait_error(rc)
+        try:
+            if rc != _lib.SBZ_OK:
+                self._raise_wait_error(rc)
+        finally:
+            self._release_pending()
+        return True
 
     def close(self):
         """Release the underlying C context and pinned staging events."""
-        cu = getattr(self, "_cu", None)
-        if cu is not None and getattr(self, "_d_slab_ev", None) is not None:
-            ev = self._d_slab_ev
-            self._d_slab_ev = None
-            try:
-                cu._in_context(cu._context(self._dev), _cuEventSynchronize, ev)
-            except Exception:
-                pass
-            self._d_slab = None
-            self._d_slab_cap = 0
-            try:
-                cu._in_context(cu._context(self._dev), cu.cuEventDestroy, ev)
-            except Exception:
-                pass
-        else:
-            self._d_slab = None
-            self._d_slab_cap = 0
-        if cu is not None and getattr(self, "_ring_ev", None) is not None:
-            for i, ev in enumerate(self._ring_ev):
-                if ev is not None:
-                    try:
-                        cu._in_context(cu._context(self._dev), cu.cuEventDestroy, ev)
-                    except Exception:
-                        pass
-                    self._ring_ev[i] = None
         if getattr(self, "_ctx", None):
             lib = getattr(self, "_lib", None)
             if lib is not None:
@@ -863,6 +828,9 @@ class Decoder(object):
                 except Exception:
                     pass
             self._ctx = None
+        # sbz_ctx_destroy waited for the queued work: the inputs may go
+        self._pending = []
+        self._pinned_free = []
 
     def __enter__(self):
         return self

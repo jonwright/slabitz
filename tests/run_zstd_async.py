@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
 """P4 step 2b: zstd calls without a host wait inside, on a reused context.
 
-The first zstd call of a context runs exactly (counters read back after each
-stage) and learns literal/sequence capacities; later calls run on host bounds and
-those capacities and are checked once by sbz_dctx_wait, which replays the call
+Since T25 no call is exact by default, the first neither: literal/sequence
+capacities start from defaults sized from the call's output, grow from what each
+call needed, and every call is checked once by sbz_dctx_wait, which replays it
 exactly if the capacities overflowed. Checked here, every output byte-exact:
 
   bitshuffle-zstd, one context:
-    1 small call (exact), 2 more small calls (not exact, no replay),
-    1 bigger and denser call (overflows the capacities: one replay),
-    1 more bigger call (not exact: the capacities grew), then small again;
+    3 small calls (not exact, no replay; the defaults fit, so nothing is
+    learned: the learned capacities stay 0 and no scratch is reallocated),
+    1 bigger and denser call with SLABITZ_FORCE_OVERFLOW=2 (one replay; the
+    capacities are learned, nonzero from then on),
+    1 more bigger call (no replay), then small again;
   bitshuffle-zstd async: two contexts alternated from one thread with
     sbz_dctx_bshuf_decompress_async + sbz_dctx_wait, 3 rounds;
   plain zstd frames (sbz_dctx_decompress_frames), one context, frames of growing
@@ -80,17 +82,23 @@ def main():
             print("FAIL create: %s" % err.value.decode())
             return 1
         try:
-            plan = [("small 1 (exact)", sraw, swant, (1, 0)),
-                    ("small 2", sraw, swant, (1, 0)),
-                    ("small 3", sraw, swant, (1, 0)),
-                    ("big 1 (overflow, replay)", braw, bwant, (2, 1)),
-                    ("big 2", braw, bwant, (2, 1)),
-                    ("small 4", sraw, swant, (2, 1))]
-            for name, raws, want, (ne, nr) in plan:
+            # (exact calls, replays), forced overflow, learned capacities nonzero
+            plan = [("small 1", sraw, swant, (0, 0), None, False),
+                    ("small 2", sraw, swant, (0, 0), None, False),
+                    ("small 3", sraw, swant, (0, 0), None, False),
+                    ("big 1 (forced overflow, replay)", braw, bwant, (1, 1), "2", True),
+                    ("big 2", braw, bwant, (1, 1), None, True),
+                    ("small 4", sraw, swant, (1, 1), None, True)]
+            for name, raws, want, (ne, nr), force, learned in plan:
+                if force:
+                    os.environ["SLABITZ_FORCE_OVERFLOW"] = force
                 rc, _ = bshuf_call(lib, dc, raws, 2)
+                os.environ.pop("SLABITZ_FORCE_OVERFLOW", None)
                 got = read_buf(lib, dc, "BshufOutput")[:len(want)]
                 st = stats(lib, dc)
-                check("bshuf %s" % name, rc == 0 and got == want and st[:2] == (ne, nr),
+                caps_ok = (st[2] > 0 and st[3] > 0) if learned else st[2:] == (0, 0)
+                check("bshuf %s" % name, rc == 0 and got == want and st[:2] == (ne, nr)
+                      and caps_ok,
                       "rc=%d, %s, exact calls %d (want %d), replays %d (want %d), caps lit %d "
                       "seq %d" % (rc, "match" if got == want else "DIFFER", st[0], ne, st[1],
                                   nr, st[2], st[3]))
@@ -101,7 +109,7 @@ def main():
             got = read_buf(lib, dc, "BshufOutput")[:len(swant)]
             st = stats(lib, dc)
             check("bshuf SLABITZ_CHECK_SYNC=1 on a warm context", rc == 0 and got == swant
-                  and st[0] == 3, "exact calls %d (want 3)" % st[0])
+                  and st[0] == 2, "exact calls %d (want 2)" % st[0])
             compared += len(swant)
         finally:
             lib.sbz_dctx_destroy(dc)

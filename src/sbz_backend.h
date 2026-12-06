@@ -67,7 +67,14 @@ typedef struct sbz_backend_ops {
     int (*query_done)(sbz_backend *be);
     int (*sync_done)(sbz_backend *be);
     uint64_t (*alloc_count)(sbz_backend *be);
+    /* T25: numbered events (0 .. SBZ_SLOT_EVENTS-1) recorded on the active stream,
+     * for reusing a staging slot only after the copies queued from it have run.
+     * sync_slot returns at once for a slot never recorded. */
+    int (*record_slot)(sbz_backend *be, int slot);
+    int (*sync_slot)(sbz_backend *be, int slot);
 } sbz_backend_ops;
+
+#define SBZ_SLOT_EVENTS 8
 
 struct sbz_backend {
     const sbz_backend_ops *ops;
