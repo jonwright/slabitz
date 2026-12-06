@@ -568,6 +568,473 @@ def patch_match_copy_swizzle(text):
     return text
 
 
+# T24: a sequence whose match source lies wholly before the sequence (offset >= literal length +
+# match length) reads only bytes that are final when it starts. Its literal and match bytes are
+# then independent, and so are a pair's when the second sequence's offset also clears the pair.
+# Load up to SBZ_EXEC_UNROLL bytes per lane first, store them after: one memory latency per
+# 32 * SBZ_EXEC_UNROLL output bytes instead of one per 32 (the stock loops alternate a load and
+# a store, and a store to dstData may alias the next load, so neither the compiler nor the
+# hardware can overlap them). No wave ops inside, so no trip-count rule applies. Sequences over
+# 512 bytes keep the separate literal and match copies, whose aligned uint4 paths are wider.
+EXEC_INDEP_HELPERS = """#define SBZ_EXEC_UNROLL 8u
+
+// Bytes [0, l0+m0+l1+m1) of one or two sequences, every source final before the call:
+// requires o0 >= l0+m0 and o1 >= l0+m0+l1+m1 (pass l1 = m1 = 0 for one sequence).
+static void sbz_ExecIndep(RWStructuredBuffer<uint8_t> dstData, uint32_t dstOfs,
+                          StructuredBuffer<uint8_t> litBuf, uint32_t litOfs,
+                          uint32_t l0, uint32_t m0, uint32_t o0,
+                          uint32_t l1, uint32_t m1, uint32_t o1)
+{
+    const uint32_t laneId = WaveGetLaneIndex();
+    const uint32_t laneCount = WaveGetLaneCount();
+    const uint32_t t0 = l0 + m0;
+    const uint32_t n = t0 + l1 + m1;
+    ZSTDGPU_LOOP for (uint32_t base = 0u; base < n; base += laneCount * SBZ_EXEC_UNROLL)
+    {
+        uint32_t v[SBZ_EXEC_UNROLL];
+        [ForceUnroll] for (uint32_t k = 0u; k < SBZ_EXEC_UNROLL; ++k)
+        {
+            const uint32_t b = base + k * laneCount + laneId;
+            v[k] = 0u;
+            if (b < n)
+            {
+                const bool s0 = b < t0;
+                const uint32_t local = s0 ? b : (b - t0);
+                if (local < (s0 ? l0 : l1))
+                    v[k] = litBuf[litOfs + (s0 ? b : (l0 + local))];
+                else
+                    v[k] = dstData[dstOfs + b - (s0 ? o0 : o1)];
+            }
+        }
+        [ForceUnroll] for (uint32_t k = 0u; k < SBZ_EXEC_UNROLL; ++k)
+        {
+            const uint32_t b = base + k * laneCount + laneId;
+            if (b < n)
+                zstdgpu_TypedStoreU8(dstData, dstOfs + b, v[k]);
+        }
+    }
+}
+
+// Match bytes [0, len) at offset offs >= len: every source byte precedes dstOfs.
+static void sbz_MatchIndep(RWStructuredBuffer<uint8_t> dstData, uint32_t dstOfs, uint32_t len, uint32_t offs)
+{
+    const uint32_t laneId = WaveGetLaneIndex();
+    const uint32_t laneCount = WaveGetLaneCount();
+    ZSTDGPU_LOOP for (uint32_t base = 0u; base < len; base += laneCount * SBZ_EXEC_UNROLL)
+    {
+        uint32_t v[SBZ_EXEC_UNROLL];
+        [ForceUnroll] for (uint32_t k = 0u; k < SBZ_EXEC_UNROLL; ++k)
+        {
+            const uint32_t b = base + k * laneCount + laneId;
+            v[k] = 0u;
+            if (b < len)
+                v[k] = dstData[dstOfs + b - offs];
+        }
+        [ForceUnroll] for (uint32_t k = 0u; k < SBZ_EXEC_UNROLL; ++k)
+        {
+            const uint32_t b = base + k * laneCount + laneId;
+            if (b < len)
+                zstdgpu_TypedStoreU8(dstData, dstOfs + b, v[k]);
+        }
+    }
+}
+
+static void zstdgpu_MatchCopy("""
+
+EXEC_INDEP_MATCH_OLD = """        else
+        {
+            uint32_t dstI = dstOfs + laneId;
+            dstOfs += seq.mlen;
+            dstEnd = zstdgpu_MinU32(dstEnd, dstOfs); //< NOTE(pamartis): could skip min
+
+            ZSTDGPU_LOOP for (; dstI < dstEnd; dstI += laneCount)
+            {
+                zstdgpu_TypedStoreU8(dstData, dstI, dstData[dstI - seq.offs]);
+            }
+        }"""
+EXEC_INDEP_MATCH_NEW = """        else
+        {
+            // T24: chunks of at most seq.offs bytes, each reading only bytes written before it.
+            uint32_t curDst = dstOfs;
+            uint32_t rem = copyLen;
+            ZSTDGPU_LOOP while (rem > 0u)
+            {
+                const uint32_t chunk = zstdgpu_MinU32(rem, seq.offs);
+                sbz_MatchIndep(dstData, curDst, chunk, seq.offs);
+                curDst += chunk;
+                rem -= chunk;
+            }
+            dstOfs += seq.mlen;
+        }"""
+
+# (start anchor, end anchor, replacement): the text from start up to (not including) end.
+EXEC_INDEP_SPLICES = [
+    ("    // Fast path: fused literal and match copy when the sequence fits within the wave.\n",
+     "    else ZSTDGPU_BRANCH if (seq.offs == 1u && total <= laneCount",
+     "    // T24: independent sequence (match source before the sequence): one load round per 256 bytes.\n"
+     "    ZSTDGPU_BRANCH if (seq.offs >= total && total <= 2u * laneCount * SBZ_EXEC_UNROLL && dstOfs + total <= dstEnd)\n"
+     "    {\n"
+     "        sbz_ExecIndep(dstData, dstOfs, litBuf, litOfs, seq.llen, seq.mlen, seq.offs, 0u, 0u, 0u);\n"
+     "        dstOfs += total;\n"
+     "        litOfs += seq.llen;\n"
+     "    }\n"),
+    ("    // Fast path: attempt to coalesce the two sequences into a single wave-cooperative store.\n",
+     "    else\n    {\n        // Fallback to separate fused copies",
+     "    // T24: both sequences read only bytes final before the pair: one load round per 256 bytes.\n"
+     "    ZSTDGPU_BRANCH if (seq0.offs >= total0 && seq1.offs >= combined && combined <= 2u * laneCount * SBZ_EXEC_UNROLL && dstOfs + combined <= dstEnd)\n"
+     "    {\n"
+     "        sbz_ExecIndep(dstData, dstOfs, litBuf, litOfs, seq0.llen, seq0.mlen, seq0.offs, seq1.llen, seq1.mlen, seq1.offs);\n"
+     "        dstOfs += combined;\n"
+     "        litOfs += seq0.llen + seq1.llen;\n"
+     "    }\n"),
+]
+
+
+def patch_exec_indep(text):
+    """T24: independent-sequence fast paths in ExecuteSequences (one load round per 256 bytes)."""
+    anchor = "static void zstdgpu_MatchCopy("
+    if text.count(anchor) != 1:
+        raise SystemExit("EXEC_INDEP helpers: expected 1 match of the anchor, found %d" % text.count(anchor))
+    text = text.replace(anchor, EXEC_INDEP_HELPERS)
+    n = text.count(EXEC_INDEP_MATCH_OLD)
+    if n != 1:
+        raise SystemExit("EXEC_INDEP match loop: expected 1 match, found %d" % n)
+    text = text.replace(EXEC_INDEP_MATCH_OLD, EXEC_INDEP_MATCH_NEW)
+    for idx, (beg, end, new) in enumerate(EXEC_INDEP_SPLICES):
+        if text.count(beg) != 1:
+            raise SystemExit("EXEC_INDEP splice %d: expected 1 start, found %d" % (idx, text.count(beg)))
+        i = text.index(beg)
+        j = text.find(end, i)
+        if j < 0 or text.count(end) != 1:
+            raise SystemExit("EXEC_INDEP splice %d: expected 1 end after the start, found %d" % (idx, text.count(end)))
+        text = text[:i] + new + text[j:]
+    return text
+
+
+# T24: batched ExecuteSequences for one compressed block (entry kernels define SBZ_EXEC_TILE).
+# Measured on the T24 matrix: sequences are short (median 16-30 bytes) and mostly offset-1 fills,
+# so the stock loop pays dependent memory latencies per sequence (metadata, literal bytes, fill
+# byte) for a few stored bytes. Slang also tracks lane masks in any function that uses wave
+# intrinsics, adding a __ballot_sync at every branch, so this path uses none: a batch of
+# sequences goes through groupshared, literals are staged in a groupshared tile, the last output
+# byte stays in a register, and a match byte is read from src = matchStart - O + (k mod O), which
+# is final before the sequence starts. An offset-1 fill after a literal then needs no global load.
+# A barrier (one warp per group) makes other lanes' stores visible before output is read back.
+EXEC_TILE_FUNC = """#ifdef SBZ_EXEC_TILE
+#define SBZ_EXEC_TILE_BYTES 2048u
+#define SBZ_EXEC_VEC 4u
+#define SBZ_EXEC_RUN 4u
+#define SBZ_EXEC_BATCH 32u
+groupshared uint32_t sbz_gsExecLit[SBZ_EXEC_TILE_BYTES / 4u];
+groupshared uint32_t sbz_gsExecL[SBZ_EXEC_BATCH];
+groupshared uint32_t sbz_gsExecM[SBZ_EXEC_BATCH];
+groupshared uint32_t sbz_gsExecO[SBZ_EXEC_BATCH];
+
+// Literal byte i (absolute index in litBuf): from the tile when [tileBase, tileBase + tileN) holds it.
+static uint32_t sbz_ExecLitByte(StructuredBuffer<uint8_t> litBuf, uint32_t i, uint32_t tileBase, uint32_t tileN)
+{
+    const uint32_t t = i - tileBase;
+    if (t < tileN)
+        return (sbz_gsExecLit[t >> 2u] >> ((t & 3u) << 3u)) & 0xFFu;
+    return litBuf[i];
+}
+
+static void sbz_ExecuteSequences_Tile(ZSTDGPU_PARAM_INOUT(zstdgpu_ExecuteSequences_SRT) srt,
+                                      StructuredBuffer<uint8_t> litBuf,
+                                      uint32_t litOfs,
+                                      uint32_t litEnd,
+                                      uint32_t dstOfs,
+                                      uint32_t dstEnd,
+                                      uint32_t seqIdx,
+                                      uint32_t seqEnd)
+{
+    const uint32_t laneId = WaveGetLaneIndex();
+    const uint32_t laneCount = WaveGetLaneCount();
+    uint32_t tileBase = litOfs;
+    uint32_t tileN = 0u;
+    bool lastKnown = false;
+    uint32_t lastByte = 0u;
+
+    ZSTDGPU_LOOP for (uint32_t batch = seqIdx; batch < seqEnd; batch += SBZ_EXEC_BATCH)
+    {
+        const uint32_t n = zstdgpu_MinU32(SBZ_EXEC_BATCH, seqEnd - batch);
+        ZSTDGPU_LOOP for (uint32_t q = laneId; q < n; q += laneCount)
+        {
+            sbz_gsExecL[q] = srt.inDecompressedSequenceLLen[batch + q];
+            sbz_gsExecM[q] = srt.inDecompressedSequenceMLen[batch + q];
+            sbz_gsExecO[q] = srt.inDecompressedSequenceOffs[batch + q];
+        }
+        GroupMemoryBarrierWithGroupSync();
+
+        uint32_t step = 1u;
+        ZSTDGPU_LOOP for (uint32_t j = 0u; j < n; j += step)
+        {
+            step = 1u;
+            const uint32_t L = sbz_gsExecL[j];
+            const uint32_t M = sbz_gsExecM[j];
+            const uint32_t O = sbz_gsExecO[j];
+            const uint32_t total = L + M;
+            const uint32_t litLim = litEnd - zstdgpu_MinU32(litOfs, litEnd);
+
+            // Stage the literals from litOfs on when this sequence's are not all in the tile.
+            ZSTDGPU_BRANCH if (L > 0u && L <= SBZ_EXEC_TILE_BYTES && litOfs + L - tileBase > tileN)
+            {
+                GroupMemoryBarrierWithGroupSync();
+                tileBase = litOfs;
+                tileN = zstdgpu_MinU32(litLim, SBZ_EXEC_TILE_BYTES);
+                ZSTDGPU_LOOP for (uint32_t w = laneId; (w << 2u) < tileN; w += laneCount)
+                {
+                    const uint32_t b = w << 2u;
+                    uint32_t v = litBuf[litOfs + b];
+                    if (b + 1u < tileN) v |= uint32_t(litBuf[litOfs + b + 1u]) << 8u;
+                    if (b + 2u < tileN) v |= uint32_t(litBuf[litOfs + b + 2u]) << 16u;
+                    if (b + 3u < tileN) v |= uint32_t(litBuf[litOfs + b + 3u]) << 24u;
+                    sbz_gsExecLit[w] = v;
+                }
+                GroupMemoryBarrierWithGroupSync();
+            }
+
+            const uint32_t mStart = dstOfs + L;
+            const bool fill1 = (O == 1u) && (mStart >= 1u) && (mStart + M <= dstEnd);
+            ZSTDGPU_BRANCH if (fill1)
+            {
+                // Offset-1 fill: literals, then M copies of the byte before the match. That byte is
+                // the last literal or lastByte; only at the start of a block can it be unknown,
+                // then it is read back once (after a barrier: another lane stored it).
+                uint32_t fill = lastByte;
+                ZSTDGPU_BRANCH if (L > 0u)
+                {
+                    fill = sbz_ExecLitByte(litBuf, litOfs + L - 1u, tileBase, tileN);
+                }
+                else ZSTDGPU_BRANCH if (!lastKnown)
+                {
+                    GroupMemoryBarrierWithGroupSync();
+                    fill = srt.inoutUnCompressedFramesData[mStart - 1u];
+                }
+                ZSTDGPU_LOOP for (uint32_t b = laneId; b < L; b += laneCount)
+                {
+                    zstdgpu_TypedStoreU8(srt.inoutUnCompressedFramesData, dstOfs + b, sbz_ExecLitByte(litBuf, litOfs + b, tileBase, tileN));
+                }
+                ZSTDGPU_BRANCH if (M >= 48u)
+                {
+                    const uint32_t w = fill * 0x01010101u;
+                    const uint4 w4 = uint4(w, w, w, w);
+                    const uint32_t head = (16u - (mStart & 15u)) & 15u;
+                    const uint32_t nVec = (M - head) >> 4u;
+                    const uint32_t tail = head + (nVec << 4u);
+                    if (laneId < head)
+                        zstdgpu_TypedStoreU8(srt.inoutUnCompressedFramesData, mStart + laneId, fill);
+                    ZSTDGPU_LOOP for (uint32_t v = laneId; v < nVec; v += laneCount)
+                    {
+                        srt.inoutUnCompressedFramesData16[((mStart + head) >> 4u) + v] = w4;
+                    }
+                    if (tail + laneId < M)
+                        zstdgpu_TypedStoreU8(srt.inoutUnCompressedFramesData, mStart + tail + laneId, fill);
+                }
+                else
+                {
+                    ZSTDGPU_LOOP for (uint32_t b = laneId; b < M; b += laneCount)
+                    {
+                        zstdgpu_TypedStoreU8(srt.inoutUnCompressedFramesData, mStart + b, fill);
+                    }
+                }
+                lastByte = fill;
+                lastKnown = true;
+            }
+            else
+            {
+                // A match reads output before this sequence (src < dstOfs), stored by other lanes
+                // (barrier first), or this sequence's own literals (from the tile):
+                // src = matchStart - O + (k mod O) never reads a byte of this sequence's match.
+                // Run: this and up to SBZ_EXEC_RUN - 1 following sequences of the batch whose match
+                // sources all end before this sequence starts and whose literals are in the tile:
+                // one barrier and one round of loads for the whole run (short-match data).
+                uint32_t rS[SBZ_EXEC_RUN], rL[SBZ_EXEC_RUN], rO[SBZ_EXEC_RUN], rP[SBZ_EXEC_RUN];
+                [ForceUnroll] for (uint32_t k = 0u; k < SBZ_EXEC_RUN; ++k)
+                {
+                    rS[k] = 0xFFFFFFFFu; rL[k] = 0u; rO[k] = 0u; rP[k] = 0u;
+                }
+                rS[0] = 0u; rL[0] = L; rO[0] = O;
+                uint32_t runLen = 0u, runT = total, runL = L;
+                if (O >= total && total <= laneCount * SBZ_EXEC_UNROLL && litOfs + L - tileBase <= tileN && total <= dstEnd - zstdgpu_MinU32(dstOfs, dstEnd))
+                    runLen = 1u;
+                [ForceUnroll] for (uint32_t k = 1u; k < SBZ_EXEC_RUN; ++k)
+                {
+                    if (runLen == k && j + k < n)
+                    {
+                        const uint32_t Lk = sbz_gsExecL[j + k];
+                        const uint32_t Mk = sbz_gsExecM[j + k];
+                        const uint32_t Ok = sbz_gsExecO[j + k];
+                        const uint32_t tk = Lk + Mk;
+                        if (Ok >= runT + tk && runT + tk <= laneCount * SBZ_EXEC_UNROLL &&
+                            litOfs + runL + Lk - tileBase <= tileN && runT + tk <= dstEnd - dstOfs)
+                        {
+                            rS[k] = runT; rL[k] = Lk; rO[k] = Ok; rP[k] = runL;
+                            runT += tk; runL += Lk; runLen = k + 1u;
+                        }
+                    }
+                }
+                ZSTDGPU_BRANCH if (runLen >= 2u)
+                {
+                    GroupMemoryBarrierWithGroupSync();
+                    uint32_t v[SBZ_EXEC_UNROLL];
+                    [ForceUnroll] for (uint32_t k = 0u; k < SBZ_EXEC_UNROLL; ++k)
+                    {
+                        const uint32_t b = k * laneCount + laneId;
+                        v[k] = 0u;
+                        if (b < runT)
+                        {
+                            uint32_t q = 0u;
+                            [ForceUnroll] for (uint32_t r = 1u; r < SBZ_EXEC_RUN; ++r)
+                                q = (b >= rS[r]) ? r : q;
+                            uint32_t qS = rS[0], qL = rL[0], qO = rO[0], qP = rP[0];
+                            [ForceUnroll] for (uint32_t r = 1u; r < SBZ_EXEC_RUN; ++r)
+                            {
+                                if (q == r) { qS = rS[r]; qL = rL[r]; qO = rO[r]; qP = rP[r]; }
+                            }
+                            const uint32_t local = b - qS;
+                            if (local < qL)
+                                v[k] = sbz_ExecLitByte(litBuf, litOfs + qP + local, tileBase, tileN);
+                            else
+                                v[k] = srt.inoutUnCompressedFramesData[dstOfs + b - qO];
+                        }
+                    }
+                    [ForceUnroll] for (uint32_t k = 0u; k < SBZ_EXEC_UNROLL; ++k)
+                    {
+                        const uint32_t b = k * laneCount + laneId;
+                        if (b < runT)
+                            zstdgpu_TypedStoreU8(srt.inoutUnCompressedFramesData, dstOfs + b, v[k]);
+                    }
+                    // The common advance below adds this sequence's total and literals.
+                    dstOfs += runT - total;
+                    litOfs += runL - L;
+                    step = runLen;
+                }
+                else ZSTDGPU_BRANCH if (M >= 1024u && O >= 16u && (O & 15u) == 0u && mStart >= O && mStart + M <= dstEnd)
+                {
+                    // Long match at a 16-byte multiple offset (bit-plane repeats): literals, then the
+                    // match in chunks of at most O bytes, each reading only earlier chunks' bytes,
+                    // with up to SBZ_EXEC_VEC uint4 loads per lane in flight before their stores.
+                    ZSTDGPU_LOOP for (uint32_t b = laneId; b < L; b += laneCount)
+                    {
+                        zstdgpu_TypedStoreU8(srt.inoutUnCompressedFramesData, dstOfs + b, sbz_ExecLitByte(litBuf, litOfs + b, tileBase, tileN));
+                    }
+                    GroupMemoryBarrierWithGroupSync();
+                    const uint32_t head = (16u - (mStart & 15u)) & 15u;
+                    if (laneId < head)
+                        zstdgpu_TypedStoreU8(srt.inoutUnCompressedFramesData, mStart + laneId, srt.inoutUnCompressedFramesData[mStart + laneId - O]);
+                    uint32_t cur = mStart + head;
+                    uint32_t rem = (M - head) & ~15u;
+                    ZSTDGPU_LOOP while (rem > 0u)
+                    {
+                        GroupMemoryBarrierWithGroupSync();
+                        const uint32_t nv = zstdgpu_MinU32(rem, O) >> 4u;
+                        const uint32_t d16 = cur >> 4u;
+                        const uint32_t s16 = (cur - O) >> 4u;
+                        ZSTDGPU_LOOP for (uint32_t base = 0u; base < nv; base += laneCount * SBZ_EXEC_VEC)
+                        {
+                            uint4 q[SBZ_EXEC_VEC];
+                            [ForceUnroll] for (uint32_t k = 0u; k < SBZ_EXEC_VEC; ++k)
+                            {
+                                const uint32_t v = base + k * laneCount + laneId;
+                                q[k] = uint4(0u, 0u, 0u, 0u);
+                                if (v < nv)
+                                    q[k] = srt.inoutUnCompressedFramesData16[s16 + v];
+                            }
+                            [ForceUnroll] for (uint32_t k = 0u; k < SBZ_EXEC_VEC; ++k)
+                            {
+                                const uint32_t v = base + k * laneCount + laneId;
+                                if (v < nv)
+                                    srt.inoutUnCompressedFramesData16[d16 + v] = q[k];
+                            }
+                        }
+                        cur += nv << 4u;
+                        rem -= nv << 4u;
+                    }
+                    GroupMemoryBarrierWithGroupSync();
+                    const uint32_t tail = mStart + M - cur;
+                    if (laneId < tail)
+                        zstdgpu_TypedStoreU8(srt.inoutUnCompressedFramesData, cur + laneId, srt.inoutUnCompressedFramesData[cur + laneId - O]);
+                }
+                else
+                {
+                    GroupMemoryBarrierWithGroupSync();
+                    const bool srcOk = (mStart >= O);
+                    const bool indep = (O >= total);
+                    ZSTDGPU_LOOP for (uint32_t base = 0u; base < total; base += laneCount * SBZ_EXEC_UNROLL)
+                    {
+                        uint32_t v[SBZ_EXEC_UNROLL];
+                        [ForceUnroll] for (uint32_t k = 0u; k < SBZ_EXEC_UNROLL; ++k)
+                        {
+                            const uint32_t b = base + k * laneCount + laneId;
+                            v[k] = 0u;
+                            if (b < total)
+                            {
+                                if (b < L)
+                                {
+                                    v[k] = sbz_ExecLitByte(litBuf, litOfs + b, tileBase, tileN);
+                                }
+                                else if (indep)
+                                {
+                                    v[k] = srt.inoutUnCompressedFramesData[dstOfs + b - O];
+                                }
+                                else if (srcOk)
+                                {
+                                    const uint32_t mk = b - L;
+                                    const uint32_t src = mStart - O + ((mk >= O) ? (mk % O) : mk);
+                                    if (src >= dstOfs)
+                                        v[k] = sbz_ExecLitByte(litBuf, litOfs + (src - dstOfs), tileBase, tileN);
+                                    else
+                                        v[k] = srt.inoutUnCompressedFramesData[src];
+                                }
+                            }
+                        }
+                        [ForceUnroll] for (uint32_t k = 0u; k < SBZ_EXEC_UNROLL; ++k)
+                        {
+                            const uint32_t b = base + k * laneCount + laneId;
+                            if (b < total && dstOfs + b < dstEnd)
+                                zstdgpu_TypedStoreU8(srt.inoutUnCompressedFramesData, dstOfs + b, v[k]);
+                        }
+                    }
+                }
+                lastKnown = false;
+            }
+            dstOfs += total;
+            litOfs += L;
+        }
+        GroupMemoryBarrierWithGroupSync();
+    }
+
+    // Remaining literals after the last sequence (all of them when there is none).
+    zstdgpu_MemCpy_DstSrc(srt.inoutUnCompressedFramesData, srt.inoutUnCompressedFramesData32, dstOfs, litBuf, litOfs, litEnd - zstdgpu_MinU32(litOfs, litEnd), dstEnd);
+}
+#endif
+
+static void zstdgpu_ExecuteSequences_Lit("""
+
+EXEC_TILE_CALL_OLD = """                                         uint32_t seqEnd)
+{
+    ZSTDGPU_BRANCH if (seqIdx < seqEnd)"""
+EXEC_TILE_CALL_NEW = """                                         uint32_t seqEnd)
+{
+#ifdef SBZ_EXEC_TILE
+    sbz_ExecuteSequences_Tile(srt, litBuf, litOfs, litEnd, dstOfs, dstEnd, seqIdx, seqEnd);
+    return;
+#endif
+    ZSTDGPU_BRANCH if (seqIdx < seqEnd)"""
+
+
+def patch_exec_tile(text):
+    """T24: batched ExecuteSequences with a groupshared literal tile (under SBZ_EXEC_TILE)."""
+    anchor = "static void zstdgpu_ExecuteSequences_Lit("
+    for old, new, what in ((anchor, EXEC_TILE_FUNC, "function"), (EXEC_TILE_CALL_OLD, EXEC_TILE_CALL_NEW, "call")):
+        n = text.count(old)
+        if n != 1:
+            raise SystemExit("EXEC_TILE %s: expected 1 match, found %d" % (what, n))
+        text = text.replace(old, new)
+    return text
+
+
 def patch_execute_sequences_srt(text):
     """Add 32-bit and 128-bit views of inoutUnCompressedFramesData to ExecuteSequences_SRT."""
     old = (
@@ -842,6 +1309,10 @@ def main(argv=None):
             print("  typed byte/halfword buffers as native elements:", rel)
             text = patch_match_copy_swizzle(text)
             print("  patched MATCH_COPY swizzle uniform trip count:", rel)
+            text = patch_exec_indep(text)
+            print("  patched ExecuteSequences independent-sequence load rounds (T24):", rel)
+            text = patch_exec_tile(text)
+            print("  added batched ExecuteSequences with a literal tile (T24):", rel)
             text = patch_exec_bounds(text)
             print("  patched ExecuteSequences frame bounds (T09):", rel)
             text = patch_no_fcs(text)

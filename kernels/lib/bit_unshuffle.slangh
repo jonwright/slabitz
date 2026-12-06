@@ -1,5 +1,6 @@
 // Bitshuffle transpose: the register core shared by the unfused BitUnshuffleWarp
-// entry and (Phase 3 step 2) the fused Lz4DecodeUnshuffle entry. Slang port of the
+// entry, (Phase 3 step 2) the fused Lz4DecodeUnshuffle entry and (T24) the zstd
+// ExecuteSequences entry, which unshuffles each frame after executing it. Slang port of the
 // former kernels/cuda/BitUnshuffleWarp.cu transpose32, generalised from
 // bslz4_to_sparse-dev src/cuda/shuffle_warp.cuh.
 //
@@ -77,6 +78,25 @@ struct GlobalPlanes : IPlaneSource
     }
 };
 
+// Read-write view of the same kind (T24, ExecuteSequences with the unshuffle fused): the
+// planes were stored earlier in the same kernel, so they are read through the RW buffers,
+// never through the read-only (non-coherent) path a StructuredBuffer may compile to.
+struct GlobalPlanesRW : IPlaneSource
+{
+    RWStructuredBuffer<uint32_t> buf32;
+    RWStructuredBuffer<uint8_t> buf8;
+    bool aligned;
+
+    uint32_t word(uint32_t byteOffset)
+    {
+        if (aligned)
+            return buf32[byteOffset >> 2u];
+        return uint32_t(buf8[byteOffset]) | (uint32_t(buf8[byteOffset + 1u]) << 8u) |
+               (uint32_t(buf8[byteOffset + 2u]) << 16u) |
+               (uint32_t(buf8[byteOffset + 3u]) << 24u);
+    }
+};
+
 // The fused path (Lz4DecodeUnshuffle) sets LZ4_ENABLE_TILE to add the groupshared
 // tile the decode writes and this source reads. The unfused entries never enable
 // it, so they allocate no tile.
@@ -105,9 +125,19 @@ void bu_unshuffle_group<S : IPlaneSource>(S planes, uint32_t wpByte, uint32_t g,
                                           RWStructuredBuffer<uint32_t> out32,
                                           RWStructuredBuffer<uint4> out16)
 {
+    uint32_t a[32];
+    bu_load_group(planes, wpByte, g, blockElems, elemSize, a);
+    bu_store_group(a, elemSize, oByte, out8, out32, out16);
+}
+
+// The two halves of bu_unshuffle_group, for a caller that overlaps the loads of the
+// next group with the transpose and stores of this one (T24, ExecuteSequences: its
+// planes and output are RW buffers, so the compiler cannot move loads above stores).
+void bu_load_group<S : IPlaneSource>(S planes, uint32_t wpByte, uint32_t g,
+                                     uint32_t blockElems, uint32_t elemSize, out uint32_t a[32])
+{
     const uint32_t nWords = 8u * elemSize;
     const uint32_t planeBytes = blockElems / 8u;
-    uint32_t a[32];
     [unroll]
     for (int m = 0; m < 32; ++m)
         a[m] = 0u;
@@ -117,6 +147,14 @@ void bu_unshuffle_group<S : IPlaneSource>(S planes, uint32_t wpByte, uint32_t g,
         if (p < int(nWords))
             a[p] = planes.word(wpByte + uint32_t(p) * planeBytes + g * 4u);
     }
+}
+
+void bu_store_group(uint32_t a[32], uint32_t elemSize, uint32_t oByte,
+                    RWStructuredBuffer<uint8_t> out8,
+                    RWStructuredBuffer<uint32_t> out32,
+                    RWStructuredBuffer<uint4> out16)
+{
+    const uint32_t nWords = 8u * elemSize;
     bu_transpose32(a);
 
     // packed words: r[k] holds bytes 4k..4k+3 of the lane's 32*elemSize output bytes

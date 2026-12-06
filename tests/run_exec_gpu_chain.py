@@ -135,6 +135,9 @@ def main():
         Buf(compressed_blocks.ptr, 1),
         ct.c_uint32(lits_mem.size),               # litCapacity (literal bytes)
         ct.c_uint32(num_seqs),                    # seqCapacity (sequence slots)
+        Buf(0, 0), Buf(0, 0), Buf(0, 0),     # inoutBshufOutput (u8/u32/uint4 views): unused
+        Buf(0, 0),                           # inFrameUnshuffle: unused
+        ct.c_uint32(0),                       # unshuffleElemSize 0: no fused unshuffle (T24)
     ]
     kparams.check_args("ExecuteSequences", args)
 
