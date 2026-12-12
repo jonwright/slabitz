@@ -18,10 +18,11 @@ No kernel or C runtime behaviour changes here, so no gate run.
 ## Part A: release and packaging (worker)
 
 1. **Version string breaks the next release.** `slabitz/__init__.py:31` and
-   `include/slabitz.h:42` (and the comment at `:86`) hold `"v0.0.2dev0"`.
+   `include/slabitz.h:42` (and the comment at `:86`) hold `"v0.0.2dev0"`;
+   `docs/api.md:9` quotes it.
    `.github/workflows/release.yml:25` expects the tag `"v" + __version__`,
    which would give `vv0.0.2dev0`. Decided: version strings carry no `v` and
-   are PEP 440 normalised: `"0.0.2.dev0"` in both files. The tag stays
+   are PEP 440 normalised: `"0.0.2.dev0"` in all three places. The tag stays
    `v<version>`.
 2. **The wheel ships test helpers.** `tools/build_wheel.py:171-177` packs
    `slabitz/loader.py` and `slabitz/zstd_frame.py`. These are bench and test
@@ -36,28 +37,43 @@ No kernel or C runtime behaviour changes here, so no gate run.
    - remove the classifier `Programming Language :: Python :: Free Threading
      :: 3 - Stable`: `Decoder` keeps shared mutable state with no lock and
      `_lib._LIBS` is an unlocked global;
-   - keep the `py2.py3` tag and `Requires-Python: >=2.7` only if the three
-     shipped modules compile under Python 2.7 (acceptance 3). If they do not,
-     record which lines fail in `QUESTIONS.txt` and do not change the tag:
-     the maintainer decides between fixing them and going py3-only;
+   - the `py2.py3` tag and `Requires-Python: >=2.7` are right only if the
+     three shipped modules compile under Python 2.7 (acceptance 3). If they
+     do not, record which lines fail in `QUESTIONS.txt` and do not change the
+     tag or the code: the maintainer decides between fixing them and going
+     py3-only. Part E item 4 depends on this result, not on the tag;
    - the long description is `README.md`, whose relative links
      (`examples/quickstart.py`, `docs/...`) break on PyPI. Rewrite relative
      links to absolute `https://github.com/jonwright/slabitz/blob/main/...`
      URLs in the long description only (in `build_wheel.py`, at build time),
      not in `README.md` itself.
 4. **The release smoke test imports the checkout.** `tests/test_python.py:18-21`
-   puts the repo root first on `sys.path`, so `release.yml:51` tests
-   `./slabitz`, not the installed wheel. Decided: when the environment variable
-   `SLABITZ_TEST_INSTALLED=1` is set, `test_python.py` does not insert the root
-   (it still adds `tests/`) and a test asserts that `slabitz.__file__` is not
-   under the root. `release.yml:51` sets it.
-5. **ppc64le wheel is never loaded.** `release.yml:58-69` builds it under
-   QEMU but never loads it. Add, in the same `docker run`, after the wheel
-   build: install the wheel into a venv in the container and run
-   `python -c "import slabitz; print(slabitz.__version__)"` (no GPU: it must
-   import and `ctypes.CDLL` the library, nothing more). If `import slabitz`
-   needs a GPU, use `ctypes.CDLL` on `slabitz/libslabitz.so` from the
-   unpacked wheel and call `sbz_version`.
+   puts the repo root first on `sys.path`, so `release.yml:50` tests
+   `./slabitz`, not the installed wheel. Removing that insert is not enough:
+   `python3 -m pytest` puts the current directory first on `sys.path` (before
+   `PYTHONPATH`), so from the repo root `import slabitz` still finds
+   `./slabitz` (checked in the shared env, Python 3.12). Decided: when the
+   environment variable `SLABITZ_TEST_INSTALLED=1` is set, `test_python.py`
+   does not insert the root (it still adds `tests/`), removes the root, `''`
+   and `'.'` from `sys.path` before `import slabitz`, and a test asserts that
+   `slabitz.__file__` is not under the root. The release step at
+   `release.yml:50` sets both `SLABITZ_TEST_INSTALLED=1` and
+   `PYTHONSAFEPATH=1` (as the `python -c` line above it already does).
+5. **ppc64le wheel is never loaded.** In `release.yml:58-66` the
+   `docker run --platform linux/ppc64le` only compiles `libslabitz.so`; the
+   wheel is built afterwards on the x86 host (`pixi run python3
+   tools/build_wheel.py ... --arch ppc64le`, line 66). Add a step after that
+   line: a second `docker run --rm --platform linux/ppc64le -v "$PWD:/w" -w /w
+   quay.io/pypa/manylinux_2_28_ppc64le` that makes a venv with a named
+   interpreter (`/opt/python/cp312-cp312/bin/python -m venv /tmp/v`; the image
+   has no bare `python`), installs `dist/*ppc64le.whl` with `--no-deps` plus
+   `numpy`, `cd /` (so the checkout is not on `sys.path`), and runs
+   `python -c "import slabitz; print(slabitz.__version__, slabitz.version())"`
+   (no GPU: it must import and `ctypes.CDLL` the library, nothing more). If
+   `import slabitz` needs a GPU, use `ctypes.CDLL` on the installed
+   `slabitz/libslabitz.so` and call `sbz_version` instead. If numpy has no
+   ppc64le wheel for that Python, pick the newest `cp3*` that has one and
+   record which.
 6. **No sdist.** Out of scope (the build needs slangc and CUDA). Record the
    decision in the report and in `docs/dev/README.md` minor items.
 
@@ -147,15 +163,21 @@ Python (small validation, `slabitz/__init__.py`):
 New `.github/workflows/ci.yml`, on `pull_request` and on `push` to any
 branch:
 
-1. Host library build without CUDA (the library dlopens `libcuda`): the same
-   `gcc` line as `release.yml:63-66`, on x86_64, plus `-Werror`.
+1. Host library build without CUDA (the library dlopens `libcuda`): the
+   `gcc` flags and sources of `release.yml:61-64`, on x86_64, plus `-Werror`,
+   but with `-o build/libslabitz.so` (not `build/ppc64le/`):
+   `slabitz/_lib.py` looks only in `SLABITZ_LIB`, `slabitz/` and
+   `build/libslabitz.so`, and step 2 needs to load it.
 2. CPU-only pytest: `python -m pytest tests/test_python.py -k
    test_codec_and_geom` (and any other test that skips cleanly without a GPU;
    list which in the report). numpy, h5py, hdf5plugin, pytest from pip.
 3. `mkdocs build --strict` with the same tooling as `docs.yml`.
 4. Python 2.7 compile check of the shipped modules (`__init__.py`, `_lib.py`,
    `_backend_drv.py`) in the `python:2.7` container:
-   `python -m py_compile ...`. Only if Part A item 3 kept the `py2.py3` tag.
+   `python -m py_compile ...`. Add this job only if acceptance 3 exited 0
+   (the modules compile under 2.7 now). If it failed, leave the job out and
+   say so in the report and `QUESTIONS.txt`: the maintainer adds it after
+   deciding Part A item 3.
 
 No GPU in CI; the GPU suites stay on `sbz test`.
 
@@ -163,7 +185,9 @@ No GPU in CI; the GPU suites stay on `sbz test`.
 
 From the worktree with `. $SLABITZ_DEV_ROOT/env.sh`, `PYTHONPATH=$PWD`.
 
-1. `grep -rn 'v0.0.2dev0' slabitz include tools .github` prints nothing;
+1. `grep -rn 'v0.0.2dev0' slabitz include tools .github docs README.md
+   examples` prints nothing (`docs/archive/` and `docs/history.md` may keep
+   it only as history: list any such hit in the report);
    `python3 -c "import slabitz; print(slabitz.__version__, slabitz.version())"`
    prints `0.0.2.dev0 0.0.2.dev0` (after `sbz build`).
 2. `sbz wheel` (or `python3 tools/build_wheel.py ...` as in `release.yml`):
@@ -183,13 +207,26 @@ From the worktree with `. $SLABITZ_DEV_ROOT/env.sh`, `PYTHONPATH=$PWD`.
    new validation has tests: `geom_from_chunk` on a 3-byte dtype raises
    `ValueError`; `encode`/`encode_device` with `block_bytes=0` raise
    `ValueError`; `block_bytes=None` still encodes.
-6. `mkdocs build --strict` passes; `grep -rn 'T24_zstd\|T25_async' docs
-   AGENTS.md` shows only links that resolve (check each with `ls`).
-7. `actionlint .github/workflows/*.yml` if available, else `python3 -c
-   "import yaml,sys; [yaml.safe_load(open(f)) for f in sys.argv[1:]]"
-   .github/workflows/*.yml`. The CI and release workflows cannot run here: the
-   report says "not run" for them, and the maintainer checks the first PR's
-   CI.
+6. Links. `mkdocs` is not in the shared env (do not install it), and
+   `mkdocs.yml` excludes `dev/**` and `archive/**`, so `mkdocs build --strict`
+   would not see the moved files anyway. Write
+   `tmp/t27-release-hygiene/check_links.py` (py2/py3, stdlib only, not
+   committed): for every `.md` under `docs/` plus `README.md` and
+   `AGENTS.md`, take each Markdown link target that is not a URL or a pure
+   `#anchor`, drop any `#anchor`, resolve it relative to the file, and print
+   each that does not exist, then the number checked. Acceptance: it prints a
+   nonzero count and no missing target. Also run it on `main` first and put
+   both outputs in the report: a link already broken on `main` is listed as
+   pre-existing, not fixed silently. This covers links into the moved T24/T25
+   files and task files (`T24_zstd`, `T25_async`, `reports/T24`,
+   `reports/T25`) and links out of them (e.g. `reports/T25.md:4`
+   `](../T25_async_api_correctness.md)`). `mkdocs build --strict` for the
+   public docs runs in `docs.yml` and in the new `ci.yml`: "not run" locally.
+7. Workflows: no `actionlint` and no PyYAML in the shared env. Check by eye
+   that `ci.yml` and the changed `release.yml` use only steps and actions
+   already used in `release.yml`/`docs.yml`, and record "not run" for both
+   workflows: the maintainer checks the first PR's CI run and the next
+   release run.
 8. `git diff --stat main` touches no file under `kernels/` or `src/`, nor
    `tools/transform_ds_for_slang.py`. In `include/slabitz.h` only comments and
    `SBZ_VERSION_STRING` change.
@@ -203,8 +240,11 @@ From the worktree with `. $SLABITZ_DEV_ROOT/env.sh`, `PYTHONPATH=$PWD`.
   "installed package" test must fail (it imports `./slabitz`).
 - Read every new sentence in `include/slabitz.h` against the code path it
   describes (Part B items 1-6); the worker does not write these.
-- Each moved or renamed doc link opens (`mkdocs build --strict` plus `ls` on
-  links outside the mkdocs tree).
+- Rerun `check_links.py` (acceptance 6) on the branch; then break one link
+  in a moved report by hand: it must be reported.
+- Run acceptance 4 without `PYTHONSAFEPATH=1` and without the `sys.path`
+  cleanup: the "installed package" test must fail, which shows the test can
+  tell the two apart.
 
 ## Report
 
