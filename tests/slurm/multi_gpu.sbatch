@@ -41,7 +41,8 @@ REPO="$PWD"
 export PATH="/usr/bin:/bin:$PATH"
 unset LD_LIBRARY_PATH PYTHONPATH CONDA_PREFIX PYTHONHOME
 # an x86 conda environment (env.sh) in the submitting shell exports its compiler flags
-unset CFLAGS CXXFLAGS CPPFLAGS LDFLAGS DEBUG_CFLAGS DEBUG_CXXFLAGS DEBUG_CPPFLAGS
+# and its triplet as BUILD and HOST (pac-zstd's Makefile reads BUILD as its build dir)
+unset CFLAGS CXXFLAGS CPPFLAGS LDFLAGS DEBUG_CFLAGS DEBUG_CXXFLAGS DEBUG_CPPFLAGS BUILD HOST
 # PY_EXTRA_PATH: directories put on PYTHONPATH (e.g. a stand-in for a missing module)
 EXTRA="${PY_EXTRA_PATH:-}"
 [ -n "$EXTRA" ] && export PYTHONPATH="$EXTRA"
@@ -136,8 +137,8 @@ elif [ "$MODE" != "--quick" ]; then
     for e in "$SET"/*; do
         [ "$(basename "$e")" = sbz_kernels_gen.h ] || ln -sfn "$e" "$TREE/build/$(basename "$e")"
     done
-    ln -sfn "$(readlink -f "$REPO/build/kernels")" "$TREE/build/kernels"
-    echo "kernels: $SET (+ portable $(readlink -f "$REPO/build/kernels"))"
+    ln -sfn "$(readlink "$REPO/build/kernels")" "$TREE/build/kernels"
+    echo "kernels: $SET (+ portable $(readlink "$REPO/build/kernels"))"
     unset SLABITZ_KERNEL_DIR
     # pac-zstd (the encoders' reference, ext/ in the dev root) is built for x86 only: build
     # it natively in the tree (libpac.so and its check_rfc validator); PAC_LIB points the
@@ -147,7 +148,7 @@ elif [ "$MODE" != "--quick" ]; then
         rm -rf "$TREE/pac-zstd"
         mkdir -p "$TREE/pac-zstd"
         tar -C "$PAC_SRC" --exclude='./build*' --exclude=./.git -cf - . | tar -C "$TREE/pac-zstd" -xf -
-        (stage pac-zstd make -s -C "$TREE/pac-zstd" CC=$CC build/libpac.so build/check_rfc) &&
+        (stage pac-zstd make -s -j8 -C "$TREE/pac-zstd" CC=$CC BUILD=build build/libpac.so build/check_rfc) &&
             export PAC_LIB="$TREE/pac-zstd/build/libpac.so" || fail=1
     fi
     # tools/edu_oracle.py compiles its reference decoder on first use: build it here
