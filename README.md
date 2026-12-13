@@ -81,6 +81,9 @@ CUDA_ARCH=sm_61 pixi run test    # fetch slangc, build kernels + lib, run tests
 Set `CUDA_ARCH` to your GPU (`sm_50` Maxwell, `sm_61` Pascal, `sm_89` Ada/L40S).
 The pixi environment (`pixi.toml`, `pixi.lock`) provides Python 3.12, numpy,
 zstandard, h5py, hdf5plugin, bitshuffle, gcc 13, pytest, lz4, and CUDA 12.6.
+The tests reach zstd and LZ4 through `tests/zstd_compat.py` (the Python 3.14
+`compression.zstd` API) and `tests/lz4_compat.py`: on an older Python, or without
+python-zstandard / python-lz4, they use libzstd and liblz4 through ctypes.
 The host only needs the NVIDIA driver (`libcuda.so.1`).
 
 ### At ESRF (shared root)
@@ -104,7 +107,8 @@ SLABITZ_KERNEL_DIR=$PWD/build/kernels python3 examples/quickstart.py
 ### Without pixi
 
 Needs x86_64 Linux (glibc >= 2.28), CUDA 12.x `nvcc`, C compiler, `make`,
-`curl`, Python 3 with `numpy`, `zstandard`, `h5py`, `hdf5plugin`, `bitshuffle`:
+`curl`, Python 3 with `numpy`, `h5py`, `hdf5plugin`, `bitshuffle`, and libzstd
+(1.4.0 or newer) and liblz4 shared libraries (or Python 3.14+ for zstd):
 
 ```bash
 tools/fetch_slangc.sh

@@ -4,7 +4,7 @@
 Compares against a DS-mirroring oracle and libzstd. Valid inputs (single and
 concatenated zstd frames, raw/RLE/compressed blocks, a skippable frame and
 checksummed frames) are decoded with sbz_dctx_decompress and checked byte-exact
-against `zstandard`; frame/block counts come from sbz_dctx_counters and are
+against libzstd (`zstd_compat`); frame/block counts come from sbz_dctx_counters and are
 checked against the Python structural oracle (_walk); the GPU literal/sequence
 totals are checked against the edu_oracle. Every check prints the number of
 values compared and fails if that is zero.
@@ -27,7 +27,7 @@ import platform
 import shutil
 import subprocess
 import sys
-import zstandard as zstd
+from zstd_compat import zstd
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
@@ -270,7 +270,6 @@ def raw_frame(payload, fcs_flag=2, last=True, desc_or=0, corrupt_block=None,
               checksum_bytes=0, not_last=False, window=None, block_size=None,
               dict_id=None):
     """Single zstd frame with one raw block. Hand-crafted to hit specific checks."""
-    total = len(payload) if fcs_flag in (0, 2) else payload
     desc = 0x20 | (fcs_flag << 6) | desc_or
     if dict_id is not None:
         desc |= 0x01
@@ -448,19 +447,23 @@ def fuzz_seeds():
     noise = bytes(rnd.getrandbits(8) for _ in range(700))       # incompressible -> raw block
     zeros = bytes(300000)                                       # several RLE-ish 128 KiB blocks
     mixed = (bytes(rnd.getrandbits(8) for _ in range(200)) + bytes(140000)) * 2
-    c = lambda lvl, **kw: zstd.ZstdCompressor(level=lvl, **kw)
+    P = zstd.CompressionParameter
+
+    def c(data, lvl, checksum=0, content_size=1):
+        return zstd.compress(data, options={P.compression_level: lvl, P.checksum_flag: checksum,
+                                            P.content_size_flag: content_size})
     skip = struct.pack("<II", 0x184D2A53, 5) + b"skip!"
     seeds = [
-        c(3).compress(b"hello-host-walk-fuzz" * 4),
-        c(1).compress(text),
-        c(19, write_checksum=True).compress(text),
-        c(3, write_content_size=False).compress(text),
-        c(3).compress(noise),
-        c(3).compress(zeros),
-        c(3, write_checksum=True).compress(mixed),
-        c(3).compress(text) + c(3).compress(noise) + c(3).compress(zeros),
-        skip + c(3).compress(text) + skip,
-        c(3).compress(b""),
+        c(b"hello-host-walk-fuzz" * 4, 3),
+        c(text, 1),
+        c(text, 19, checksum=1),
+        c(text, 3, content_size=0),
+        c(noise, 3),
+        c(zeros, 3),
+        c(mixed, 3, checksum=1),
+        c(text, 3) + c(noise, 3) + c(zeros, 3),
+        skip + c(text, 3) + skip,
+        c(b"", 3),
     ]
     for sd in seeds:
         assert len(sd) < 10000, len(sd)
@@ -530,11 +533,11 @@ def main():
     # --- valid inputs ---
     for lev in (1, 3, 6, 12):
         exp = payload(10 + lev)
-        comp = zstd.ZstdCompressor(level=lev).compress(exp)
+        comp = zstd.compress(exp, lev)
         compared, o = check_valid(lib, "single lev%d" % lev, comp, exp, compared)
         ok &= o
-    a = zstd.ZstdCompressor(level=5).compress(payload(1))
-    b = zstd.ZstdCompressor(level=9).compress(payload(2))
+    a = zstd.compress(payload(1), 5)
+    b = zstd.compress(payload(2), 9)
     compared, o = check_valid(lib, "concatenated", a + b, payload(1) + payload(2), compared)
     ok &= o
     syn = make_raw_rle_frame()
@@ -546,7 +549,8 @@ def main():
     compared, o = check_valid(lib, "zstd+skippable+zstd", sk, payload(1) + payload(2), compared)
     ok &= o
     # checksummed frame
-    csum = zstd.ZstdCompressor(level=3, write_checksum=True).compress(payload(3))
+    csum = zstd.compress(payload(3), options={zstd.CompressionParameter.compression_level: 3,
+                                              zstd.CompressionParameter.checksum_flag: 1})
     compared, o = check_valid(lib, "checksum frame", csum, payload(3), compared)
     ok &= o
 

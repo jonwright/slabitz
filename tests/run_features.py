@@ -4,7 +4,7 @@
 Proves that every zstd format feature the slabitz decoder must handle has
 actually been exercised.  For each corpus entry we decode with the slabitz
 library (sbz_dctx_decompress and sbz_dctx_decompress_frames) and compare the
-output byte-exact against `zstandard` (libzstd).  Each entry is classified
+output byte-exact against libzstd (`zstd_compat`).  Each entry is classified
 with the educational decoder (tools.edu_oracle, via its hook tags) plus a
 Python parse of the frame header, and the features fill a matrix.  A matrix
 cell with a count of 0 is a FAILURE, never a skip.  An entry whose result does
@@ -40,7 +40,7 @@ import os
 import struct
 import sys
 
-import zstandard as zstd
+from zstd_compat import zstd
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
@@ -431,12 +431,11 @@ def make_libzstd_corpus():
     rng = random.Random(1234)
     entries = []
 
-    def add(name, data, **cparams):
-        try:
-            c = zstd.ZstdCompressor(**cparams)
-        except TypeError:
-            return
-        comp = c.compress(data)
+    P = zstd.CompressionParameter
+
+    def add(name, data, level=3, checksum=0):
+        comp = zstd.compress(data, options={P.compression_level: level,
+                                            P.checksum_flag: checksum})
         entries.append((name, comp, "decode"))
         return comp
 
@@ -510,33 +509,22 @@ def make_libzstd_corpus():
     # write_checksum, write_content_size off (multi-segment no-FCS), params
     for dname in ("text", "skew1", "skew2", "rows"):
         data = datasets[dname]
-        add("zstd-%s-checksum" % dname, data, level=9, write_checksum=True)
-        # streaming compressor: no Frame_Content_Size
-        try:
-            co = zstd.ZstdCompressor(level=5)
-            buf = bytearray()
-            with co.stream_writer(buf) as w:
-                w.write(data)
-            entries.append(("zstd-%s-streaming" % dname, bytes(buf),
-                            "reject:SBZ_ERR_UNSUPPORTED"))
-        except Exception:
-            pass
-        # parameters with a big window_log (pushes window >= 2^29)
-        try:
-            params = zstd.ZstdCompressionParameters.from_level(
-                9, window_log=26)
-            entries.append(("zstd-%s-bigwindow" % dname,
-                            zstd.ZstdCompressor(compression_params=params)
-                            .compress(data), "decode"))
-        except Exception:
-            pass
+        add("zstd-%s-checksum" % dname, data, level=9, checksum=1)
+        # streaming compressor, no pledged size: no Frame_Content_Size
+        co = zstd.ZstdCompressor(5)
+        entries.append(("zstd-%s-streaming" % dname, co.compress(data) + co.flush(),
+                        "reject:SBZ_ERR_UNSUPPORTED"))
+        # a big window_log (2^26)
+        entries.append(("zstd-%s-bigwindow" % dname,
+                        zstd.compress(data, options={P.compression_level: 9,
+                                                     P.window_log: 26}), "decode"))
 
     # concatenated frames + a frame with a single empty block and a checksum
-    a = zstd.ZstdCompressor(level=3).compress(datasets["text"])
-    b = zstd.ZstdCompressor(level=9).compress(datasets["zeros"])
+    a = zstd.compress(datasets["text"], 3)
+    b = zstd.compress(datasets["zeros"], 9)
     entries.append(("zstd-concat2", a + b, "decode"))
     entries.append(("zstd-empty-frame",
-                    zstd.ZstdCompressor(level=3).compress(b""), "decode"))
+                    zstd.compress(b"", 3), "decode"))
     return entries
 
 
@@ -589,18 +577,15 @@ def make_handbuilt_corpus():
     #      real zstd frames so a skip leaves non-empty payloads) ----
     payload1 = b"metadata-1"
     payload2 = b"metadata-2"
-    z = zstd.ZstdCompressor(level=5).compress(b"payload between frames " * 50)
-    pz = zstd.ZstdCompressor(level=5).compress(b"trailing payload " * 50)
+    z = zstd.compress(b"payload between frames " * 50, 5)
+    pz = zstd.compress(b"trailing payload " * 50, 5)
     add("hand-skippable-start", skippable_frame(payload1) + z)
     add("hand-skippable-middle", z + skippable_frame(payload2) + pz)
     add("hand-skippable-end", z + skippable_frame(payload1))
 
-    # ---- checksum on: covered by the libzstd write_checksum corpus entries
-    #      (python-zstandard's decompress VERIFIES the checksum, so a hand
-    #      frame would need the real XXH64 bytes; the libzstd frames have them).
-    #      A skippable frame at the very start of a stream is not accepted by
-    #      python-zstandard's decompress(), so the hand-built skippable streams
-    #      start with a real zstd frame (middle and end are covered). ----
+    # ---- checksum on: covered by the libzstd checksum corpus entries
+    #      (libzstd's decompress VERIFIES the checksum, so a hand frame would
+    #      need the real XXH64 bytes; the libzstd frames have them). ----
 
     # ---- 1-byte FCS (single-segment, fcs_flag 0 -> content < 256) ----
     content = b"tiny" * 60  # 240 bytes
@@ -768,7 +753,7 @@ def main():
                 continue
             if want is None:
                 unexpected += 1
-                failures.append("%s: zstandard could not decode a valid frame"
+                failures.append("%s: libzstd could not decode a valid frame"
                                 % name)
                 per_entry[name] = (kind, rc, None)
                 continue
@@ -909,25 +894,12 @@ def main():
 
 
 def _zstd_decompress(data):
-    """Decode `data` with libzstd, skipping skippable frames (which
-    python-zstandard's single-shot decompress() does not accept at the start)."""
+    """Decode every frame of `data` with libzstd (skippable frames give nothing),
+    None if libzstd refuses it."""
     try:
-        return zstd.ZstdDecompressor().decompress(strip_skippable(data))
+        return zstd.decompress(data)
     except Exception:
         return None
-
-
-def strip_skippable(buf):
-    n = len(buf)
-    pos = 0
-    while pos < n:
-        magic = struct.unpack_from("<I", buf, pos)[0]
-        if SKIP_BASE <= magic <= SKIP_BASE + 0xF:
-            fsz = struct.unpack_from("<I", buf, pos + 4)[0]
-            pos += 8 + fsz
-        else:
-            return buf[pos:]
-    return b""
 
 
 def reproducer_path(name, data):

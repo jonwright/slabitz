@@ -134,7 +134,6 @@ def check_h5(lib, path, expect, failures):
     with h5py.File(path, "r") as f:
         for name in f:
             ds = f[name]
-            want_sha = None
             ref = hashlib.sha256(np.ascontiguousarray(ds[()]).tobytes()).hexdigest()
             if expect:
                 e = expect.get("datasets", {}).get(name) if "datasets" in expect else expect.get("raw_sha256")
@@ -173,7 +172,7 @@ def check_zst(lib, path, want, failures, expect_reject=False):
 
 
 def subset(lib, failures):
-    import subprocess
+    from zstd_compat import zstd
     man = json.load(open(os.path.join(DATA, "MANIFEST.json")))
     total = 0
     for name in sorted(man):
@@ -183,11 +182,15 @@ def subset(lib, failures):
             n = check_h5(lib, path, ent, failures)
         else:
             z = open(path, "rb").read()
-            ref = subprocess.run(["/bin/zstd", "-d", "-q", "-c"], input=z, capture_output=True)
-            if ref.returncode != 0 or hashlib.sha256(ref.stdout).hexdigest() != ent["raw_sha256"]:
-                failures.append("%s: zstd -d output != manifest sha256" % name)
+            try:
+                ref = zstd.decompress(z)
+            except zstd.ZstdError as ex:
+                failures.append("%s: libzstd refused it: %s" % (name, ex))
                 continue
-            n = check_zst(lib, path, ref.stdout, failures, ent.get("expected_reject", False))
+            if hashlib.sha256(ref).hexdigest() != ent["raw_sha256"]:
+                failures.append("%s: libzstd output != manifest sha256" % name)
+                continue
+            n = check_zst(lib, path, ref, failures, ent.get("expected_reject", False))
         total += n
         print("%-44s %9d bytes %s" % (name, n, "" if n or not ent.get("expected_reject") else "(rejected, as expected)"))
     return total

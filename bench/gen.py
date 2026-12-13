@@ -16,8 +16,14 @@ Generation contract
 for a given (dataset, n_bytes, seed). The caller slices this blob into ``n_bytes/chunk_bytes``
 frames; because a fixed seed yields one fixed blob, the frames are distinct and reproducible.
 """
+import os
+import sys
+
 import numpy as np
-import zstandard as zstd
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                                "tests"))
+from zstd_compat import zstd  # noqa: E402
 
 WORDS = "the quick brown fox jumps over lazy dog run fast stop slow near far".split()
 
@@ -66,5 +72,4 @@ def make_frames(dataset, n_frames, chunk_bytes, seed):
 
 def compress(payloads, level):
     """Compress each payload into one independent zstd frame (content size written)."""
-    c = zstd.ZstdCompressor(level=level)
-    return [c.compress(p) for p in payloads]
+    return [zstd.compress(p, level) for p in payloads]

@@ -10,7 +10,7 @@ Usage:
 """
 import os
 import sys
-import zstandard as zstd
+from zstd_compat import zstd
 import random
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -33,7 +33,7 @@ def i32(v):
 
 
 def make_block(payload, level):
-    comp = zstd.ZstdCompressor(level=level).compress(payload)
+    comp = zstd.compress(payload, level)
     try:
         _, blocks = zstd_frame.parse_frame(comp)
     except ValueError as e:

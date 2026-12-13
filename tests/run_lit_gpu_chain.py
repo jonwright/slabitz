@@ -15,7 +15,7 @@ import random
 import struct
 import sys
 import ctypes as ct
-import zstandard as zstd
+from zstd_compat import zstd
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
@@ -49,7 +49,7 @@ def pack_u8_bytes(dst):
 
 def main():
     payload = make_payload(int(os.environ.get("LIT_N", 541)), int(os.environ.get("LIT_SEED", 1)))
-    comp = zstd.ZstdCompressor(level=5).compress(payload)
+    comp = zstd.compress(payload, 5)
     _, blocks = zstd_frame.parse_frame(comp)
     block = [b for b in blocks if b.type_name == "compressed"][0].data
     n = len(block)
@@ -81,7 +81,6 @@ def main():
     # ---- GPU setup ----
     data = bytearray(block)
     data += b"\x00" * ((-len(data)) % 4)
-    n_u32 = len(data) // 4
 
     with open(CUBIN, "rb") as f:
         cubin = f.read()

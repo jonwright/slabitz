@@ -12,7 +12,7 @@ import os
 import sys
 import ctypes as ct
 import struct
-import zstandard as zstd
+from zstd_compat import zstd
 import random
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -43,7 +43,7 @@ def make_payload(n=541, seed=1):
 def main():
     import os
     payload = make_payload(int(os.environ.get("DHW_N", 541)), int(os.environ.get("DHW_SEED", 1)))
-    comp = zstd.ZstdCompressor(level=5).compress(payload)
+    comp = zstd.compress(payload, 5)
     _, blocks = zstd_frame.parse_frame(comp)
     block = [b for b in blocks if b.type_name == "compressed"][0].data
     n = len(block)
@@ -111,7 +111,6 @@ def main():
     drv.synchronize()
 
     raw = out_weights.to_host(MAX_HUFW * 4)
-    gw = [raw[i] for i in range(MAX_HUFW * 4)]  # bytes
     # masked U8: each weight is one byte in consecutive byte slots of the dword array
     g_bytes = [raw[i] for i in range(len(raw))]
     g_count_raw = out_count.to_host(MAX_HUFW * 4)

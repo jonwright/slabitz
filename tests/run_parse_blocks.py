@@ -53,8 +53,8 @@ def make_payload(n=541, seed=1):
 
 
 def make_compressed_block(payload, level=5):
-    import zstandard as zstd
-    comp = zstd.ZstdCompressor(level=level).compress(payload)
+    from zstd_compat import zstd
+    comp = zstd.compress(payload, level)
     frames, blocks = zstd_frame.parse_frame(comp)
     cbs = [b for b in blocks if b.type_name == "compressed"]
     assert cbs, "no compressed block produced"
@@ -99,8 +99,6 @@ def run(drv, fn, block):
     hl2hw = loader.DeviceMemory(drv, MAXCPB * 4)
     hcl = loader.DeviceMemory(drv, MAXCPB * 4)
     pfb = loader.DeviceMemory(drv, 64 * 4)                  # inPerFrameBlockCountCMP
-    gbi = loader.DeviceMemory(drv, MAXCPB * 4)              # inGlobalBlockIndexPerCmpBlock
-    dargs = loader.DeviceMemory(drv, 64 * 4)                # inDispatchArgs
     pfbM = loader.DeviceMemory(drv, 8)                      # inBlocksCMPRefs (1 OffsetAndSize)
     gbiM = loader.DeviceMemory(drv, 4)                      # inGlobalBlockIndexPerCmpBlock
     dargsM = loader.DeviceMemory(drv, 16 * 4)               # inDispatchArgs

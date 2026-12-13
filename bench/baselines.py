@@ -9,24 +9,26 @@ nvCOMP
 ``nvidia.nvcomp`` with ``algorithm='Zstd'`` and ``bitstream_kind=RVB``... no: ``RAW`` (zstd whole
 frames must be fed with ``BitstreamKind.RAW``). Batched decode via ``nvcomp.BatchArray`` built with
 ``nvcomp.as_arrays(contiguous_device_buffer, offsets, sizes)`` (a list of arrays is rejected), then
-``codec.decode(batch, data_type='|u1')``. The frames' content size is written by ``zstandard`` so
+``codec.decode(batch, data_type='|u1')``. The frames' content size is written by libzstd so
 nvCOMP knows each output size. The decode is async, so we time it on a CUDA stream plus a
 ``stream.synchronize()``.
 
 CPU
 ---
-``zstandard.ZstdDecompressor().multi_decompress_to_buffer(comps, threads=threads)`` over a list of
-compressed frames, with ``threads=-1`` (all cores) and ``threads=1`` (single core).
+``zstd.decompress`` (``tests/zstd_compat.py``: Python 3.14's ``compression.zstd`` or its ctypes
+backport, both release the GIL while libzstd runs) over a list of compressed frames, one frame per
+task on a thread pool, with ``threads=-1`` (all cores) and ``threads=1`` (single core).
 """
 import os
 import sys
 import time
 
 import numpy as np
-import zstandard as zstd
 
 _REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, _REPO)
+sys.path.insert(0, os.path.join(_REPO, "tests"))
+from zstd_compat import zstd  # noqa: E402
 
 
 def _cupy():
@@ -41,8 +43,7 @@ def _cupy():
 
 
 def _expected(comps):
-    d = zstd.ZstdDecompressor()
-    return [d.decompress(c) for c in comps]
+    return [zstd.decompress(c) for c in comps]
 
 
 def probe_nvcomp(comps):
@@ -98,20 +99,29 @@ def nvcomp_decode_timed(comps, codec=None, gpu=None, offs=None, sizes=None, warm
 
 
 def cpu_decode_timed(comps, threads, warmup=2, reps=5):
-    """Time CPU libzstd multi_decompress_to_buffer over ``comps``. Returns seconds_median."""
+    """Time CPU libzstd decode of ``comps`` on ``threads`` threads (-1: all cores).
+    Returns seconds_median."""
+    from multiprocessing.pool import ThreadPool
+    n = os.cpu_count() if threads == -1 else max(1, threads)
+    pool = ThreadPool(n)
+    chunk = max(1, len(comps) // (4 * n))
+
     def one_run():
         t0 = time.perf_counter()
-        zstd.ZstdDecompressor().multi_decompress_to_buffer(comps, threads=threads)
+        pool.map(zstd.decompress, comps, chunk)
         return time.perf_counter() - t0
-    for _ in range(warmup):
-        one_run()
-    ts = [one_run() for _ in range(reps)]
+    try:
+        for _ in range(warmup):
+            one_run()
+        ts = [one_run() for _ in range(reps)]
+    finally:
+        pool.close()
+        pool.join()
     return sorted(ts)[len(ts) // 2]
 
 
 def run_baselines(comps, n_cpu=None):
     """Run both baselines on the same compressed frames; returns a dict of results."""
-    import os as _os
     n_cpu = n_cpu or (os.cpu_count() if hasattr(os, "cpu_count") else 1)
 
     uncompressed, verified_nv = probe_nvcomp(comps)

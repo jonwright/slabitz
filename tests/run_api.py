@@ -170,7 +170,7 @@ def read_h5_frames(path, max_frames=16):
 
 def main():
     import numpy as np
-    import zstandard as zstd
+    from zstd_compat import zstd
 
     lib = load_lib()
     cu = cuda()
@@ -425,10 +425,9 @@ def main():
     cu.cuMemFree_v2(d_dst_hc)
     cu.cuMemFree_v2(d_err_hc)
 
-    cctx = zstd.ZstdCompressor()
     p0 = b"hello " * 1000
     p1 = b"slabitz " * 1500
-    zf = cctx.compress(p0) + cctx.compress(p1)
+    zf = zstd.compress(p0) + zstd.compress(p1)
     zs_arr = (ct.c_uint64 * 2)()
     zf_cnt = ct.c_uint32()
     zf_tot = ct.c_uint64()
@@ -460,7 +459,7 @@ def main():
 
         def zstd_chunk(a):
             shuf = bitshuffle.bitshuffle(a, block_size=4096).tobytes()
-            blocks = [cctx.compress(shuf[o:o + 8192]) for o in range(0, len(shuf), 8192)]
+            blocks = [zstd.compress(shuf[o:o + 8192]) for o in range(0, len(shuf), 8192)]
             return struct.pack(">QI", a.nbytes, 8192) + b"".join(
                 struct.pack(">I", len(f)) + f for f in blocks)
         r16_z = [zstd_chunk(a16[i]) for i in range(16)]

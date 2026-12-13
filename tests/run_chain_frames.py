@@ -100,11 +100,11 @@ def read_buf(lib, dc, name):
 
 
 def run_one(name):
-    import zstandard as zstd
+    from zstd_compat import zstd
 
     chunk, elem = next((c, e) for n, c, e in make_chunks() if n == name)
     spans, tail, total, bbytes, sizes = walk_chunk(chunk, elem)
-    want = b"".join(zstd.ZstdDecompressor().decompress(chunk[o:o + c]) for o, c in spans)
+    want = b"".join(zstd.decompress(chunk[o:o + c]) for o, c in spans)
     assert len(want) == sum(sizes) * elem
     arr = (Span * len(spans))(*[Span(o, c) for o, c in spans])
 

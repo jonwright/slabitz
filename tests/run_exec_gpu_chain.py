@@ -9,11 +9,10 @@ Usage: run_exec_gpu_chain.py <exec.cubin>
 Env: DSQ_MULTI=1 for multi-sequence blocks; DSQ_SEED/DSQ_N select the payload.
 """
 import os
-import random
 import sys
 import struct
 import ctypes as ct
-import zstandard as zstd
+from zstd_compat import zstd
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
@@ -36,7 +35,7 @@ class Buf(ct.Structure):
 
 def main():
     payload = make_payload(int(os.environ.get("DSQ_N", 541)), int(os.environ.get("DSQ_SEED", 1)))
-    comp = zstd.ZstdCompressor(level=5).compress(payload)
+    comp = zstd.compress(payload, 5)
     _, blocks = zstd_frame.parse_frame(comp)
     block = [b for b in blocks if b.type_name == "compressed"][0].data
     n = len(block)
@@ -67,7 +66,6 @@ def main():
     lit_offs = r["compressed_blocks"][0][0]
     lit_section = [lit_offs, lit_size_val, 0, 0]   # CompressedBlockData (used for RAW/RLE/CMP)
     # For CMP the literals live in inDecompressedLiterals (offs 0); for RAW/RLE in CompressedData.
-    need_decompressed_literals = (lit_type == 0xC0000000)
 
     # ---- GPU setup ----
     block_pad = block + b"\x00" * ((-len(block)) % 4)

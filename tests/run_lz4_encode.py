@@ -18,7 +18,7 @@ import time
 import bitshuffle
 import h5py
 import hdf5plugin  # noqa: F401
-import lz4.block
+from lz4_compat import lz4_block  # lz4.block, or its ctypes backport
 import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -145,7 +145,7 @@ def decode_chunk_lz4_hand(chunk_bytes, elem_size, dtype):
         if nb > 0:
             (csize,) = struct.unpack(">I", chunk_bytes[pos : pos + 4])
             pos += 4
-            raw_t = lz4.block.decompress(chunk_bytes[pos : pos + csize], uncompressed_size=nb)
+            raw_t = lz4_block.decompress(chunk_bytes[pos : pos + csize], uncompressed_size=nb)
             pos += csize
             t_arr = np.frombuffer(raw_t, dtype=dtype)
             out.extend(bitshuffle.bitunshuffle(t_arr, nb // elem_size).view(np.uint8).tobytes())
