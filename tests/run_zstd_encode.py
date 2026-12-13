@@ -56,7 +56,7 @@ class SbzBshufGeom(ct.Structure):
 
 
 class PrimaryCuda:
-    """Tiny ctypes wrapper over the primary CUDA context retained by sbz_ctx_create."""
+    """Tiny ctypes wrapper over device 0's context, made current before sbz_ctx_create."""
 
     def __init__(self):
         cu = ct.CDLL(os.environ.get("CUDA_DRIVER", "libcuda.so.1"))
@@ -64,8 +64,24 @@ class PrimaryCuda:
         cu.cuCtxGetCurrent.argtypes = [ct.POINTER(ct.c_void_p)]
         cu.cuCtxSetCurrent.argtypes = [ct.c_void_p]
         self._pctx = ct.c_void_p()
+        assert cu.cuInit(0) == 0, "cuInit failed"
         rc = cu.cuCtxGetCurrent(ct.byref(self._pctx))
-        assert rc == 0 and self._pctx.value, "cuCtxGetCurrent failed: %d" % rc
+        assert rc == 0, "cuCtxGetCurrent failed: %d" % rc
+        if not self._pctx.value:
+            # T26: the library leaves no context of its own current, so make device 0's
+            # primary context (driver 340: one of our own) current before sbz_*_create,
+            # which then uses it: our buffers and the library's share a context.
+            d = ct.c_int()
+            assert cu.cuDeviceGet(ct.byref(d), 0) == 0, "cuDeviceGet failed"
+            retain = getattr(cu, "cuDevicePrimaryCtxRetain", None)
+            if retain is not None:
+                retain.argtypes = [ct.POINTER(ct.c_void_p), ct.c_int]
+                rc = retain(ct.byref(self._pctx), d)
+            else:
+                cu.cuCtxCreate_v2.argtypes = [ct.POINTER(ct.c_void_p), ct.c_uint, ct.c_int]
+                rc = cu.cuCtxCreate_v2(ct.byref(self._pctx), 0, d)
+            assert rc == 0 and self._pctx.value, "device 0 context: CUresult %d" % rc
+            cu.cuCtxSetCurrent(self._pctx)
         self.mem_alloc = cu.cuMemAlloc_v2
         self.mem_alloc.argtypes = [ct.POINTER(ct.c_uint64), ct.c_size_t]
         self.mem_free = cu.cuMemFree_v2
@@ -272,9 +288,9 @@ def run_tests(fast=False):
     enc = pac.pac_create(PAC_ZSTD)
 
     err = ct.create_string_buffer(512)
+    cu = PrimaryCuda()  # first: sbz_ctx_create uses its context
     ctx = lib.sbz_ctx_create(0, KDIR.encode(), err, len(err))
     assert ctx, "sbz_ctx_create failed: %s" % err.value.decode()
-    cu = PrimaryCuda()
 
     try:
         cases = []
@@ -553,9 +569,9 @@ def run_bench():
     lib = load_sbz()
     pac = load_pac()
     err = ct.create_string_buffer(512)
+    cu = PrimaryCuda()  # first: sbz_ctx_create uses its context
     ctx = lib.sbz_ctx_create(0, KDIR.encode(), err, len(err))
     assert ctx, "sbz_ctx_create failed: %s" % err.value.decode()
-    cu = PrimaryCuda()
     ex = os.environ.get("SLABITZ_EXAMPLES", "")
     ncpu = os.cpu_count() or 4
     nframes = 16

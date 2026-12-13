@@ -21,16 +21,59 @@ typedef struct mock_be {
     unsigned long host_free_calls;
     unsigned long launch_calls;
     unsigned long fail_on_launch;
+    int depth; /* T26: enter/leave nesting; every op must run inside */
 } mock_be;
+
+/* T26: an operation outside the context bracket is a library bug */
+static void mock_in(sbz_backend *be, const char *op)
+{
+    if (((mock_be *)be)->depth <= 0) {
+        fprintf(stderr, "FAIL: backend op %s outside enter/leave\n", op);
+        abort();
+    }
+}
 
 static void mock_destroy(sbz_backend *be)
 {
+    /* sbz_ectx_destroy enters once, and the destroy ends the bracket */
+    if (((mock_be *)be)->depth != 1) {
+        fprintf(stderr, "FAIL: destroy at bracket depth %d (want 1)\n", ((mock_be *)be)->depth);
+        abort();
+    }
     free(be);
+}
+
+static int mock_enter(sbz_backend *be)
+{
+    ++((mock_be *)be)->depth;
+    return SBZ_OK;
+}
+
+static void mock_leave(sbz_backend *be)
+{
+    if (--((mock_be *)be)->depth < 0) {
+        fprintf(stderr, "FAIL: leave without enter\n");
+        abort();
+    }
+}
+
+static int mock_check_stream(sbz_backend *be, void *stream)
+{
+    (void)stream;
+    mock_in(be, "check_stream");
+    return SBZ_OK;
+}
+
+static int mock_device(const sbz_backend *be)
+{
+    (void)be;
+    return 0;
 }
 
 static int mock_alloc(sbz_backend *be, size_t bytes, sbz_devptr *out)
 {
     mock_be *m = (mock_be *)be;
+    mock_in(be, "alloc");
     if (bytes > (64u << 20)) {
         snprintf(be->err, sizeof(be->err), "mock alloc > 64 MiB (%zu)", bytes);
         return SBZ_ERR_NOMEM;
@@ -42,12 +85,14 @@ static int mock_alloc(sbz_backend *be, size_t bytes, sbz_devptr *out)
 
 static void mock_free(sbz_backend *be, sbz_devptr p)
 {
+    mock_in(be, "free");
     (void)be;
     (void)p;
 }
 
 static int mock_upload(sbz_backend *be, sbz_devptr dst, const void *src, size_t bytes)
 {
+    mock_in(be, "upload");
     (void)be;
     (void)dst;
     (void)src;
@@ -57,6 +102,7 @@ static int mock_upload(sbz_backend *be, sbz_devptr dst, const void *src, size_t 
 
 static int mock_download(sbz_backend *be, void *dst, sbz_devptr src, size_t bytes)
 {
+    mock_in(be, "download");
     (void)be;
     (void)src;
     if (dst && bytes)
@@ -66,6 +112,7 @@ static int mock_download(sbz_backend *be, void *dst, sbz_devptr src, size_t byte
 
 static int mock_fill32(sbz_backend *be, sbz_devptr dst, uint32_t value, size_t count)
 {
+    mock_in(be, "fill32");
     (void)be;
     (void)dst;
     (void)value;
@@ -77,6 +124,7 @@ static int mock_launch(sbz_backend *be, int kernel, uint32_t groups,
                        const sbz_launch_arg *args, uint32_t nargs)
 {
     mock_be *m = (mock_be *)be;
+    mock_in(be, "launch");
     (void)kernel;
     (void)groups;
     (void)args;
@@ -91,6 +139,7 @@ static int mock_launch(sbz_backend *be, int kernel, uint32_t groups,
 
 static int mock_sync(sbz_backend *be)
 {
+    mock_in(be, "sync");
     (void)be;
     return SBZ_OK;
 }
@@ -98,6 +147,7 @@ static int mock_sync(sbz_backend *be)
 static int mock_host_alloc(sbz_backend *be, size_t bytes, void **out)
 {
     void *p = malloc(bytes ? bytes : 1u);
+    mock_in(be, "host_alloc");
     if (!p) {
         snprintf(be->err, sizeof(be->err), "malloc(%zu) failed", bytes);
         return SBZ_ERR_NOMEM;
@@ -109,6 +159,7 @@ static int mock_host_alloc(sbz_backend *be, size_t bytes, void **out)
 static void mock_host_free(sbz_backend *be, void *p)
 {
     mock_be *m = (mock_be *)be;
+    mock_in(be, "host_free");
     ++m->host_free_calls;
     free(p);
 }
@@ -124,6 +175,7 @@ static int mock_set_stream(sbz_backend *be, void *stream, int use_own)
 
 static int mock_wait_prev(sbz_backend *be)
 {
+    mock_in(be, "wait_prev");
     (void)be;
     return SBZ_OK;
 }
@@ -131,12 +183,14 @@ static int mock_wait_prev(sbz_backend *be)
 static int mock_record_done(sbz_backend *be)
 {
     mock_be *m = (mock_be *)be;
+    mock_in(be, "record_done");
     ++m->record_done_calls;
     return SBZ_OK;
 }
 
 static int mock_query_done(sbz_backend *be)
 {
+    mock_in(be, "query_done");
     (void)be;
     return SBZ_OK;
 }
@@ -144,6 +198,7 @@ static int mock_query_done(sbz_backend *be)
 static int mock_sync_done(sbz_backend *be)
 {
     mock_be *m = (mock_be *)be;
+    mock_in(be, "sync_done");
     ++m->sync_done_calls;
     return SBZ_OK;
 }
@@ -156,6 +211,7 @@ static uint64_t mock_alloc_count(sbz_backend *be)
 
 static int mock_slot(sbz_backend *be, int slot)
 {
+    mock_in(be, "slot");
     (void)be;
     (void)slot;
     return SBZ_OK;
@@ -179,7 +235,11 @@ static const sbz_backend_ops kMockOps = {
     mock_sync_done,
     mock_alloc_count,
     mock_slot,
-    mock_slot
+    mock_slot,
+    mock_enter,
+    mock_leave,
+    mock_check_stream,
+    mock_device
 };
 
 /* Stub required by sbz_ectx_create_cuda in sbz_encode.c */

@@ -1455,9 +1455,10 @@ sbz_dctx *sbz_dctx_create_cuda(int device, const char *kernel_dir, char *errbuf,
 
 void sbz_dctx_destroy(sbz_dctx *dc)
 {
-    int b;
+    int b, entered;
     if (!dc)
         return;
+    entered = sbz_be_enter(dc->be) == SBZ_OK;
     dc->be->ops->sync_done(dc->be);
     for (b = 0; b < B_COUNT; ++b)
         dc->be->ops->free(dc->be, dc->buf[b].ptr);
@@ -1470,7 +1471,9 @@ void sbz_dctx_destroy(sbz_dctx *dc)
     if (dc->snap)
         dc->be->ops->host_free(dc->be, dc->snap);
     if (dc->own_be)
-        dc->be->ops->destroy(dc->be);
+        dc->be->ops->destroy(dc->be); /* restores the caller's context itself */
+    else if (entered)
+        sbz_be_leave(dc->be);
     free(dc->frames);
     free(dc->frame_infos);
     free(dc->frame_status);
@@ -1482,7 +1485,7 @@ const char *sbz_dctx_error(const sbz_dctx *dc)
     return dc ? dc->err : "null context";
 }
 
-int sbz_dctx_parse(sbz_dctx *dc, const void *src, size_t srcSize)
+static int sbz_dctx_parse_impl(sbz_dctx *dc, const void *src, size_t srcSize)
 {
     if (!dc || !src)
         return SBZ_ERR_ARGS;
@@ -1507,7 +1510,7 @@ static int finish(sbz_dctx *dc)
     return dc->pending ? sbz_dctx_wait(dc) : SBZ_OK;
 }
 
-int sbz_dctx_decompress(sbz_dctx *dc, const void *src, size_t srcSize)
+static int sbz_dctx_decompress_impl(sbz_dctx *dc, const void *src, size_t srcSize)
 {
     if (!dc || !src)
         return SBZ_ERR_ARGS;
@@ -1541,8 +1544,8 @@ static int decompress_frames_internal(sbz_dctx *dc, const void *src, size_t srcS
     return SBZ_OK;
 }
 
-int sbz_dctx_decompress_frames(sbz_dctx *dc, const void *src, size_t srcSize,
-                              const sbz_frame_span *frames, uint32_t nframes)
+static int sbz_dctx_decompress_frames_impl(sbz_dctx *dc, const void *src, size_t srcSize,
+                                           const sbz_frame_span *frames, uint32_t nframes)
 {
     if (!dc || !src || !frames)
         return SBZ_ERR_ARGS;
@@ -2512,9 +2515,9 @@ out:
     return rc;
 }
 
-int sbz_dctx_bshuf_decompress_async(sbz_dctx *dc, const void *src, size_t srcSize,
-                                   const sbz_frame_span *chunks, uint32_t nchunks,
-                                   uint32_t elemSize)
+static int sbz_dctx_bshuf_decompress_async_impl(sbz_dctx *dc, const void *src, size_t srcSize,
+                                                const sbz_frame_span *chunks, uint32_t nchunks,
+                                                uint32_t elemSize)
 {
     if (!dc)
         return SBZ_ERR_ARGS;
@@ -2530,16 +2533,16 @@ int sbz_dctx_bshuf_decompress_async(sbz_dctx *dc, const void *src, size_t srcSiz
     return bshuf_common(dc, src, srcSize, chunks, nchunks, elemSize, 0);
 }
 
-int sbz_dctx_bshuf_decompress(sbz_dctx *dc, const void *src, size_t srcSize,
-                             const sbz_frame_span *chunks, uint32_t nchunks, uint32_t elemSize)
+static int sbz_dctx_bshuf_decompress_impl(sbz_dctx *dc, const void *src, size_t srcSize,
+                                          const sbz_frame_span *chunks, uint32_t nchunks, uint32_t elemSize)
 {
     TRY(sbz_dctx_bshuf_decompress_async(dc, src, srcSize, chunks, nchunks, elemSize));
     return finish(dc);
 }
 
-int sbz_dctx_bslz4_decompress_async(sbz_dctx *dc, const void *src, size_t srcSize,
-                                   const sbz_frame_span *chunks, uint32_t nchunks,
-                                   uint32_t elemSize)
+static int sbz_dctx_bslz4_decompress_async_impl(sbz_dctx *dc, const void *src, size_t srcSize,
+                                                const sbz_frame_span *chunks, uint32_t nchunks,
+                                                uint32_t elemSize)
 {
     if (!dc)
         return SBZ_ERR_ARGS;
@@ -2697,7 +2700,7 @@ static int wait_zstd(sbz_dctx *dc)
     return SBZ_OK;
 }
 
-int sbz_dctx_wait(sbz_dctx *dc)
+static int sbz_dctx_wait_impl(sbz_dctx *dc)
 {
     uint32_t *status;
     uint32_t i, n;
@@ -2741,9 +2744,9 @@ int sbz_dctx_wait(sbz_dctx *dc)
     return SBZ_OK;
 }
 
-int sbz_dctx_bshuf_decompress_device(sbz_dctx *dc, uint64_t dev_src, size_t srcSize,
-                                    const sbz_frame_span *chunks, uint32_t nchunks,
-                                    const sbz_bshuf_geom *geom)
+static int sbz_dctx_bshuf_decompress_device_impl(sbz_dctx *dc, uint64_t dev_src, size_t srcSize,
+                                                 const sbz_frame_span *chunks, uint32_t nchunks,
+                                                 const sbz_bshuf_geom *geom)
 {
     int rc;
     if (!dc || !dev_src || !geom || !chunks)
@@ -2769,9 +2772,9 @@ int sbz_dctx_bshuf_decompress_device(sbz_dctx *dc, uint64_t dev_src, size_t srcS
     return rc;
 }
 
-int sbz_dctx_bslz4_decompress_device(sbz_dctx *dc, uint64_t dev_src, size_t srcSize,
-                                    const sbz_frame_span *chunks, uint32_t nchunks,
-                                    const sbz_bshuf_geom *geom)
+static int sbz_dctx_bslz4_decompress_device_impl(sbz_dctx *dc, uint64_t dev_src, size_t srcSize,
+                                                 const sbz_frame_span *chunks, uint32_t nchunks,
+                                                 const sbz_bshuf_geom *geom)
 {
     int rc;
     if (!dc || !dev_src || !geom || !chunks)
@@ -2861,8 +2864,8 @@ static int replay_device(sbz_dctx *dc)
     return rc;
 }
 
-int sbz_dctx_bslz4_decompress(sbz_dctx *dc, const void *src, size_t srcSize,
-                             const sbz_frame_span *chunks, uint32_t nchunks, uint32_t elemSize)
+static int sbz_dctx_bslz4_decompress_impl(sbz_dctx *dc, const void *src, size_t srcSize,
+                                          const sbz_frame_span *chunks, uint32_t nchunks, uint32_t elemSize)
 {
     int rc = sbz_dctx_bslz4_decompress_async(dc, src, srcSize, chunks, nchunks, elemSize);
     if (rc != SBZ_OK)
@@ -2914,7 +2917,7 @@ int sbz_dctx_zstd_fused_frames(const sbz_dctx *dc, uint32_t *frames)
     return SBZ_OK;
 }
 
-int sbz_dctx_read_buffer(sbz_dctx *dc, const char *name, void *dst, size_t *bytes_inout)
+static int sbz_dctx_read_buffer_impl(sbz_dctx *dc, const char *name, void *dst, size_t *bytes_inout)
 {
     int b;
     size_t n;
@@ -2981,6 +2984,13 @@ const char *sbz_ctx_error(const sbz_ctx *ctx)
     if (!ctx)
         return "null context";
     return (ctx->last_was_encode && ctx->ec) ? sbz_ectx_error(ctx->ec) : sbz_dctx_error(ctx->dc);
+}
+
+int sbz_ctx_device(const sbz_ctx *ctx)
+{
+    if (!ctx || !ctx->dc || !ctx->dc->be->ops->device)
+        return SBZ_ERR_ARGS;
+    return ctx->dc->be->ops->device(ctx->dc->be);
 }
 
 uint64_t sbz_ctx_alloc_count(const sbz_ctx *ctx)
@@ -3515,10 +3525,10 @@ static int public_wait(sbz_dctx *dc)
     return first;
 }
 
-int sbz_bshuf_decode_device(sbz_ctx *ctx, int codec, const sbz_bshuf_geom *geom,
-                            uint64_t dev_src, const sbz_chunk *chunks, uint32_t n,
-                            uint64_t dev_dst, uint64_t dst_stride, uint64_t dst_capacity,
-                            uint64_t dev_err, void *stream)
+static int bshuf_decode_device_impl(sbz_ctx *ctx, int codec, const sbz_bshuf_geom *geom,
+                                    uint64_t dev_src, const sbz_chunk *chunks, uint32_t n,
+                                    uint64_t dev_dst, uint64_t dst_stride, uint64_t dst_capacity,
+                                    uint64_t dev_err, void *stream)
 {
     sbz_dctx *dc;
     sbz_call_rec r;
@@ -3548,9 +3558,9 @@ int sbz_bshuf_decode_device(sbz_ctx *ctx, int codec, const sbz_bshuf_geom *geom,
     return public_call(dc, &r);
 }
 
-int sbz_bshuf_decode(sbz_ctx *ctx, int codec, uint32_t elem_size, const void *host_src,
-                     uint64_t dev_src, const sbz_chunk *chunks, uint32_t n, uint64_t dev_dst,
-                     uint64_t dst_stride, uint64_t dst_capacity, uint64_t dev_err, void *stream)
+static int bshuf_decode_impl(sbz_ctx *ctx, int codec, uint32_t elem_size, const void *host_src,
+                             uint64_t dev_src, const sbz_chunk *chunks, uint32_t n, uint64_t dev_dst,
+                             uint64_t dst_stride, uint64_t dst_capacity, uint64_t dev_err, void *stream)
 {
     sbz_dctx *dc;
     sbz_call_rec r;
@@ -3580,9 +3590,9 @@ int sbz_bshuf_decode(sbz_ctx *ctx, int codec, uint32_t elem_size, const void *ho
     return public_call(dc, &r);
 }
 
-int sbz_zstd_decode(sbz_ctx *ctx, const void *host_src, size_t src_size, uint64_t dev_src,
-                    const sbz_chunk *frames, uint32_t n, uint64_t dev_dst, uint64_t dst_capacity,
-                    uint64_t dev_err, void *stream)
+static int zstd_decode_impl(sbz_ctx *ctx, const void *host_src, size_t src_size, uint64_t dev_src,
+                            const sbz_chunk *frames, uint32_t n, uint64_t dev_dst, uint64_t dst_capacity,
+                            uint64_t dev_err, void *stream)
 {
     sbz_call_rec r;
     if (!ctx || !ctx->dc || !host_src || src_size == 0 || !dev_dst)
@@ -3604,10 +3614,10 @@ int sbz_zstd_decode(sbz_ctx *ctx, const void *host_src, size_t src_size, uint64_
     return public_call(ctx->dc, &r);
 }
 
-int sbz_bshuf_encode_device(sbz_ctx *ctx, int codec, uint32_t elem_size,
-                            uint32_t block_bytes, uint64_t dev_src, uint32_t nframes,
-                            uint64_t frame_bytes, uint64_t dev_dst, uint64_t dst_capacity,
-                            uint64_t dev_chunk_offs, void *stream)
+static int bshuf_encode_device_impl(sbz_ctx *ctx, int codec, uint32_t elem_size,
+                                    uint32_t block_bytes, uint64_t dev_src, uint32_t nframes,
+                                    uint64_t frame_bytes, uint64_t dev_dst, uint64_t dst_capacity,
+                                    uint64_t dev_chunk_offs, void *stream)
 {
     int rc;
     if (!ctx || !ctx->dc)
@@ -3635,7 +3645,7 @@ int sbz_bshuf_encode_device(sbz_ctx *ctx, int codec, uint32_t elem_size,
     return rc;
 }
 
-int sbz_ctx_wait(sbz_ctx *ctx)
+static int ctx_wait_impl(sbz_ctx *ctx)
 {
     int had_enc, rc_enc = SBZ_OK, rc_dec = SBZ_OK;
     if (!ctx || !ctx->dc)
@@ -3658,7 +3668,7 @@ int sbz_ctx_wait(sbz_ctx *ctx)
     return SBZ_OK;
 }
 
-int sbz_ctx_query(sbz_ctx *ctx)
+static int ctx_query_impl(sbz_ctx *ctx)
 {
     int rc;
     if (!ctx || !ctx->dc)
@@ -3666,5 +3676,259 @@ int sbz_ctx_query(sbz_ctx *ctx)
     rc = ctx->dc->be->ops->query_done(ctx->dc->be);
     if (rc != SBZ_OK)
         return rc;
-    return sbz_ctx_wait(ctx);
+    return ctx_wait_impl(ctx);
+}
+
+/* ---- T26: exported entry points: the context bracket (sbz_backend.h) around
+ * the implementations above, so the caller's CUDA context is current again on
+ * every return. Calls between them nest (only the outermost pair switches). */
+
+int sbz_dctx_parse(sbz_dctx *dc, const void *src, size_t srcSize)
+{
+    int rc;
+    if (!dc)
+        return SBZ_ERR_ARGS;
+    if ((rc = sbz_be_enter(dc->be)) != SBZ_OK)
+        return fail(dc, rc, "%s", dc->be->err);
+    rc = sbz_dctx_parse_impl(dc, src, srcSize);
+    sbz_be_leave(dc->be);
+    return rc;
+}
+
+int sbz_dctx_decompress(sbz_dctx *dc, const void *src, size_t srcSize)
+{
+    int rc;
+    if (!dc)
+        return SBZ_ERR_ARGS;
+    if ((rc = sbz_be_enter(dc->be)) != SBZ_OK)
+        return fail(dc, rc, "%s", dc->be->err);
+    rc = sbz_dctx_decompress_impl(dc, src, srcSize);
+    sbz_be_leave(dc->be);
+    return rc;
+}
+
+int sbz_dctx_decompress_frames(sbz_dctx *dc, const void *src, size_t srcSize,
+                              const sbz_frame_span *frames, uint32_t nframes)
+{
+    int rc;
+    if (!dc)
+        return SBZ_ERR_ARGS;
+    if ((rc = sbz_be_enter(dc->be)) != SBZ_OK)
+        return fail(dc, rc, "%s", dc->be->err);
+    rc = sbz_dctx_decompress_frames_impl(dc, src, srcSize, frames, nframes);
+    sbz_be_leave(dc->be);
+    return rc;
+}
+
+int sbz_dctx_bshuf_decompress_async(sbz_dctx *dc, const void *src, size_t srcSize,
+                                   const sbz_frame_span *chunks, uint32_t nchunks,
+                                   uint32_t elemSize)
+{
+    int rc;
+    if (!dc)
+        return SBZ_ERR_ARGS;
+    if ((rc = sbz_be_enter(dc->be)) != SBZ_OK)
+        return fail(dc, rc, "%s", dc->be->err);
+    rc = sbz_dctx_bshuf_decompress_async_impl(dc, src, srcSize, chunks, nchunks, elemSize);
+    sbz_be_leave(dc->be);
+    return rc;
+}
+
+int sbz_dctx_bshuf_decompress(sbz_dctx *dc, const void *src, size_t srcSize,
+                             const sbz_frame_span *chunks, uint32_t nchunks, uint32_t elemSize)
+{
+    int rc;
+    if (!dc)
+        return SBZ_ERR_ARGS;
+    if ((rc = sbz_be_enter(dc->be)) != SBZ_OK)
+        return fail(dc, rc, "%s", dc->be->err);
+    rc = sbz_dctx_bshuf_decompress_impl(dc, src, srcSize, chunks, nchunks, elemSize);
+    sbz_be_leave(dc->be);
+    return rc;
+}
+
+int sbz_dctx_bslz4_decompress_async(sbz_dctx *dc, const void *src, size_t srcSize,
+                                   const sbz_frame_span *chunks, uint32_t nchunks,
+                                   uint32_t elemSize)
+{
+    int rc;
+    if (!dc)
+        return SBZ_ERR_ARGS;
+    if ((rc = sbz_be_enter(dc->be)) != SBZ_OK)
+        return fail(dc, rc, "%s", dc->be->err);
+    rc = sbz_dctx_bslz4_decompress_async_impl(dc, src, srcSize, chunks, nchunks, elemSize);
+    sbz_be_leave(dc->be);
+    return rc;
+}
+
+int sbz_dctx_wait(sbz_dctx *dc)
+{
+    int rc;
+    if (!dc)
+        return SBZ_ERR_ARGS;
+    if ((rc = sbz_be_enter(dc->be)) != SBZ_OK)
+        return fail(dc, rc, "%s", dc->be->err);
+    rc = sbz_dctx_wait_impl(dc);
+    sbz_be_leave(dc->be);
+    return rc;
+}
+
+int sbz_dctx_bshuf_decompress_device(sbz_dctx *dc, uint64_t dev_src, size_t srcSize,
+                                    const sbz_frame_span *chunks, uint32_t nchunks,
+                                    const sbz_bshuf_geom *geom)
+{
+    int rc;
+    if (!dc)
+        return SBZ_ERR_ARGS;
+    if ((rc = sbz_be_enter(dc->be)) != SBZ_OK)
+        return fail(dc, rc, "%s", dc->be->err);
+    rc = sbz_dctx_bshuf_decompress_device_impl(dc, dev_src, srcSize, chunks, nchunks, geom);
+    sbz_be_leave(dc->be);
+    return rc;
+}
+
+int sbz_dctx_bslz4_decompress_device(sbz_dctx *dc, uint64_t dev_src, size_t srcSize,
+                                    const sbz_frame_span *chunks, uint32_t nchunks,
+                                    const sbz_bshuf_geom *geom)
+{
+    int rc;
+    if (!dc)
+        return SBZ_ERR_ARGS;
+    if ((rc = sbz_be_enter(dc->be)) != SBZ_OK)
+        return fail(dc, rc, "%s", dc->be->err);
+    rc = sbz_dctx_bslz4_decompress_device_impl(dc, dev_src, srcSize, chunks, nchunks, geom);
+    sbz_be_leave(dc->be);
+    return rc;
+}
+
+int sbz_dctx_bslz4_decompress(sbz_dctx *dc, const void *src, size_t srcSize,
+                             const sbz_frame_span *chunks, uint32_t nchunks, uint32_t elemSize)
+{
+    int rc;
+    if (!dc)
+        return SBZ_ERR_ARGS;
+    if ((rc = sbz_be_enter(dc->be)) != SBZ_OK)
+        return fail(dc, rc, "%s", dc->be->err);
+    rc = sbz_dctx_bslz4_decompress_impl(dc, src, srcSize, chunks, nchunks, elemSize);
+    sbz_be_leave(dc->be);
+    return rc;
+}
+
+int sbz_dctx_read_buffer(sbz_dctx *dc, const char *name, void *dst, size_t *bytes_inout)
+{
+    int rc;
+    if (!dc)
+        return SBZ_ERR_ARGS;
+    if ((rc = sbz_be_enter(dc->be)) != SBZ_OK)
+        return fail(dc, rc, "%s", dc->be->err);
+    rc = sbz_dctx_read_buffer_impl(dc, name, dst, bytes_inout);
+    sbz_be_leave(dc->be);
+    return rc;
+}
+
+/* T26: the public entry points below are thin wrappers: the context bracket
+ * (sbz_backend.h) around the implementation, so the caller's CUDA context is
+ * current again on every return. A caller stream of another context is refused
+ * before anything is queued. */
+static int ctx_enter(sbz_ctx *ctx, void *stream)
+{
+    sbz_backend *be = ctx->dc->be;
+    int rc = sbz_be_enter(be);
+    if (rc != SBZ_OK) {
+        ctx->last_was_encode = 0;
+        return fail(ctx->dc, rc, "%s", be->err);
+    }
+    if (stream && be->ops->check_stream && (rc = be->ops->check_stream(be, stream)) != SBZ_OK) {
+        ctx->last_was_encode = 0;
+        fail(ctx->dc, rc, "%s", be->err);
+        sbz_be_leave(be);
+        return rc;
+    }
+    return SBZ_OK;
+}
+
+int sbz_bshuf_decode_device(sbz_ctx *ctx, int codec, const sbz_bshuf_geom *geom,
+                            uint64_t dev_src, const sbz_chunk *chunks, uint32_t n,
+                            uint64_t dev_dst, uint64_t dst_stride, uint64_t dst_capacity,
+                            uint64_t dev_err, void *stream)
+{
+    int rc;
+    if (!ctx || !ctx->dc)
+        return SBZ_ERR_ARGS;
+    if ((rc = ctx_enter(ctx, stream)) != SBZ_OK)
+        return rc;
+    rc = bshuf_decode_device_impl(ctx, codec, geom, dev_src, chunks, n, dev_dst, dst_stride,
+                                  dst_capacity, dev_err, stream);
+    sbz_be_leave(ctx->dc->be);
+    return rc;
+}
+
+int sbz_bshuf_decode(sbz_ctx *ctx, int codec, uint32_t elem_size, const void *host_src,
+                     uint64_t dev_src, const sbz_chunk *chunks, uint32_t n, uint64_t dev_dst,
+                     uint64_t dst_stride, uint64_t dst_capacity, uint64_t dev_err, void *stream)
+{
+    int rc;
+    if (!ctx || !ctx->dc)
+        return SBZ_ERR_ARGS;
+    if ((rc = ctx_enter(ctx, stream)) != SBZ_OK)
+        return rc;
+    rc = bshuf_decode_impl(ctx, codec, elem_size, host_src, dev_src, chunks, n, dev_dst, dst_stride,
+                           dst_capacity, dev_err, stream);
+    sbz_be_leave(ctx->dc->be);
+    return rc;
+}
+
+int sbz_zstd_decode(sbz_ctx *ctx, const void *host_src, size_t src_size, uint64_t dev_src,
+                    const sbz_chunk *frames, uint32_t n, uint64_t dev_dst, uint64_t dst_capacity,
+                    uint64_t dev_err, void *stream)
+{
+    int rc;
+    if (!ctx || !ctx->dc)
+        return SBZ_ERR_ARGS;
+    if ((rc = ctx_enter(ctx, stream)) != SBZ_OK)
+        return rc;
+    rc = zstd_decode_impl(ctx, host_src, src_size, dev_src, frames, n, dev_dst, dst_capacity,
+                          dev_err, stream);
+    sbz_be_leave(ctx->dc->be);
+    return rc;
+}
+
+int sbz_bshuf_encode_device(sbz_ctx *ctx, int codec, uint32_t elem_size,
+                            uint32_t block_bytes, uint64_t dev_src, uint32_t nframes,
+                            uint64_t frame_bytes, uint64_t dev_dst, uint64_t dst_capacity,
+                            uint64_t dev_chunk_offs, void *stream)
+{
+    int rc;
+    if (!ctx || !ctx->dc)
+        return SBZ_ERR_ARGS;
+    if ((rc = ctx_enter(ctx, stream)) != SBZ_OK)
+        return rc;
+    rc = bshuf_encode_device_impl(ctx, codec, elem_size, block_bytes, dev_src, nframes, frame_bytes,
+                                  dev_dst, dst_capacity, dev_chunk_offs, stream);
+    sbz_be_leave(ctx->dc->be);
+    return rc;
+}
+
+int sbz_ctx_wait(sbz_ctx *ctx)
+{
+    int rc;
+    if (!ctx || !ctx->dc)
+        return SBZ_ERR_ARGS;
+    if ((rc = ctx_enter(ctx, NULL)) != SBZ_OK)
+        return rc;
+    rc = ctx_wait_impl(ctx);
+    sbz_be_leave(ctx->dc->be);
+    return rc;
+}
+
+int sbz_ctx_query(sbz_ctx *ctx)
+{
+    int rc;
+    if (!ctx || !ctx->dc)
+        return SBZ_ERR_ARGS;
+    if ((rc = ctx_enter(ctx, NULL)) != SBZ_OK)
+        return rc;
+    rc = ctx_query_impl(ctx);
+    sbz_be_leave(ctx->dc->be);
+    return rc;
 }

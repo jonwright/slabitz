@@ -205,6 +205,7 @@ void sbz_ectx_destroy(sbz_ectx *ec)
     if (!ec)
         return;
     if (ec->be) {
+        const int entered = sbz_be_enter(ec->be) == SBZ_OK;
         if (ec->dev_in.ptr) ec->be->ops->free(ec->be, ec->dev_in.ptr);
         if (ec->dev_transposed.ptr) ec->be->ops->free(ec->be, ec->dev_transposed.ptr);
         if (ec->dev_meta.ptr) ec->be->ops->free(ec->be, ec->dev_meta.ptr);
@@ -225,7 +226,9 @@ void sbz_ectx_destroy(sbz_ectx *ec)
                 ec->be->ops->host_free(ec->be, ec->stage[i]);
         }
         if (ec->own_backend)
-            ec->be->ops->destroy(ec->be);
+            ec->be->ops->destroy(ec->be); /* restores the caller's context itself */
+        else if (entered)
+            sbz_be_leave(ec->be);
     }
     free(ec->host_meta);
     free(ec);
@@ -330,10 +333,10 @@ static void fill_meta(sbz_enc_block_meta *meta, uint32_t nframes, uint64_t frame
     }
 }
 
-int sbz_ectx_transpose_and_parse_device(sbz_ectx *ec, uint64_t dev_src,
-                                        uint32_t nframes, uint64_t frame_bytes,
-                                        uint32_t elem_size, uint32_t block_bytes,
-                                        int codec, int narrow)
+static int sbz_ectx_transpose_and_parse_device_impl(sbz_ectx *ec, uint64_t dev_src,
+                                                    uint32_t nframes, uint64_t frame_bytes,
+                                                    uint32_t elem_size, uint32_t block_bytes,
+                                                    int codec, int narrow)
 {
     uint64_t total_bytes_64;
     uint32_t blocks_per_frame, nblocks, plane, piece, max_pieces, seq_stride;
@@ -428,10 +431,10 @@ int sbz_ectx_transpose_and_parse_device(sbz_ectx *ec, uint64_t dev_src,
     return SBZ_OK;
 }
 
-int sbz_ectx_transpose_and_parse(sbz_ectx *ec, const void *host_src,
-                                 uint32_t nframes, uint64_t frame_bytes,
-                                 uint32_t elem_size, uint32_t block_bytes,
-                                 int codec, int narrow)
+static int sbz_ectx_transpose_and_parse_impl(sbz_ectx *ec, const void *host_src,
+                                             uint32_t nframes, uint64_t frame_bytes,
+                                             uint32_t elem_size, uint32_t block_bytes,
+                                             int codec, int narrow)
 {
     uint64_t total_bytes_64;
     if (!ec)
@@ -708,29 +711,29 @@ fail_launch:
     return rc;
 }
 
-int sbz_ectx_encode_lz4_device_async(sbz_ectx *ec, uint32_t elem_size,
-                                     uint32_t block_bytes, uint64_t dev_src,
-                                     uint32_t nframes, uint64_t frame_bytes,
-                                     uint64_t dev_dst, uint64_t dst_capacity,
-                                     uint64_t dev_chunk_offs, void *stream)
+static int sbz_ectx_encode_lz4_device_async_impl(sbz_ectx *ec, uint32_t elem_size,
+                                                 uint32_t block_bytes, uint64_t dev_src,
+                                                 uint32_t nframes, uint64_t frame_bytes,
+                                                 uint64_t dev_dst, uint64_t dst_capacity,
+                                                 uint64_t dev_chunk_offs, void *stream)
 {
     return encode_device_async_common(ec, SBZ_ENC_CODEC_LZ4, elem_size, block_bytes,
                                       dev_src, nframes, frame_bytes,
                                       dev_dst, dst_capacity, dev_chunk_offs, stream);
 }
 
-int sbz_ectx_encode_zstd_device_async(sbz_ectx *ec, uint32_t elem_size,
-                                      uint32_t block_bytes, uint64_t dev_src,
-                                      uint32_t nframes, uint64_t frame_bytes,
-                                      uint64_t dev_dst, uint64_t dst_capacity,
-                                      uint64_t dev_chunk_offs, void *stream)
+static int sbz_ectx_encode_zstd_device_async_impl(sbz_ectx *ec, uint32_t elem_size,
+                                                  uint32_t block_bytes, uint64_t dev_src,
+                                                  uint32_t nframes, uint64_t frame_bytes,
+                                                  uint64_t dev_dst, uint64_t dst_capacity,
+                                                  uint64_t dev_chunk_offs, void *stream)
 {
     return encode_device_async_common(ec, SBZ_ENC_CODEC_ZSTD, elem_size, block_bytes,
                                       dev_src, nframes, frame_bytes,
                                       dev_dst, dst_capacity, dev_chunk_offs, stream);
 }
 
-int sbz_ectx_wait_encode(sbz_ectx *ec)
+static int sbz_ectx_wait_encode_impl(sbz_ectx *ec)
 {
     uint32_t ov = 0u;
     if (!ec)
@@ -750,7 +753,7 @@ int sbz_ectx_wait_encode(sbz_ectx *ec)
     return SBZ_OK;
 }
 
-int sbz_ectx_read_buffer(sbz_ectx *ec, const char *name, void *dst, size_t *bytes)
+static int sbz_ectx_read_buffer_impl(sbz_ectx *ec, const char *name, void *dst, size_t *bytes)
 {
     const sbz_ebuf *b = NULL;
     if (!ec || !name || !bytes)
@@ -776,4 +779,100 @@ int sbz_ectx_read_buffer(sbz_ectx *ec, const char *name, void *dst, size_t *byte
     if (ec->be->ops->download(ec->be, dst, b->ptr, b->bytes) != SBZ_OK)
         return fail(ec, SBZ_ERR_BACKEND, "download %s: %s", name, ec->be->err);
     return SBZ_OK;
+}
+
+/* ---- T26: exported entry points: the context bracket (sbz_backend.h) around
+ * the implementations above, so the caller's CUDA context is current again on
+ * every return. Calls between them nest (only the outermost pair switches). */
+
+int sbz_ectx_transpose_and_parse_device(sbz_ectx *ec, uint64_t dev_src,
+                                        uint32_t nframes, uint64_t frame_bytes,
+                                        uint32_t elem_size, uint32_t block_bytes,
+                                        int codec, int narrow)
+{
+    int rc;
+    if (!ec)
+        return SBZ_ERR_ARGS;
+    if ((rc = sbz_be_enter(ec->be)) != SBZ_OK)
+        return fail(ec, rc, "%s", ec->be->err);
+    rc = sbz_ectx_transpose_and_parse_device_impl(ec, dev_src, nframes, frame_bytes, elem_size,
+                                                  block_bytes, codec, narrow);
+    sbz_be_leave(ec->be);
+    return rc;
+}
+
+int sbz_ectx_transpose_and_parse(sbz_ectx *ec, const void *host_src,
+                                 uint32_t nframes, uint64_t frame_bytes,
+                                 uint32_t elem_size, uint32_t block_bytes,
+                                 int codec, int narrow)
+{
+    int rc;
+    if (!ec)
+        return SBZ_ERR_ARGS;
+    if ((rc = sbz_be_enter(ec->be)) != SBZ_OK)
+        return fail(ec, rc, "%s", ec->be->err);
+    rc = sbz_ectx_transpose_and_parse_impl(ec, host_src, nframes, frame_bytes, elem_size,
+                                           block_bytes, codec, narrow);
+    sbz_be_leave(ec->be);
+    return rc;
+}
+
+int sbz_ectx_encode_lz4_device_async(sbz_ectx *ec, uint32_t elem_size,
+                                     uint32_t block_bytes, uint64_t dev_src,
+                                     uint32_t nframes, uint64_t frame_bytes,
+                                     uint64_t dev_dst, uint64_t dst_capacity,
+                                     uint64_t dev_chunk_offs, void *stream)
+{
+    int rc;
+    if (!ec)
+        return SBZ_ERR_ARGS;
+    if ((rc = sbz_be_enter(ec->be)) != SBZ_OK)
+        return fail(ec, rc, "%s", ec->be->err);
+    rc = sbz_ectx_encode_lz4_device_async_impl(ec, elem_size, block_bytes, dev_src, nframes,
+                                               frame_bytes, dev_dst, dst_capacity, dev_chunk_offs,
+                                               stream);
+    sbz_be_leave(ec->be);
+    return rc;
+}
+
+int sbz_ectx_encode_zstd_device_async(sbz_ectx *ec, uint32_t elem_size,
+                                      uint32_t block_bytes, uint64_t dev_src,
+                                      uint32_t nframes, uint64_t frame_bytes,
+                                      uint64_t dev_dst, uint64_t dst_capacity,
+                                      uint64_t dev_chunk_offs, void *stream)
+{
+    int rc;
+    if (!ec)
+        return SBZ_ERR_ARGS;
+    if ((rc = sbz_be_enter(ec->be)) != SBZ_OK)
+        return fail(ec, rc, "%s", ec->be->err);
+    rc = sbz_ectx_encode_zstd_device_async_impl(ec, elem_size, block_bytes, dev_src, nframes,
+                                                frame_bytes, dev_dst, dst_capacity, dev_chunk_offs,
+                                                stream);
+    sbz_be_leave(ec->be);
+    return rc;
+}
+
+int sbz_ectx_wait_encode(sbz_ectx *ec)
+{
+    int rc;
+    if (!ec)
+        return SBZ_ERR_ARGS;
+    if ((rc = sbz_be_enter(ec->be)) != SBZ_OK)
+        return fail(ec, rc, "%s", ec->be->err);
+    rc = sbz_ectx_wait_encode_impl(ec);
+    sbz_be_leave(ec->be);
+    return rc;
+}
+
+int sbz_ectx_read_buffer(sbz_ectx *ec, const char *name, void *dst, size_t *bytes)
+{
+    int rc;
+    if (!ec)
+        return SBZ_ERR_ARGS;
+    if ((rc = sbz_be_enter(ec->be)) != SBZ_OK)
+        return fail(ec, rc, "%s", ec->be->err);
+    rc = sbz_ectx_read_buffer_impl(ec, name, dst, bytes);
+    sbz_be_leave(ec->be);
+    return rc;
 }

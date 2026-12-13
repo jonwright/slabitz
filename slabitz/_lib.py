@@ -179,6 +179,7 @@ def load_library(path=None):
     _sig(lib, "sbz_ctx_wait", _I32, _P)
     _sig(lib, "sbz_ctx_query", _I32, _P)
     _sig(lib, "sbz_ctx_alloc_count", _U64, _P)
+    _sig(lib, "sbz_ctx_device", ctypes.c_int, _P)
 
     _LIBS[resolved] = lib
     return lib

@@ -72,6 +72,21 @@ typedef struct sbz_backend_ops {
      * sync_slot returns at once for a slot never recorded. */
     int (*record_slot)(sbz_backend *be, int slot);
     int (*sync_slot)(sbz_backend *be, int slot);
+    /* T26: the context bracket. Every operation above runs between enter and
+     * leave (the CUDA backend fails an int-returning op called outside it).
+     * enter saves the thread's current context and makes the backend's current;
+     * leave restores the saved one. Nested pairs only count: the outermost pair
+     * switches. On failure enter leaves nothing to undo (do not call leave).
+     * The exported entry points (sbz_chain.c, sbz_encode.c) are thin wrappers
+     * around this pair, so every exit path restores the caller's context. */
+    int (*enter)(sbz_backend *be);
+    void (*leave)(sbz_backend *be);
+    /* T26: SBZ_OK if `stream` (a CUstream, not NULL) belongs to the backend's
+     * context, else SBZ_ERR_ARGS with a message. Returns SBZ_OK when the driver
+     * cannot tell (no cuStreamGetCtx before driver API 9.2). Call inside enter. */
+    int (*check_stream)(sbz_backend *be, void *stream);
+    /* T26: the device ordinal of the backend's context. */
+    int (*device)(const sbz_backend *be);
 } sbz_backend_ops;
 
 #define SBZ_SLOT_EVENTS 8
@@ -81,10 +96,26 @@ struct sbz_backend {
     char err[256]; /* last error message, NUL-terminated */
 };
 
+/* The bracket for backends that have one (a test mock may leave it NULL). */
+static inline int sbz_be_enter(sbz_backend *be)
+{
+    return be->ops->enter ? be->ops->enter(be) : SBZ_OK;
+}
+
+static inline void sbz_be_leave(sbz_backend *be)
+{
+    if (be->ops->leave)
+        be->ops->leave(be);
+}
+
 /* CUDA driver backend.
- *   device:     CUDA device ordinal. If a CUDA context is already current on the
- *               calling thread it is used (and not destroyed); otherwise a new
- *               context is created on `device`.
+ *   device:     CUDA device ordinal (>= 0): the thread's current context if it is
+ *               on that device (borrowed, never destroyed), else the device's
+ *               primary context (retained), else, on drivers without the
+ *               primary-context API, a context of the library's own.
+ *               -1: the thread's current context (none current is an error).
+ *               The thread's current context is the same after the call as
+ *               before it (T26).
  *   kernel_dir: directory holding the per-kernel cubins at the paths listed in
  *               sbz_kernels_gen.h (normally the repo `build/`). NULL -> $SLABITZ_KERNEL_DIR.
  * Returns NULL on failure and, if errbuf is non-NULL, writes a message there. */

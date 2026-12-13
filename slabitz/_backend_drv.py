@@ -231,6 +231,18 @@ def device_id():
     return d.value
 
 
+def current_device():
+    """The device of the current context, or 0 with none current (T26: unlike
+    device_id, nothing is made current)."""
+    c = _P()
+    _check(cuCtxGetCurrent(ctypes.byref(c)))
+    if not c.value:
+        return 0
+    d = ctypes.c_int()
+    _check(cuCtxGetDevice(ctypes.byref(d)))
+    return d.value
+
+
 def device_count():
     n = ctypes.c_int()
     _check(cuDeviceGetCount(ctypes.byref(n)))
@@ -337,10 +349,12 @@ class _Alloc(object):
         self.dev = device_id()
         self.ctx, p = _context(self.dev), ctypes.c_uint64()
         self.pool = _pool(self.dev)
-        if self.pool is None:
-            _check(cuMemAlloc(ctypes.byref(p), max(int(nbytes), 1)))
-        else:
-            _check(cuMemAllocFromPoolAsync(ctypes.byref(p), max(int(nbytes), 1), self.pool, stream))
+        with device(self.dev):  # T26: in self.ctx, also when another context is current
+            if self.pool is None:
+                _check(cuMemAlloc(ctypes.byref(p), max(int(nbytes), 1)))
+            else:
+                _check(cuMemAllocFromPoolAsync(ctypes.byref(p), max(int(nbytes), 1), self.pool,
+                                               stream))
         self.ptr = p.value
 
     def __del__(self):
@@ -461,7 +475,8 @@ class ndarray(object):
         if host.nbytes > self.nbytes:
             raise ValueError("%d bytes into a %d-byte device array" % (host.nbytes, self.nbytes))
         h = stream.handle if stream is not None else _current_stream()
-        _check(cuMemcpyHtoDAsync(self.ptr, host.ctypes.data, host.nbytes, h))
+        with device(self._alloc.dev):  # T26: the array's device, whatever is current
+            _check(cuMemcpyHtoDAsync(self.ptr, host.ctypes.data, host.nbytes, h))
 
     def get(self, out=None, stream=None):
         """A host copy; returns once the copy has landed."""
@@ -470,8 +485,9 @@ class ndarray(object):
         if out.nbytes != self.nbytes or not out.flags.c_contiguous:
             raise ValueError("out must be C-contiguous with %d bytes" % self.nbytes)
         h = stream.handle if stream is not None else _current_stream()
-        _check(cuMemcpyDtoHAsync(out.ctypes.data, self.ptr, self.nbytes, h))
-        _check(cuStreamSynchronize(h))
+        with device(self._alloc.dev):  # T26: the array's device, whatever is current
+            _check(cuMemcpyDtoHAsync(out.ctypes.data, self.ptr, self.nbytes, h))
+            _check(cuStreamSynchronize(h))
         return out
 
     def record_stream(self, stream):
@@ -488,8 +504,9 @@ class ndarray(object):
     def fill(self, byte, stream=None):
         """Every byte set to `byte`; returns once done."""
         h = stream.handle if stream is not None else _current_stream()
-        _check(cuMemsetD8Async(self.ptr, byte, self.nbytes, h))
-        _check(cuStreamSynchronize(h))
+        with device(self._alloc.dev):  # T26: the array's device, whatever is current
+            _check(cuMemsetD8Async(self.ptr, byte, self.nbytes, h))
+            _check(cuStreamSynchronize(h))
 
 
 def empty(shape, dtype):
@@ -614,8 +631,9 @@ def _dlpack_capsule(a):
 def zeros(shape, dtype):
     """Zeroed, done on the default stream before returning (ready for any stream)."""
     a = ndarray(shape, dtype)
-    _check(cuMemsetD8Async(a.ptr, 0, a.nbytes, None))
-    _check(cuStreamSynchronize(None))
+    with device(a._alloc.dev):
+        _check(cuMemsetD8Async(a.ptr, 0, a.nbytes, None))
+        _check(cuStreamSynchronize(None))
     return a
 
 
@@ -623,8 +641,9 @@ def asarray(host):
     """A device copy, landed before returning (ready for any stream)."""
     host = np.ascontiguousarray(host)
     a = ndarray(host.shape, host.dtype)
-    _check(cuMemcpyHtoDAsync(a.ptr, host.ctypes.data, host.nbytes, None))
-    _check(cuStreamSynchronize(None))
+    with device(a._alloc.dev):
+        _check(cuMemcpyHtoDAsync(a.ptr, host.ctypes.data, host.nbytes, None))
+        _check(cuStreamSynchronize(None))
     return a
 
 

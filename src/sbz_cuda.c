@@ -37,6 +37,8 @@ typedef struct cu_api {
     CUresult (*CtxSetCurrent)(CUcontext);
     CUresult (*CtxCreate)(CUcontext *, unsigned int, CUdevice);
     CUresult (*CtxDestroy)(CUcontext);
+    CUresult (*CtxPopCurrent)(CUcontext *);
+    CUresult (*CtxGetDevice)(CUdevice *);
     CUresult (*ModuleLoadData)(CUmodule *, const void *);
     CUresult (*ModuleUnload)(CUmodule);
     CUresult (*ModuleGetFunction)(CUfunction *, CUmodule, const char *);
@@ -63,6 +65,8 @@ typedef struct cu_api {
     CUresult (*GetErrorString)(CUresult, const char **); /* optional (6.0+) */
     CUresult (*PrimaryCtxRetain)(CUcontext *, CUdevice);  /* optional (7.0+) */
     CUresult (*PrimaryCtxRelease)(CUdevice);              /* optional (7.0+) */
+    CUresult (*PrimaryCtxGetState)(CUdevice, unsigned int *, int *); /* optional (7.0+) */
+    CUresult (*StreamGetCtx)(CUstream, CUcontext *);      /* optional (9.2+) */
 } cu_api;
 
 typedef struct sbz_cuda {
@@ -73,6 +77,9 @@ typedef struct sbz_cuda {
     int own_ctx;  /* 1: we created ctx (driver without the primary-context API) */
     int prim;     /* 1: ctx is the device's primary context, retained by us */
     CUdevice dev;
+    int ordinal;         /* device ordinal of ctx (sbz_ctx_device) */
+    int depth;           /* T26: nesting depth of the enter/leave bracket */
+    CUcontext saved;     /* T26: the caller's context, restored by the outermost leave */
     CUstream stream;     /* active stream (own_stream or caller's stream) */
     CUstream own_stream; /* backend's own non-blocking stream */
     CUevent done_ev;     /* event recorded at end of each public API call */
@@ -221,6 +228,8 @@ static int load_api(sbz_cuda *c, char *errbuf, size_t errlen)
     SYM(CtxSetCurrent, "cuCtxSetCurrent");
     SYM(CtxCreate, "cuCtxCreate_v2");
     SYM(CtxDestroy, "cuCtxDestroy_v2");
+    SYM(CtxPopCurrent, "cuCtxPopCurrent_v2");
+    SYM(CtxGetDevice, "cuCtxGetDevice");
     SYM(ModuleLoadData, "cuModuleLoadData");
     SYM(ModuleUnload, "cuModuleUnload");
     SYM(ModuleGetFunction, "cuModuleGetFunction");
@@ -244,6 +253,8 @@ static int load_api(sbz_cuda *c, char *errbuf, size_t errlen)
     SYM(StreamSynchronize, "cuStreamSynchronize");
 #undef SYM
     *(void **)(&c->cu.GetErrorString) = dlsym(c->lib, "cuGetErrorString");
+    *(void **)(&c->cu.PrimaryCtxGetState) = dlsym(c->lib, "cuDevicePrimaryCtxGetState");
+    *(void **)(&c->cu.StreamGetCtx) = dlsym(c->lib, "cuStreamGetCtx");
     return SBZ_OK;
 }
 
@@ -313,7 +324,15 @@ static void cuda_destroy(sbz_backend *be)
         fprintf(stderr, "  %-40s %9.3f\n", "total", 1e3 * tot);
     }
     if (c->ctx) {
-        c->cu.CtxSetCurrent(c->ctx);
+        /* T26: the caller's context (saved by an enclosing enter, or current now)
+         * is restored at the end, unless it is the context this destroys. */
+        CUcontext saved = NULL;
+        if (c->depth > 0)
+            saved = c->saved;
+        else if (c->cu.CtxGetCurrent(&saved) != 0)
+            saved = NULL;
+        if (saved != c->ctx)
+            c->cu.CtxSetCurrent(c->ctx);
         if (c->has_done_ev && c->done_ev)
             c->cu.EventSynchronize(c->done_ev);
         if (c->own_stream)
@@ -344,16 +363,25 @@ static void cuda_destroy(sbz_backend *be)
                 c->cu.EventDestroy(c->slot_ev[k]);
         if (c->own_stream)
             c->cu.StreamDestroy(c->own_stream);
+        if (saved != c->ctx)
+            c->cu.CtxSetCurrent(saved); /* restore before the context can go */
         if (c->own_ctx) {
+            /* when it is the caller's current context, destroying it pops it:
+             * the context below it on the stack (or none) becomes current */
             own_ctx_forget(c->ctx);
             c->cu.CtxDestroy(c->ctx);
         }
         if (c->prim) {
-            CUcontext cur = NULL;
-            /* leave no released primary context current on this thread */
-            if (c->cu.CtxGetCurrent(&cur) == 0 && cur == c->ctx)
-                c->cu.CtxSetCurrent(NULL);
             c->cu.PrimaryCtxRelease(c->dev);
+            if (saved == c->ctx) {
+                /* the caller had this primary context current: keep it unless this
+                 * was its last retain (then it is inactive: leave none current) */
+                unsigned int flags = 0;
+                int active = 0;
+                if (!c->cu.PrimaryCtxGetState ||
+                    c->cu.PrimaryCtxGetState(c->dev, &flags, &active) != 0 || !active)
+                    c->cu.CtxSetCurrent(NULL);
+            }
         }
     }
     if (c->lib)
@@ -361,12 +389,48 @@ static void cuda_destroy(sbz_backend *be)
     free(c);
 }
 
-/* Each entry point makes our context current: the caller may have switched
- * contexts (or threads) since the last call. Cheap when already current. */
-static int make_current(sbz_cuda *c)
+/* T26: the context bracket (sbz_backend.h). The outermost enter saves the
+ * thread's current context and makes ours current (no switch when it already
+ * is); the matching leave restores it. Every stream and memory operation below
+ * requires the bracket: the exported entry points take it, so the caller's
+ * context is the same after every call as before it. */
+static int cuda_enter(sbz_backend *be)
 {
-    return CU(c->cu.CtxSetCurrent(c->ctx), "cuCtxSetCurrent");
+    sbz_cuda *c = (sbz_cuda *)be;
+    CUcontext cur = NULL;
+    if (c->depth > 0) {
+        ++c->depth;
+        return SBZ_OK;
+    }
+    if (CU(c->cu.CtxGetCurrent(&cur), "cuCtxGetCurrent"))
+        return SBZ_ERR_BACKEND;
+    if (cur != c->ctx && CU(c->cu.CtxSetCurrent(c->ctx), "cuCtxSetCurrent"))
+        return SBZ_ERR_BACKEND;
+    c->saved = cur;
+    c->depth = 1;
+    return SBZ_OK;
 }
+
+static void cuda_leave(sbz_backend *be)
+{
+    sbz_cuda *c = (sbz_cuda *)be;
+    if (c->depth <= 0 || --c->depth > 0)
+        return;
+    if (c->saved != c->ctx)
+        c->cu.CtxSetCurrent(c->saved);
+    c->saved = NULL;
+}
+
+/* An int-returning operation outside the bracket is a library bug: say so
+ * instead of running it in whatever context is current. */
+#define NEED_BRACKET(c, what)                                                   \
+    do {                                                                        \
+        if ((c)->depth <= 0) {                                                  \
+            set_err(&(c)->base, "slabitz internal error: %s outside enter/leave", \
+                    (what));                                                    \
+            return SBZ_ERR_BACKEND;                                             \
+        }                                                                       \
+    } while (0)
 
 static int cuda_alloc(sbz_backend *be, size_t bytes, sbz_devptr *out)
 {
@@ -376,8 +440,7 @@ static int cuda_alloc(sbz_backend *be, size_t bytes, sbz_devptr *out)
     *out = 0;
     if (bytes == 0)
         return SBZ_OK;
-    if (make_current(c))
-        return SBZ_ERR_BACKEND;
+    NEED_BRACKET(c, "alloc");
     {
         PROF_BEGIN;
         r = c->cu.MemAlloc(&p, bytes);
@@ -398,16 +461,19 @@ static int cuda_host_alloc(sbz_backend *be, size_t bytes, void **out)
 {
     sbz_cuda *c = (sbz_cuda *)be;
     *out = NULL;
-    if (make_current(c))
-        return SBZ_ERR_BACKEND;
+    NEED_BRACKET(c, "host_alloc");
     return CU(c->cu.MemHostAlloc(out, bytes, 0), "cuMemHostAlloc");
 }
 
+/* The two frees have no status to fail with: outside the bracket they take it
+ * themselves (pinned host memory belongs to a context too). */
 static void cuda_host_free(sbz_backend *be, void *p)
 {
     sbz_cuda *c = (sbz_cuda *)be;
-    if (p && make_current(c) == SBZ_OK)
+    if (p && cuda_enter(be) == SBZ_OK) {
         c->cu.MemFreeHost(p);
+        cuda_leave(be);
+    }
 }
 
 static void cuda_free(sbz_backend *be, sbz_devptr p)
@@ -415,10 +481,11 @@ static void cuda_free(sbz_backend *be, sbz_devptr p)
     sbz_cuda *c = (sbz_cuda *)be;
     if (!p)
         return;
-    if (make_current(c) == SBZ_OK) {
+    if (cuda_enter(be) == SBZ_OK) {
         PROF_BEGIN;
         c->cu.MemFree((CUdeviceptr)p);
         PROF_END(P_FREE);
+        cuda_leave(be);
     }
 }
 
@@ -427,8 +494,7 @@ static int cuda_upload(sbz_backend *be, sbz_devptr dst, const void *src, size_t 
     sbz_cuda *c = (sbz_cuda *)be;
     if (bytes == 0)
         return SBZ_OK;
-    if (make_current(c))
-        return SBZ_ERR_BACKEND;
+    NEED_BRACKET(c, "upload");
     {
         int rc;
         PROF_BEGIN;
@@ -443,8 +509,7 @@ static int cuda_download(sbz_backend *be, void *dst, sbz_devptr src, size_t byte
     sbz_cuda *c = (sbz_cuda *)be;
     if (bytes == 0)
         return SBZ_OK;
-    if (make_current(c))
-        return SBZ_ERR_BACKEND;
+    NEED_BRACKET(c, "download");
     {
         int rc;
         PROF_BEGIN;
@@ -459,8 +524,7 @@ static int cuda_fill32(sbz_backend *be, sbz_devptr dst, uint32_t value, size_t c
     sbz_cuda *c = (sbz_cuda *)be;
     if (count == 0)
         return SBZ_OK;
-    if (make_current(c))
-        return SBZ_ERR_BACKEND;
+    NEED_BRACKET(c, "fill32");
     {
         int rc;
         PROF_BEGIN;
@@ -539,8 +603,7 @@ static int cuda_launch(sbz_backend *be, int k, uint32_t groups, const sbz_launch
         set_err(be, "bad launch (kernel %d, nargs %u, groups %u)", k, nargs, groups);
         return SBZ_ERR_ARGS;
     }
-    if (make_current(c))
-        return SBZ_ERR_BACKEND;
+    NEED_BRACKET(c, "launch");
     if (!c->fn[k] && (rc = load_kernel(c, k)) != SBZ_OK)
         return rc;
     for (i = 0; i < nargs; ++i)
@@ -559,8 +622,7 @@ static int cuda_launch(sbz_backend *be, int k, uint32_t groups, const sbz_launch
 static int cuda_sync(sbz_backend *be)
 {
     sbz_cuda *c = (sbz_cuda *)be;
-    if (make_current(c))
-        return SBZ_ERR_BACKEND;
+    NEED_BRACKET(c, "sync");
     {
         int rc;
         PROF_BEGIN;
@@ -582,16 +644,14 @@ static int cuda_wait_prev(sbz_backend *be)
     sbz_cuda *c = (sbz_cuda *)be;
     if (!c->has_done_ev)
         return SBZ_OK;
-    if (make_current(c))
-        return SBZ_ERR_BACKEND;
+    NEED_BRACKET(c, "wait_prev");
     return CU(c->cu.StreamWaitEvent(c->stream, c->done_ev, 0), "cuStreamWaitEvent");
 }
 
 static int cuda_record_done(sbz_backend *be)
 {
     sbz_cuda *c = (sbz_cuda *)be;
-    if (make_current(c))
-        return SBZ_ERR_BACKEND;
+    NEED_BRACKET(c, "record_done");
     if (!c->done_ev) {
         if (CU(c->cu.EventCreate(&c->done_ev, 2 /* CU_EVENT_DISABLE_TIMING */), "cuEventCreate"))
             return SBZ_ERR_BACKEND;
@@ -608,8 +668,7 @@ static int cuda_query_done(sbz_backend *be)
     CUresult r;
     if (!c->has_done_ev)
         return SBZ_OK;
-    if (make_current(c))
-        return SBZ_ERR_BACKEND;
+    NEED_BRACKET(c, "query_done");
     r = c->cu.EventQuery(c->done_ev);
     if (r == 0)
         return SBZ_OK;
@@ -623,8 +682,7 @@ static int cuda_sync_done(sbz_backend *be)
     sbz_cuda *c = (sbz_cuda *)be;
     if (!c->has_done_ev)
         return SBZ_OK;
-    if (make_current(c))
-        return SBZ_ERR_BACKEND;
+    NEED_BRACKET(c, "sync_done");
     return CU(c->cu.EventSynchronize(c->done_ev), "cuEventSynchronize");
 }
 
@@ -633,8 +691,7 @@ static int cuda_record_slot(sbz_backend *be, int slot)
     sbz_cuda *c = (sbz_cuda *)be;
     if (slot < 0 || slot >= SBZ_SLOT_EVENTS)
         return SBZ_ERR_ARGS;
-    if (make_current(c))
-        return SBZ_ERR_BACKEND;
+    NEED_BRACKET(c, "record_slot");
     if (!c->slot_ev[slot] &&
         CU(c->cu.EventCreate(&c->slot_ev[slot], 2 /* CU_EVENT_DISABLE_TIMING */), "cuEventCreate"))
         return SBZ_ERR_BACKEND;
@@ -651,8 +708,7 @@ static int cuda_sync_slot(sbz_backend *be, int slot)
         return SBZ_ERR_ARGS;
     if (!c->has_slot_ev[slot])
         return SBZ_OK;
-    if (make_current(c))
-        return SBZ_ERR_BACKEND;
+    NEED_BRACKET(c, "sync_slot");
     return CU(c->cu.EventSynchronize(c->slot_ev[slot]), "cuEventSynchronize");
 }
 
@@ -662,11 +718,40 @@ static uint64_t cuda_alloc_count(sbz_backend *be)
     return c->n_allocs;
 }
 
+/* T26: a caller stream of another context would fail part-way through a queued
+ * call (or run on the wrong device): reject it before anything is queued. Only
+ * drivers with cuStreamGetCtx (API 9.2+) can tell; driver 340 cannot. */
+static int cuda_check_stream(sbz_backend *be, void *stream)
+{
+    sbz_cuda *c = (sbz_cuda *)be;
+    CUcontext sctx = NULL;
+    CUresult r;
+    if (!stream || !c->cu.StreamGetCtx)
+        return SBZ_OK;
+    r = c->cu.StreamGetCtx((CUstream)stream, &sctx);
+    if (r != 0) {
+        cu_check(c, r, "cuStreamGetCtx");
+        return SBZ_ERR_ARGS;
+    }
+    if (sctx != c->ctx) {
+        set_err(be, "stream %p belongs to another CUDA context (%p), not this context's "
+                "(%p, device %d)", stream, (void *)sctx, (void *)c->ctx, c->ordinal);
+        return SBZ_ERR_ARGS;
+    }
+    return SBZ_OK;
+}
+
+static int cuda_device(const sbz_backend *be)
+{
+    return ((const sbz_cuda *)be)->ordinal;
+}
+
 static const sbz_backend_ops cuda_ops = {
     cuda_destroy, cuda_alloc, cuda_free, cuda_upload, cuda_download,
     cuda_fill32, cuda_launch, cuda_sync, cuda_host_alloc, cuda_host_free,
     cuda_set_stream, cuda_wait_prev, cuda_record_done, cuda_query_done,
     cuda_sync_done, cuda_alloc_count, cuda_record_slot, cuda_sync_slot,
+    cuda_enter, cuda_leave, cuda_check_stream, cuda_device,
 };
 
 /* The kernel directory must hold the kernel set this library was generated
@@ -754,34 +839,72 @@ sbz_backend *sbz_cuda_create(int device, const char *kernel_dir, char *errbuf, s
         goto fail_msg;
     if (CU(c->cu.CtxGetCurrent(&cur), "cuCtxGetCurrent"))
         goto fail_msg;
-    /* Which CUDA context: the caller's current one (borrowed); else the device's
-     * primary context, retained (shared, refcounted: what cupy, torch and jax use);
-     * else, on drivers without that API, one of our own, which another sbz_dctx
-     * never borrows. */
-    if (CU(c->cu.DeviceGet(&dev, device), "cuDeviceGet"))
-        goto fail_msg;
-    c->dev = dev;
-    if (c->cu.PrimaryCtxRetain) {
-        CUcontext pctx = NULL;
-        if (CU(c->cu.PrimaryCtxRetain(&pctx, dev), "cuDevicePrimaryCtxRetain"))
-            goto fail_msg;
-        if (!cur || cur == pctx) {
-            c->ctx = pctx;
-            c->prim = 1;
-            if (CU(c->cu.CtxSetCurrent(pctx), "cuCtxSetCurrent"))
-                goto fail_msg;
-        } else {
-            c->cu.PrimaryCtxRelease(dev);
-            c->ctx = cur;
+    c->saved = cur; /* T26: restored before returning, on success and failure */
+    /* Which CUDA context (T26):
+     *   device >= 0: the caller's current context if it is on `device` (borrowed:
+     *     the caller's buffers belong to it), else the device's primary context,
+     *     retained (shared, refcounted: what cupy, torch and jax use), else, on
+     *     drivers without that API (340), one of our own. A context this library
+     *     created for another sbz_ctx is never borrowed (it goes with that one).
+     *   device == -1: the caller's current context; none current is an error. */
+    if (device == -1) {
+        if (!cur) {
+            snprintf(errbuf, errlen, "device -1 asks for the calling thread's current CUDA "
+                     "context, and none is current");
+            goto fail;
         }
-    } else if (cur && !own_ctx_known(cur)) {
+        if (CU(c->cu.CtxGetDevice(&dev), "cuCtxGetDevice"))
+            goto fail_msg;
         c->ctx = cur;
     } else {
-        if (CU(c->cu.CtxCreate(&c->ctx, 0, dev), "cuCtxCreate"))
+        int cur_on_dev = 0;
+        if (CU(c->cu.DeviceGet(&dev, device), "cuDeviceGet"))
             goto fail_msg;
-        c->own_ctx = 1;
-        own_ctx_add(c->ctx);
+        if (cur && !own_ctx_known(cur)) {
+            CUdevice cdev = -1;
+            if (CU(c->cu.CtxGetDevice(&cdev), "cuCtxGetDevice"))
+                goto fail_msg;
+            cur_on_dev = cdev == dev;
+        }
+        if (cur_on_dev && c->cu.PrimaryCtxRetain) {
+            /* the primary context itself: retain it (it then outlives the
+             * caller's use); any other context on the device: borrow. Retain
+             * only an active primary context, which costs nothing. */
+            unsigned int flags = 0;
+            int active = 0;
+            if (c->cu.PrimaryCtxGetState && c->cu.PrimaryCtxGetState(dev, &flags, &active) == 0 &&
+                active) {
+                CUcontext pctx = NULL;
+                if (CU(c->cu.PrimaryCtxRetain(&pctx, dev), "cuDevicePrimaryCtxRetain"))
+                    goto fail_msg;
+                if (pctx == cur)
+                    c->prim = 1;
+                else
+                    c->cu.PrimaryCtxRelease(dev);
+            }
+            c->ctx = cur;
+        } else if (cur_on_dev) {
+            c->ctx = cur;
+        } else if (c->cu.PrimaryCtxRetain) {
+            if (CU(c->cu.PrimaryCtxRetain(&c->ctx, dev), "cuDevicePrimaryCtxRetain"))
+                goto fail_msg;
+            c->prim = 1;
+        } else {
+            CUcontext popped = NULL;
+            if (CU(c->cu.CtxCreate(&c->ctx, 0, dev), "cuCtxCreate"))
+                goto fail_msg;
+            c->own_ctx = 1;
+            own_ctx_add(c->ctx);
+            /* cuCtxCreate pushed it: pop it, so the caller's stack is as it was */
+            if (CU(c->cu.CtxPopCurrent(&popped), "cuCtxPopCurrent"))
+                goto fail_msg;
+        }
     }
+    c->dev = dev;
+    c->ordinal = (int)dev; /* a CUdevice is its ordinal (cuDeviceGet) */
+    if (c->ctx != cur && CU(c->cu.CtxSetCurrent(c->ctx), "cuCtxSetCurrent"))
+        goto fail_msg;
+    c->depth = 1;
     if (CU(c->cu.StreamCreate(&c->own_stream, CU_STREAM_NON_BLOCKING), "cuStreamCreate"))
         goto fail_msg;
     c->stream = c->own_stream;
@@ -794,11 +917,16 @@ sbz_backend *sbz_cuda_create(int device, const char *kernel_dir, char *errbuf, s
             g_trace_zero = c->trace_host0;
         c->trace = 1;
     }
+    cuda_leave(&c->base);
     return &c->base;
 
 fail_msg:
     snprintf(errbuf, errlen, "%s", c->base.err);
 fail:
+    /* cuda_destroy restores c->saved when inside the bracket; before it nothing
+     * was switched (CtxCreate's push is popped at once) */
+    if (c->depth == 0)
+        c->depth = 1;
     cuda_destroy(&c->base);
     return NULL;
 }
