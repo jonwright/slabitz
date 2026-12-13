@@ -6,20 +6,44 @@ and summarized in `docs/history.md`.
 
 ## Remaining tasks
 
+Scope decided 2026-12-13: the open technical tasks are resolved first, then
+T27 (release cleanup) closes the release. Tasks marked wontfix are archived
+by T27 Part D with the reason in `docs/history.md`.
+
+### Before the release, in this order
+
 | # | Task | Executor | Depends on | Status |
 |---|---|---|---|---|
-| T25 | [Correct results with several calls in flight](T25_async_api_correctness.md) | Claude | T13, T14 | in review (branch `t25-async-api`) |
-| T26 | [Multi-GPU: restore the caller's context, honour `device`](T26_multi_gpu_context.md) | Claude | T25 | todo (test node: `low-p9gpu`, 2x V100) |
-| T27 | [Release hygiene, header contract, plan-doc refresh](T27_release_hygiene.md) | worker + Claude (Part B) | T25 | todo |
-| T16 | [Wheel](T16_wheel.md) | worker | T05, T14 | review (`tools/build_wheel.py` -> `dist/slabitz-0.1.0-py2.py3-none-manylinux_2_17_x86_64.whl` verified on `sm_61`; `ppc64le` in CI; L40S/`crunch` check pending) |
-| T15 | [bslz4_to_sparse decoder hook (other repo)](T15_bslz4_to_sparse_hook.md) | Claude + worker | T14 | implemented on `bslz4_to_sparse` branch `slabitz-decoder` (`c483f9e`); awaiting `slabitz` wheel (`T16`) before merge |
-| T19b | Encoder performance gate (`bench/encode_gate.py` + L40S baseline, deferred from T19) | Claude | T19 | todo |
-| T23 | Test harness speed & relative kernel symlinks (see details below) | worker | - | todo |
-| T05 | [Portable kernels and old cards re-check](T05_old_cards.md) | worker + user (hardware) | T01 | in-progress (L40S, sm_61, sm_35 TITAN Black done; sm_50 GTX 960M pending) |
-| T21 | [Other decoder performance items](T21_perf_other.md) | Claude | T03 | optional/deferred (`T21d`/`e`/`f` merged; remaining items 1/2/3/7 not started) |
-| T11b | [GPU faults on corrupt Huffman, FSE and sequence data](T11b_gpu_faults_corrupt_blocks.md) | Claude | T11, T09 | done, awaiting review (branch `t11b-gpu-faults`): 0 faults in 2008 and 20,008 fuzz inputs (was 11 in 2008), gate pass (`reports/T11b.md`) |
-| T24 | [Why nvCOMP zstd is faster; fused-kernel test](T24_zstd_vs_nvcomp.md) | Claude | T03 | Done, awaiting review: gap was per-sequence cost in `ExecuteSequences`; batched rewrite 1.18-2.19x on it, ceo2 u16 mask0 decode -36 %, gate pass; unshuffle fused into ExecuteSequences for blocks <= 32 KiB (decode 1.07-1.16x at 8 KiB, no gain at 248 KiB) (`reports/T24.md`) |
-| T10p2 | Plain `.zst` streams without `Frame_Content_Size` (bitshuffle chunks already work) | Claude | T09 | deferred |
+| T26 | [Multi-GPU: restore the caller's context, honour `device`](T26_multi_gpu_context.md) | Claude | T25 | todo; design settled 2026-12-13 (test node: `low-p9gpu`, 2x V100) |
+| T19b | Encoder performance gate: encode cells added to `bench/gate.py` and its L40S baseline (not a separate `encode_gate.py`) | Claude | T19 | todo (task file to write) |
+| T28 | Encoder API (was minor item 5, `CF-07`): narrow mode as an API parameter instead of `SLABITZ_ENC_NARROW`, `encode_scratch_bytes(...)` in C and Python, `stream=` on `Decoder.encode()` | Claude | T19b (gate covers the encoder before its code moves) | todo (task file to write) |
+| T23 | Test harness speed & relative kernel symlinks (see minor items 1-2) | worker | - | todo (task file to write) |
+| ext | External validators built on the ESRF root (minor item 3) | worker | - | todo |
+| T27 | [Release hygiene, header contract, plan-doc refresh, release checks](T27_release_hygiene.md) | worker + Claude (Part B) + user (Part F) | all of the above | todo, last |
+
+### Release checks (T27 Part F)
+
+| # | Task | Status |
+|---|---|---|
+| T16 | [Wheel](T16_wheel.md) | released v0.0.1 (PyPI, 2026-11-29); open: L40S and crunch fresh-venv install of the release-candidate wheel |
+| T15 | [bslz4_to_sparse decoder hook (other repo)](T15_bslz4_to_sparse_hook.md) | implemented on `bslz4_to_sparse` branch `slabitz-decoder` (`c483f9e`); merge once checked against the release-candidate wheel |
+| T05 | [Portable kernels and old cards re-check](T05_old_cards.md) | sm_35 (crunch) and sm_61 (1050 Ti) rerun at the current kernel ID; sm_50 (960M) waits for the hardware and does not block the release |
+
+### Merged, to archive (T27 Part D)
+
+| # | Task | Status |
+|---|---|---|
+| T25 | [Correct results with several calls in flight](T25_async_api_correctness.md) | merged (PR #43) |
+| T24 | [Why nvCOMP zstd is faster; fused-kernel test](T24_zstd_vs_nvcomp.md) | merged (PR #44) |
+| T11b | [GPU faults on corrupt Huffman, FSE and sequence data](T11b_gpu_faults_corrupt_blocks.md) | merged (PR #46) |
+
+### Wontfix (decided 2026-12-13; T27 Part D archives them)
+
+| # | Task | Reason |
+|---|---|---|
+| T21 | [Other decoder performance items](T21_perf_other.md), items 1, 2, 3, 7 (4-6 merged as `T21d`/`e`/`f`) | None is where the time goes. At 248 KiB (T24 Part 1 table): small kernels 120-380 us per call (about 2 % to gain), DecompressSequences about 10 % of the call (about 2 % to gain), the zstd unshuffle already runs at about 75 % of L40S DRAM peak, CUDA graphs save at most 0.2 ms per call and need a second path for driver 340. The cost is ExecuteSequences' serial chain (T24). New performance work starts from a fresh gate profile as a new task. |
+| T10p2 | Plain `.zst` streams without `Frame_Content_Size` | Bitshuffle-zstd chunks without an FCS already decode at no cost: the chunk header gives each frame's size (T10 part 1). A plain stream has no outside size, so decoding one needs a mid-call readback or worst-case slots and compaction. Kept as a documented v1 limit (`SBZ_ERR_UNSUPPORTED`, "no content size"). |
+| bench repo | Separate `slabitz-bench` repo for nvCOMP comparisons (from minor item 6) | Out of scope; `bench/` and the T24 harness cover it. |
 
 ## Minor debugging & polish items
 
@@ -31,20 +55,17 @@ and summarized in `docs/history.md`.
    and `run_frame_bounds.py` spend ~35 s per case rebuilding inputs in Python
    (`text()`); `run_bshuf_chain.py` spawns one subprocess per case (168 s). Cache
    generated inputs once and drop unnecessary subprocesses.
-3. **External validators on ESRF root:** build `pac-zstd/build/check_rfc` and
+3. **External validators on ESRF root (`ext`):** build `pac-zstd/build/check_rfc` and
    `build-compat/` (`verify_bshuf_zstd_1.5.2`, `verify_go`) in
    `$SLABITZ_DEV_ROOT/ext/pac-zstd` (without them, `run_zstd_encode.py` needs
-   `SLABITZ_SKIP_EXTERNAL=1`).
-4. **Python `cupy`/`torch` venv check (`T14`):** verify `tests/test_python.py`
-   in a fresh venv with `cupy` and `torch` installed so those two skipped
-   interop tests execute without skipping.
-5. **Encoder API polish (`CF-07`):** expose `narrow` mode via Python/C API
-   instead of `SLABITZ_ENC_NARROW`, document/expose `encode_scratch_bytes(...)`
-   (e.g., CeO2 u32 248k x 16 frames uses ~1.5 GB scratch), and optionally add
-   `stream=` to `Decoder.encode()`.
-6. **Online docs CI & separate nvCOMP benchmark repo:** add GitHub Actions
-   CPU-only test + `mkdocs build --strict` workflow, and create a standalone
-   `slabitz-bench` repo for fair end-to-end nvCOMP comparisons.
+   `SLABITZ_SKIP_EXTERNAL=1`). Not built as of 2026-12-13.
+4. **Python `cupy`/`torch` venv check (`T14`), now T27 Part F (user: agents
+   do not run pip):** verify `tests/test_python.py` in a fresh venv with
+   `cupy` and `torch` installed so those two skipped interop tests execute
+   without skipping.
+5. **Encoder API polish (`CF-07`):** now task `T28` (table above).
+6. **Online docs CI:** the Pages and release workflows exist; the PR workflow
+   is T27 Part E. The separate benchmark repo is wontfix (table above).
 
 ## Completed tasks (archived)
 
