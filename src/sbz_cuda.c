@@ -901,10 +901,13 @@ sbz_backend *sbz_cuda_create(int device, const char *kernel_dir, char *errbuf, s
         }
     }
     c->dev = dev;
-    c->ordinal = (int)dev; /* a CUdevice is its ordinal (cuDeviceGet) */
     if (c->ctx != cur && CU(c->cu.CtxSetCurrent(c->ctx), "cuCtxSetCurrent"))
         goto fail_msg;
     c->depth = 1;
+    /* sbz_ctx_device: the device of the context in use, read back from it */
+    if (CU(c->cu.CtxGetDevice(&dev), "cuCtxGetDevice"))
+        goto fail_msg;
+    c->ordinal = (int)dev; /* a CUdevice is its ordinal (cuDeviceGet) */
     if (CU(c->cu.StreamCreate(&c->own_stream, CU_STREAM_NON_BLOCKING), "cuStreamCreate"))
         goto fail_msg;
     c->stream = c->own_stream;

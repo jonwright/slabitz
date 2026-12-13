@@ -136,10 +136,20 @@ def dtoh(ptr, nbytes, dtype=np.uint8):
 
 
 def ptr_device(ptr):
+    """The device of a device pointer; None when the driver cannot tell (the attribute
+    is CUDA 9.2+: not on driver 340)."""
     v = ctypes.c_int(-1)
-    ck(cuPointerGetAttribute(ctypes.byref(v), CU_POINTER_ATTRIBUTE_DEVICE_ORDINAL, ptr),
-       "cuPointerGetAttribute")
+    if cuPointerGetAttribute(ctypes.byref(v), CU_POINTER_ATTRIBUTE_DEVICE_ORDINAL, ptr) != 0:
+        return None
     return v.value
+
+
+def check_ptr_device(ptr, dev, what):
+    got = ptr_device(ptr)
+    if got is None:
+        print("%s: pointer device check not available (no DEVICE_ORDINAL attribute)" % what)
+        return
+    F.check(got == dev, "%s: on device %d, want %d" % (what, got, dev))
 
 
 # ---- test data: frames encoded by the GPU encoder, decoded back ----
@@ -520,7 +530,7 @@ def multi_gpu_checks():
             % lib.sbz_ctx_device(s))
     bufs = Bufs(p1, frames)
     with InCtx(p1):
-        F.check(ptr_device(bufs.out) == 1, "output buffer not on device 1")
+        check_ptr_device(bufs.out, 1, "device-1 output buffer")
     if lib.sbz_ctx_device(s) == 1:  # else the decodes would fault: already failed
         call_sequence(s, bufs, p0, "device 1, device 0 current")
         call_sequence(s, bufs, None, "device 1, none current")
@@ -562,8 +572,7 @@ def python_checks(dev, other, label):
     dec.wait()
     expect_ctx(other, label + " wait")
     with cu.device(dev):
-        F.check(ptr_device(out.ptr) == dev, "%s: decode output on device %d"
-                % (label, ptr_device(out.ptr)))
+        check_ptr_device(out.ptr, dev, label + " decode output")
         ok = F.check((err.get() == 0).all() and np.array_equal(out.get(), want),
                      label + " decode output differs")
     if ok:
