@@ -4,7 +4,7 @@ Only enough of the zstd frame format is implemented to locate block boundaries a
 classify each block (raw / RLE / compressed) - the parsing the GPU stays on the DS
 side. Used by the test harness to build the per-block inputs that
 zstdgpu_ShaderEntry_ParseFrames / _ParseCompressedBlocks expect, and to cross-check
-against python-zstandard.
+against libzstd.
 
 Frame format (little-endian):
     Magic_Number (4 bytes, 0xFD2FB528 / 0x184D2A50 magicless)
@@ -13,7 +13,7 @@ Frame format (little-endian):
     [Frame_Content_Size]  (per FCS_Field_Size)
     [Dict_ID]
     Block_Header (3 bytes): Last_Block(1) | Block_Type(2) | Block_Size(21)
-    Block_Size bytes of data
+    Block_Size bytes of data (one byte for an RLE block: Block_Size is its regenerated size)
 """
 
 import struct
@@ -21,7 +21,7 @@ import struct
 ZSTD_MAGIC = 0xFD2FB528
 ZSTD_MAGICLESS = 0x184D2A50
 BLOCK_TYPE = {0: "raw", 1: "rle", 2: "compressed", 3: "reserved"}
-_BLOCK_SIZE_MASK = 0x3FFFFF  # low 21 bits
+_BLOCK_SIZE_MASK = 0x1FFFFF  # 21 bits
 
 
 class ZstdBlock:
@@ -76,37 +76,33 @@ def parse_frame(compressed):
         desc = compressed[off]
         off += 1
         single_seg = desc & 0x20
-        fcs_flag = (desc >> 6) & 0x3
-        has_dict = desc & 0x01
         has_checksum = desc & 0x04
-        has_window = (not single_seg) and True
-
-        # Window_Descriptor (only if not single_segment)
+        # Window_Descriptor (only if not single_segment), Dictionary_ID (its size from
+        # the descriptor's bits 1-0, RFC 8878 3.1.1.1.1), Frame_Content_Size
         if not single_seg:
             off += 1
-
-        # Frame_Content_Size
+        off += (0, 1, 2, 4)[desc & 0x3]
         off += _fcs_size(desc, single_seg)
-
-        # Dict_ID
-        if has_dict:
-            dict_flag = (desc >> 3) & 0x3
-            off += {0: 0, 1: 1, 2: 2, 3: 4}[dict_flag]
 
         frame_start = off
         # Blocks
         while off < n:
             if off + 3 > n:
                 raise ValueError("truncated block header")
-            bh = struct.unpack_from("<I", compressed, off)[0] & 0xFFFFFF
+            b0, b1, b2 = bytearray(compressed[off:off + 3])   # 3 bytes, not a 4-byte read
+            bh = b0 | b1 << 8 | b2 << 16
             off += 3
             last = bh & 1
             btype = (bh >> 1) & 0x3
             bsize = (bh >> 3) & _BLOCK_SIZE_MASK
-            if off + bsize > n:
+            if btype == 3:
+                raise ValueError("reserved block type")
+            # an RLE block's Block_Size is its regenerated size; its content is one byte
+            csize = 1 if btype == 1 else bsize
+            if off + csize > n:
                 raise ValueError("truncated block data")
-            data = compressed[off:off + bsize]
-            off += bsize
+            data = compressed[off:off + csize]
+            off += csize
             blk = ZstdBlock(btype, last, data)
             blocks.append(blk)
             if last:
