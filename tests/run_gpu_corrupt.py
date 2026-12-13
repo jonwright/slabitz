@@ -914,6 +914,9 @@ def _save_failure(bases, job, res_kind, res, tp):
     return fn
 
 
+REQUIRED_ZERO = ("gpu-fault", "crash", "hang", "canary-hit")
+
+
 def print_summary(counts, args):
     print("GPU corrupt-block run (seed %d)" % args.seed)
     total = 0
@@ -963,6 +966,9 @@ def main():
     ap.add_argument("--replay", metavar="FILE")
     ap.add_argument("--jobs", dest="jobs", type=int, default=PARALLEL)
     ap.add_argument("--no-named", action="store_true")
+    ap.add_argument("--require-zero", action="store_true",
+                    help="exit 1 unless gpu-fault, crash, hang and canary-hit are all 0 "
+                         "and the run decoded a nonzero number of inputs (T11b)")
     ap.add_argument("--sanitize", dest="sanitize", type=int, metavar="N",
                     help=argparse.SUPPRESS)
     ap.add_argument("--worker", metavar="JOBJSON", help=argparse.SUPPRESS)
@@ -1006,7 +1012,16 @@ def main():
         args.n = args.sanitize
         return sanitize_run(args, bases, named)
     counts, saved, _ = run_all(args, bases, named)
-    print_summary(counts, args)
+    total = print_summary(counts, args)
+    if args.require_zero:
+        bad = [k for k in REQUIRED_ZERO if counts.get(k, 0) != 0]
+        if total == 0:
+            print("FAIL: no input was decoded")
+            return 1
+        if bad:
+            print("FAIL: nonzero %s" % ", ".join("%s=%d" % (k, counts[k]) for k in bad))
+            return 1
+        print("PASS: %d inputs, gpu-fault/crash/hang/canary-hit all 0" % total)
     return 0
 
 

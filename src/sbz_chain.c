@@ -799,6 +799,20 @@ static int check_frame_status(sbz_dctx *dc)
     return SBZ_OK;
 }
 
+/* T11b: Counters.Frames_RequestTooLarge value 4 (kzstdgpu_CallFlag_CorruptBlock):
+ * a kernel found a corrupt compressed block (a size, FSE or Huffman table header,
+ * or a Repeat FSE mode with no earlier table) and every later kernel exited. The
+ * frame is not known on the host; the call's output is undefined. */
+#define SBZ_CALLFLAG_CORRUPT_BLOCK 4u
+
+static int check_corrupt_block(sbz_dctx *dc)
+{
+    if ((dc->counters.Frames_RequestTooLarge & SBZ_CALLFLAG_CORRUPT_BLOCK) != 0u)
+        return fail(dc, SBZ_ERR_CORRUPT,
+                    "corrupt compressed block (sizes, FSE or Huffman tables, or sequences)");
+    return SBZ_OK;
+}
+
 /* ---- Stage 0: zstdgpu_SubmitStage0 (count blocks per frame) ---- */
 
 static int stage0(sbz_dctx *dc)
@@ -1057,6 +1071,7 @@ static int stage1(sbz_dctx *dc)
            "readback FrameStatus");
     BE_TRY(dc->be->ops->sync(dc->be), "stage 1");
     TRY(check_frame_status(dc));
+    TRY(check_corrupt_block(dc));
     dc->stage_done = 1;
     return SBZ_OK;
 }
@@ -1387,6 +1402,7 @@ static int stage2(sbz_dctx *dc)
            "readback FrameStatus");
     BE_TRY(dc->be->ops->sync(dc->be), "stage 2");
     TRY(check_frame_status(dc));
+    TRY(check_corrupt_block(dc));
     /* capacities for the next calls of this context, from what this one needed */
     dc->lit_cap = grow_cap(dc->lit_cap, dc->counters.HUF_Streams_DecodedBytes,
                            DS_MIN_COUNT_UNCOMPRESSED_LIT_BYTES);
@@ -2640,6 +2656,7 @@ static int wait_zstd(sbz_dctx *dc)
             return replay_device(dc);
         if (bad)
             return fail(dc, SBZ_ERR_CORRUPT, "chunk corrupt");
+        TRY(check_corrupt_block(dc));
         for (f = 0; f < nf; ++f)
             if (dc->frame_status[f] != 0) {
                 if (!dc->rp_public)
@@ -2657,6 +2674,7 @@ static int wait_zstd(sbz_dctx *dc)
             bad = 1;
         if (bad)
             return replay_exact(dc);
+        TRY(check_corrupt_block(dc));
         for (f = 0; f < nf; ++f)
             if (dc->frame_status[f] != 0) {
                 if (!dc->rp_public)

@@ -71,5 +71,8 @@ Several calls may be queued on one context before one `sbz_ctx_wait`; it checks
 all of them. Until it returns, the inputs of every queued decode call
 (`host_src`, `dev_src`) must stay valid and unchanged; the chunk lists are copied
 during the call. `dev_err` entries read `SBZ_ERR_RETRY` (`-9`) for a call the
-wait will decode again. See the comment at the top of the header for the full
-contract.
+wait will decode again. A zstd call with a corrupt compressed block (a size,
+FSE or Huffman table header out of range) stops on the GPU: every `dev_err`
+entry of that call reads `SBZ_ERR_CORRUPT` (`-5`), not only the corrupt frame's,
+and the call's output is undefined. See the comment at the top of the header for
+the full contract.

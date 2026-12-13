@@ -22,7 +22,7 @@ void main(RWStructuredBuffer<uint32_t> inoutDecompressedSequenceLLen,
           RWStructuredBuffer<uint32_t> inoutPerSeqStreamFinalOffset1,
           RWStructuredBuffer<uint32_t> inoutPerSeqStreamFinalOffset2,
           RWStructuredBuffer<uint32_t> inoutPerSeqStreamFinalOffset3,
-          StructuredBuffer<zstdgpu_Counters> inCounters,
+          RWStructuredBuffer<zstdgpu_Counters> inCounters, // T11b: RW (CallFlag_CorruptBlock)
           ByteAddressBuffer inCompressedData,
           StructuredBuffer<zstdgpu_OffsetAndSize> inSeqStreamToRef,
           StructuredBuffer<uint32_t> inSeqStreamToLLenFseId,

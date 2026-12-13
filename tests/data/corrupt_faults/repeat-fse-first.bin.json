@@ -1,0 +1,1 @@
+{"label": "hand-built: first compressed block uses Repeat FSE modes (T11b)", "kind": "zstd-single", "result": "gpu-fault", "note": "one frame, raw literals abcd, 1 sequence, LL/OF/ML modes Repeat with no earlier table; libzstd: Data corruption detected"}

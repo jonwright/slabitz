@@ -50,7 +50,7 @@ void main(StructuredBuffer<int32_t> inFseProbs,
     if (srt.workItemCount == 0xFFFFFFFFu)
     {
         const zstdgpu_Counters c = inCounters[0];
-        if ((c.Frames_RequestTooLarge & 2u) != 0u)
+        if ((c.Frames_RequestTooLarge & kzstdgpu_CallFlags_Stop) != 0u)
             return;
         const uint32_t cmp = c.Blocks_CMP;
         srt.workItemCount = tableType == 0u ? c.FseHufW

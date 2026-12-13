@@ -9,6 +9,10 @@
 // decodes it through the host walk). inoutCallStatus[0] (zeroed by the host)
 // receives the minimum (most negative, so RETRY first) entry of the call.
 //
+// T11b: a kernel that found a corrupt compressed block set CallFlag_CorruptBlock;
+// the call's output is undefined and every entry without another error gets
+// SBZ_ERR_CORRUPT (-5). A retry takes precedence: the exact re-decode reports it.
+//
 // Modes:
 //   0: bitshuffle-LZ4 (inChunkStatus[i] != 0 -> SBZ_ERR_CORRUPT (-5))
 //   1: plain zstd (mapFrameStatus(inFrameStatus[i]))
@@ -52,12 +56,14 @@ void main(StructuredBuffer<zstdgpu_Counters> inCounters,
     int32_t err = 0;
     // nested ifs, not &&: the buffers bound in the other modes hold one element
     bool retry = false;
+    bool corrupt = false;
     if (checkCounters != 0u)
     {
         const zstdgpu_Counters c = inCounters[0];
-        retry = (c.Frames_RequestTooLarge & 2u) != 0u ||
+        retry = (c.Frames_RequestTooLarge & kzstdgpu_CallFlag_Overflow) != 0u ||
                 c.HUF_Streams_DecodedBytes > litCapacity ||
                 c.Seq_Streams_DecodedItems > seqCapacity;
+        corrupt = (c.Frames_RequestTooLarge & kzstdgpu_CallFlag_CorruptBlock) != 0u;
     }
     if (!retry && (mode == 0u || mode == 2u))
     {
@@ -110,6 +116,8 @@ void main(StructuredBuffer<zstdgpu_Counters> inCounters,
             }
         }
     }
+    if (corrupt && err == 0)
+        err = -5; // SBZ_ERR_CORRUPT
     inoutDevErr[i] = err;
     if (err != 0)
         InterlockedMin(inoutCallStatus[0], err);

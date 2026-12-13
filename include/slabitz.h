@@ -19,6 +19,11 @@
  * its dev_dst and dev_err. The capacities grow from what each call needed, so
  * this happens at most a few times per context.
  *
+ * A zstd call with a corrupt compressed block (a size, FSE or Huffman table
+ * header out of range) is stopped on the GPU after the block parse: every
+ * dev_err entry of the call reads SBZ_ERR_CORRUPT, not only the corrupt frame's,
+ * and the call's output is undefined.
+ *
  * Device input (dev_src) is read up to 64 bytes past the end of the last chunk
  * by the zstd decoder (literal copies read ahead; the values are not used):
  * allocate dev_src with at least 64 bytes behind the input. The library's own

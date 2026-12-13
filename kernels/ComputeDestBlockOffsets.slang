@@ -24,7 +24,7 @@ void main(RWStructuredBuffer<uint32_t> inoutBlockDestOffs,
           uint32_t tgOffset, uint32_t workItemCount, uint32_t frameCount,
           uint2 groupId2 : SV_GroupID, uint32_t threadId : SV_GroupThreadID)
 {
-    if ((inCounters[0].Frames_RequestTooLarge & 2u) != 0u)
+    if ((inCounters[0].Frames_RequestTooLarge & kzstdgpu_CallFlags_Stop) != 0u)
         return;
     if (workItemCount == 0xFFFFFFFFu)
         workItemCount = inCounters[0].Blocks_RAW + inCounters[0].Blocks_RLE + inCounters[0].Blocks_CMP;

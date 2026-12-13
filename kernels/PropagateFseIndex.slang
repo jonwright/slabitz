@@ -20,7 +20,7 @@ void main(RWStructuredBuffer<uint32_t> inoutFseIds,
     srt.inDispatchArgs        = inDispatchArgs;
     srt.tgOffset              = tgOffset;
     srt.workItemCount         = workItemCount;
-    if ((inCounters[0].Frames_RequestTooLarge & 2u) != 0u)
+    if ((inCounters[0].Frames_RequestTooLarge & kzstdgpu_CallFlags_Stop) != 0u)
         return;
     // P4 step 2b: workItemCount ~0u means the count is on the device (Seq_Streams)
     if (srt.workItemCount == 0xFFFFFFFFu)

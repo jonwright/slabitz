@@ -37,7 +37,7 @@ void main(StructuredBuffer<zstdgpu_Counters> inCounters,
           uint2 groupId2 : SV_GroupID, uint32_t t : SV_GroupThreadID)
 {
     const uint32_t blockIdx = zstdgpu_ConvertTo32BitGroupId(groupId2, tgOffset);
-    if ((inCounters[0].Frames_RequestTooLarge & 2u) != 0u)
+    if ((inCounters[0].Frames_RequestTooLarge & kzstdgpu_CallFlags_Stop) != 0u)
         return;
     const bool isRaw = (flags & 0x1u) != 0u;
     const uint32_t blockCnt = isRaw ? inCounters[0].Blocks_RAW : inCounters[0].Blocks_RLE;

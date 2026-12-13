@@ -39,13 +39,13 @@ shows up as a hang.
 
 | Area | State |
 |---|---|
-| Kernels (`SBZ_KERNELS_ID` `3a248c73185ee21f`) | **30 Slang entries** (decode + encode, shared stage code in `kernels/lib/`). Portable fatbins (`build/kernels/`): sm_35 (NVRTC 11.8), sm_50..sm_90 (nvcc 12.6), compute_90 PTX |
+| Kernels (`SBZ_KERNELS_ID` `1875369e1c35bc30`) | **30 Slang entries** (decode + encode, shared stage code in `kernels/lib/`). Portable fatbins (`build/kernels/`): sm_35 (NVRTC 11.8), sm_50..sm_90 (nvcc 12.6), compute_90 PTX |
 | Decoders | `sbz_zstd_decode`, `sbz_bshuf_decode`, `sbz_bshuf_decode_device` (LZ4 fused/unfused + zstd device chunk walk). Byte-exact vs libzstd (`18d02cbf`..`1.6.0`), hdf5plugin, and 366-frame feature matrix (`run_features.py`); u8–u64, 8k–256k blocks, tails, corrupt input -> per-chunk `dev_err` |
 | Encoders (T17–T19, merged `3f25856`) | `sbz_bshuf_encode_device` + `sbz_bshuf_encode_bound`: bitshuffle-LZ4 (byte-identical to pac) and bitshuffle-zstd (-0.78% vs pac across 12-case matrix, decoded by slabitz, hdf5plugin, `check_rfc`, libzstd `18d02cbf`..`1.6.0`). Hardened C/Python safety + 50k-case ASan `fuzz_encode` + `compute-sanitizer` memcheck clean (`0` errors). L40S 16 frames/call: ZSTD 65.0 / 61.1 GB/s, LZ4 114.5 / 101.8 GB/s (`silicon_u16` / `ceo2_u32`) |
 | Hardware verified | Volta+ (`sm_89` L40S), Pascal (`sm_61` GTX 1050 Ti), Kepler (`sm_35` TITAN Black, driver 340 — both decode and encode verified). `sm_50` GTX 960M pending (`T05`) |
 | Public C API & Python package | `include/slabitz.h` (non-blocking, caller-owned device buffers & CUDA streams) and `slabitz/` (`Decoder`, `decode`, `decode_device`, `encode`, `encode_device`, `encode_bound`, `__cuda_array_interface__` v3 & `__dlpack__`). Wheel (`T16`) todo; `bslz4_to_sparse` hook (`T15`) implemented on `slabitz-decoder` branch awaiting `T16` |
 | Examples & docs | `examples/` (`quickstart.py`, `hdf5_roundtrip.py`, `bench_simple.py`) and `docs/` + `mkdocs.yml` (MVP). GitHub CI / Pages deployment todo |
-| `src/host_walk.c` | Bounds-checked (`SBZ_OK` / `CORRUPT` / `LIMIT` / `UNSUPPORTED`, 200k-mutant ASan fuzz). Compressed-block contents still trusted by GPU decode kernels (`T11b` deferred) |
+| `src/host_walk.c` | Bounds-checked (`SBZ_OK` / `CORRUPT` / `LIMIT` / `UNSUPPORTED`, 200k-mutant ASan fuzz). GPU kernels check corrupt block contents since `T11b` (call-wide `SBZ_ERR_CORRUPT`; 0 faults in 20,008 fuzz inputs) |
 | Test harness & gates | `sbz test` (21 scripts, incl. encode), `sbz test-kernels` (30 pass, 2 retired), `sbz pytest`. `SLABITZ_REQUIRE_DATA=1` enforces real/synth data; `SLABITZ_SKIP_EXTERNAL=1` skips unbuilt `pac-zstd` external validators. Decode gate: `bench/gate.py` (164 cells, L40S baseline). Encoder gate: deferred to `T19b` |
 | Slang targets (compile survey, `T22`) | Survey at 23 decode kernels: SPIR-V 23/23, HLSL 23/23, Metal 17/23, C++ 11/23 (`docs/archive/dev/reports/T22.md`) |
 
@@ -170,8 +170,8 @@ to an output buffer.
 
 The single actionable plan is `docs/dev/README.md`: it tracks the remaining
 and deferred tasks (`T16` wheel, `T15` bslz4_to_sparse hook awaiting `T16`,
-`T19b` encoder gate, `T23` test harness speed, `T05` sm_50, optional `T21`,
-`T11b`). Completed task files and reports live in `docs/archive/dev/` and
+`T19b` encoder gate, `T23` test harness speed, `T05` sm_50, optional `T21`).
+`T11b` (corrupt blocks on the GPU) awaits review. Completed task files and reports live in `docs/archive/dev/` and
 `docs/history.md`.
 
 Intended use, which every API and performance decision serves: frames arrive
@@ -193,15 +193,21 @@ output per call returns `SBZ_ERR_LIMIT` (the DS request limit; callers
 split). On the GPU (T09), a frame that decodes past or short of its content
 size, a block over 128 KiB, and a match reaching before its frame's start
 (`--patch-from` frames) set a per-frame status and return `SBZ_ERR_CORRUPT`;
-such blocks are not written, so neighbours stay intact. Other
-compressed-block contents (Huffman, FSE, literals sections) are still
-trusted by the kernels: T11's fuzz (`tests/run_gpu_corrupt.py`, slow) finds
-11 GPU faults in 2008 corrupt inputs [T11b, deferred]. A fault is a CUDA
-illegal-address error (719): the call fails and the process can no longer
-use the GPU (primary context). The three committed reproducers each fault on
-an out-of-bounds read (memcheck, 2026-11-28); no write was seen, but the
-kernel stops at the first fault, so that is not a proof. Do not decode
-untrusted data. Valid frames are memcheck-clean since T11a (literal slack).
+such blocks are not written, so neighbours stay intact. Since T11b, a corrupt
+compressed block (a literal or stream size past the block, an FSE accuracy log
+or probability sum out of range, more symbols than the code has, Huffman
+weights giving codes over 11 bits, a Repeat FSE mode with no earlier table,
+literal lengths past the block's literals) sets a call-wide flag
+(`Counters.Frames_RequestTooLarge` value 4, `kzstdgpu_CallFlag_CorruptBlock`):
+every later kernel exits and the whole call returns `SBZ_ERR_CORRUPT` (every
+`dev_err` entry of the call, not only the corrupt frame's). T11's fuzz
+(`tests/run_gpu_corrupt.py --require-zero`, `--long` for 20,000 inputs) finds 0
+GPU faults (was 11 in 2008), and 0 memcheck errors in 2008 under
+`compute-sanitizer` (`--sanitize 2008`); the seven committed reproducers in
+`tests/data/corrupt_faults/` are memcheck-clean. A fuzz is not a proof: do not
+decode untrusted data. A GPU fault, if one is found, is a CUDA illegal-address
+error (700/719): the call fails and the process can no longer use the GPU
+(primary context). Valid frames are memcheck-clean since T11a (literal slack).
 
 Out of scope for v1: dictionaries (rejected, UNSUPPORTED), GPU checksum verification
 (checksums are skipped). Vulkan backend later (behind `src/sbz_backend.h`).

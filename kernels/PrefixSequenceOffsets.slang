@@ -39,7 +39,7 @@ void main(RWStructuredBuffer<uint32_t> inoutPerSeqStreamFinalOffset1,
     srt.tgOffset = tgOffset;
     srt.workItemCount = workItemCount;
     srt.frameCount = frameCount;
-    if ((inCounters[0].Frames_RequestTooLarge & 2u) != 0u)
+    if ((inCounters[0].Frames_RequestTooLarge & kzstdgpu_CallFlags_Stop) != 0u)
         return;
     if (int32_t(srt.workItemCount) < 0)
     {
