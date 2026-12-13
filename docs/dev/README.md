@@ -14,7 +14,7 @@ by T27 Part D with the reason in `docs/history.md`.
 
 | # | Task | Executor | Depends on | Status |
 |---|---|---|---|---|
-| T26 | [Multi-GPU: restore the caller's context, honour `device`](T26_multi_gpu_context.md) | Claude | T25 | todo; design to confirm with the maintainer before coding (test node: `low-p9gpu`, 2x V100) |
+| T26 | [Multi-GPU: restore the caller's context, honour `device`](T26_multi_gpu_context.md) | Claude | T25 | todo; design settled 2026-12-13 (test node: `low-p9gpu`, 2x V100) |
 | T19b | Encoder performance gate: encode cells added to `bench/gate.py` and its L40S baseline (not a separate `encode_gate.py`) | Claude | T19 | todo (task file to write) |
 | T28 | Encoder API (was minor item 5, `CF-07`): narrow mode as an API parameter instead of `SLABITZ_ENC_NARROW`, `encode_scratch_bytes(...)` in C and Python, `stream=` on `Decoder.encode()` | Claude | T19b (gate covers the encoder before its code moves) | todo (task file to write) |
 | T23 | Test harness speed & relative kernel symlinks (see minor items 1-2) | worker | - | todo (task file to write) |
