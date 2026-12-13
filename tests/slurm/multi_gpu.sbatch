@@ -1,8 +1,12 @@
 #!/bin/bash
 # T26: multi-GPU checks on the POWER9 node with two V100s (Slurm partition low-p9gpu).
 # Submit from the worktree root, after `sbz build-fatbins` (build/kernels holds sm_70):
-#   sbatch tests/slurm/multi_gpu.sbatch           run_multi_gpu.py, run_api.py, the pytest suite
-#   sbatch tests/slurm/multi_gpu.sbatch --quick   run_multi_gpu.py only
+#   sbatch tests/slurm/multi_gpu.sbatch             run_multi_gpu.py, run_api.py, the pytest suite
+#   sbatch tests/slurm/multi_gpu.sbatch --quick     run_multi_gpu.py only
+#   sbatch tests/slurm/multi_gpu.sbatch --package   run_multi_gpu.py and tests/test_python.py
+# The full suite needs the Python module zstandard, which the node's system python3
+# lacked on 2026-12-13 (numpy 1.17, h5py, hdf5plugin and pytest 4.6 are there): use
+# --package there, or PYTHON=<a ppc64le python with zstandard>.
 # The log is build/multi_gpu-<job>.out.
 #
 # Neither the Makefile nor pixi has a ppc64le target: the library is built here with the
@@ -72,7 +76,12 @@ stage build-lib $CC -O2 -Wall -Wextra -std=c99 -D_POSIX_C_SOURCE=200809L -Iinclu
 SLABITZ_LIB="$REPO/build/ppc64le/libslabitz.so" SLABITZ_REQUIRE_MULTI_GPU=1 \
     stage run_multi_gpu timeout 1800 "$PY" tests/run_multi_gpu.py
 
-if [ "${1:-}" != "--quick" ]; then
+MODE="${1:-}"
+if [ "$MODE" = "--package" ]; then
+    # the Python package tests need no zstandard; build/libslabitz.so by path is not used
+    SLABITZ_LIB="$REPO/build/ppc64le/libslabitz.so" \
+        stage test_python timeout 1800 "$PY" -m pytest -p no:cacheprovider -q tests/test_python.py
+elif [ "$MODE" != "--quick" ]; then
     # 3) the single-GPU suite, in a native scratch copy of the tree
     TREE="$REPO/build/ppc64le/tree"
     rm -rf "$TREE"
