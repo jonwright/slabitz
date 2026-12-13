@@ -3,7 +3,7 @@
 
 The crunch check script (check_bshuf.py) is deliberately dependency-free
 (ctypes only), so the reference data has to be baked here, on a machine with
-hdf5plugin/bitshuffle/zstandard/numpy. Each case is one bitshuffle-zstd chunk:
+hdf5plugin/bitshuffle/libzstd (tests/zstd_compat.py)/numpy. Each case is one bitshuffle-zstd chunk:
 its raw bytes, the expected untransposed bytes (the original array), and the
 element size. The cases cover a broad ZSTD surface so the on-card decode is
 exercised across more than the single hdf5plugin default:
@@ -29,14 +29,19 @@ Usage:
 import argparse
 import ctypes as ct
 import os
+import sys
 import pathlib
 import struct
+import zlib
 
 import bitshuffle
 import h5py
 import hdf5plugin  # noqa: F401
 import numpy as np
-import zstandard as zstd
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                                "tests"))
+from zstd_compat import zstd  # noqa: E402
 
 
 # ------------------------------------------------------------ data generators
@@ -62,9 +67,13 @@ def const(n, seed, dt):
     return np.full(n, 0x0D, dtype=dt)
 
 
+def seed_of(name):
+    """A seed from a case name, the same in every process (hash() of a str is not)."""
+    return zlib.crc32(name.encode()) % 10000
+
+
 def mixed(n, seed, dt):
     """cmp (text) + raw (noise) + RLE (constant) blocks in one frame."""
-    rng = np.random.default_rng(seed)
     third = n // 3
     a = np.concatenate([text(third, seed, dt), noise(third, seed + 1, dt),
                         np.full(n - 2 * third, 0x0D, dtype=dt)])
@@ -84,14 +93,14 @@ def manual_chunk(a, B, level, checksum):
     last2 = last - last % 8
     out = struct.pack(">QI", n * e, B * e)
     pos = 0
-    comp = zstd.ZstdCompressor(level=level, write_content_size=True,
-                               write_checksum=checksum)
+    P = zstd.CompressionParameter
+    opts = {P.compression_level: level, P.content_size_flag: 1, P.checksum_flag: int(bool(checksum))}
     for _ in range(nfull):
-        fr = comp.compress(bs[pos:pos + B * e])
+        fr = zstd.compress(bs[pos:pos + B * e], options=opts)
         pos += B * e
         out += struct.pack(">I", len(fr)) + fr
     if last2:
-        fr = comp.compress(bs[pos:pos + last2 * e])
+        fr = zstd.compress(bs[pos:pos + last2 * e], options=opts)
         pos += last2 * e
         out += struct.pack(">I", len(fr)) + fr
     return out + a[nfull * B + last2:].view(np.uint8).tobytes()
@@ -137,7 +146,7 @@ def main(argv=None):
     # baseline via hdf5plugin (real filter output)
     with h5py.File(scratch, "w") as f:
         for name, dt, n, nel in BASELINE:
-            arr = det(n, 1000 + hash(name) % 10000, dt)
+            arr = det(n, 1000 + seed_of(name), dt)
             f.create_dataset(name, data=arr, chunks=(n,),
                              **hdf5plugin.Bitshuffle(nelems=nel, cname="zstd"))
     with h5py.File(scratch, "r") as f:
@@ -152,7 +161,7 @@ def main(argv=None):
     # zstd sweep (manual construction: control level/checksum)
     for name, dt, n, nel, fn, level, ck in SWEEP:
         e = np.dtype(dt).itemsize
-        arr = fn(n, 2000 + hash(name) % 10000, dt)
+        arr = fn(n, 2000 + seed_of(name), dt)
         chunk = manual_chunk(arr, nel, level, ck)
         (data / (name + ".chunk.bin")).write_bytes(chunk)
         (data / (name + ".expected.bin")).write_bytes(arr.tobytes())
@@ -162,7 +171,7 @@ def main(argv=None):
 
     if a.report:
         names = [n for n, *_ in BASELINE] + [n for n, *_ in SWEEP]
-        report(data, names)
+        return report(data, names)
     return 0
 
 
@@ -191,9 +200,12 @@ def report(data, names):
     lib.sbz_dctx_error.argtypes = [ct.c_void_p]
     lib.sbz_dctx_bshuf_decompress.argtypes = [ct.c_void_p, ct.c_char_p, ct.c_size_t,
                                              ct.POINTER(Span), ct.c_uint32, ct.c_uint32]
+    lib.sbz_dctx_read_buffer.argtypes = [ct.c_void_p, ct.c_char_p, ct.c_void_p,
+                                         ct.POINTER(ct.c_size_t)]
     lib.sbz_dctx_counters.argtypes = [ct.c_void_p, ct.POINTER(Counters)]
     err = ct.create_string_buffer(512)
     lines = ["name\te\traw\trle\tcmp\thufStreams\tseqStreams\tfse\tcmpBlocks_tot"]
+    failed = compared = 0
     for name in names:
         chunk = (data / (name + ".chunk.bin")).read_bytes()
         elem = int((data / (name + ".elem")).read_text())
@@ -208,7 +220,19 @@ def report(data, names):
         if rc != 0:
             print("  %-18s FAIL rc=%d %s" % (name, rc, lib.sbz_dctx_error(dc).decode()))
             lib.sbz_dctx_destroy(dc)
+            failed += 1
             continue
+        # the decoded chunk must be the expected bytes before its counters are reported
+        n = ct.c_size_t(0)
+        lib.sbz_dctx_read_buffer(dc, b"BshufOutput", None, ct.byref(n))
+        got = ct.create_string_buffer(max(1, n.value))
+        lib.sbz_dctx_read_buffer(dc, b"BshufOutput", got, ct.byref(n))
+        if n.value < len(want) or got.raw[:len(want)] != want:
+            print("  %-18s FAIL decoded output != %s.expected.bin" % (name, name))
+            lib.sbz_dctx_destroy(dc)
+            failed += 1
+            continue
+        compared += len(want)
         c = Counters()
         lib.sbz_dctx_counters(dc, ct.byref(c))
         lib.sbz_dctx_destroy(dc)
@@ -216,9 +240,10 @@ def report(data, names):
             name, elem, c.Blocks_RAW, c.Blocks_RLE, c.Blocks_CMP, c.HUF_Streams,
             c.Seq_Streams, c.FseHufW, c.Blocks_CMP))
     (data / "features.tsv").write_text("\n".join(lines) + "\n")
-    print("  wrote %s with the decode counters" % (data / "features.tsv"))
+    print("  wrote %s with the decode counters (%d B compared, %d failed)"
+          % (data / "features.tsv", compared, failed))
+    return 1 if failed or not compared else 0
 
 
 if __name__ == "__main__":
-    import sys
     sys.exit(main())
