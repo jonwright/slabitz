@@ -14,7 +14,12 @@
 ### `slabitz.Decoder(device=0, kernel_dir=None)`
 
 Context manager (`with slabitz.Decoder(device=0) as dec:`) holding a CUDA driver
-context and reusable scratch buffers.
+context and reusable scratch buffers. `device` is a CUDA device ordinal (`None`:
+the device of the current context, or 0); `dec.device` reports the device the C
+context uses. Every method runs with that device's primary context current and
+leaves the calling thread's current context as it found it (or none current).
+Device arrays from `decode()` read back (`.get()`) on their own device, whatever
+is current.
 
 - `dec.decode(chunks, codec, dtype, shape, stream=None, out=None, offsets=None, lengths=None) -> (out, err)`
   Uploads host chunks via pinned staging and queues GPU decode onto `stream`.
@@ -65,7 +70,18 @@ blocks, 286 MB raw) uses ~1.5 GB of device scratch in addition to caller
 The C header `include/slabitz.h` exposes `sbz_ctx_create`, `sbz_ctx_destroy`,
 `sbz_bshuf_decode_device`, `sbz_bshuf_decode`, `sbz_zstd_decode`,
 `sbz_bshuf_encode_bound`, `sbz_bshuf_encode_device`, `sbz_ctx_wait`,
-`sbz_ctx_query`, and `sbz_ctx_alloc_count`.
+`sbz_ctx_query`, `sbz_ctx_alloc_count`, and `sbz_ctx_device`.
+
+CUDA contexts and devices: `sbz_ctx_create(device, ...)` with `device >= 0` uses
+the calling thread's current CUDA context if it is on `device` (so a caller's own
+`cuCtxCreate` context works), otherwise the device's primary context;
+`device == -1` uses the current context and fails if none is current.
+`sbz_ctx_device` returns the device ordinal. Every call makes the context's CUDA
+context current while it runs and restores the caller's current context (or
+none) before returning, on every path. Buffers and streams passed to a context
+must belong to its CUDA context: a stream of another context is refused with
+`SBZ_ERR_ARGS` before anything is queued (drivers with `cuStreamGetCtx`, CUDA
+9.2+). Use one context from one thread at a time.
 
 Several calls may be queued on one context before one `sbz_ctx_wait`; it checks
 all of them. Until it returns, the inputs of every queued decode call

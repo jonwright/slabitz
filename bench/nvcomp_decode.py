@@ -9,7 +9,7 @@ chunks into their bitshuffle blocks on the host, and times
 
 Every timed call is wrapped in an NVTX range  "<tool>|<case>|<codec>|<rep>"  with a stream
 synchronise inside it, so nsys kernel rows can be assigned to calls (see nvcomp_decode_report.py).
-nvCOMP output is checked block by block against CPU lz4 / zstandard before timing.
+nvCOMP output is checked block by block against CPU lz4 / libzstd before timing.
 
   nsys profile -o out python3 bench/nvcomp_decode.py --reps 5
 
@@ -33,14 +33,15 @@ import numpy as np
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, _ROOT)
 sys.path.insert(0, os.path.join(_ROOT, "bench"))
+sys.path.insert(0, os.path.join(_ROOT, "tests"))
 # SBZ_T24_SLABITZ_ROOT: take the slabitz package (and its build) from another checkout, e.g. main/.
 sys.path.insert(0, os.environ.get("SBZ_T24_SLABITZ_ROOT") or _ROOT)
 _NV = os.environ.get("SLABITZ_NVCOMP_PATH") or os.path.join(
     os.environ.get("SLABITZ_DEV_ROOT", ""), "shared", "nvcomp")
 sys.path.insert(0, _NV)
 
-import lz4.block  # noqa: E402
-import zstandard  # noqa: E402
+from lz4_compat import lz4_block  # noqa: E402
+from zstd_compat import zstd  # noqa: E402
 import slabitz  # noqa: E402
 from slabitz import _backend_drv as drv  # noqa: E402
 from docs_matrix import load_matrix_cases  # noqa: E402
@@ -160,9 +161,9 @@ def run_case(name, dt, mode, frame, nframes, reps, tools, dec, stream, lz4_bb=57
                     f, fo = where[i]
                     exp = frames[f].tobytes()[fo:fo + sizes_out[i]]
                 elif cname == "lz4":
-                    exp = lz4.block.decompress(payloads[i], uncompressed_size=sizes_out[i])
+                    exp = lz4_block.decompress(payloads[i], uncompressed_size=sizes_out[i])
                 else:
-                    exp = zstandard.ZstdDecompressor().decompress(payloads[i])
+                    exp = zstd.decompress(payloads[i])
                 nchk += 1
                 ok += (got == exp)
             assert nchk > 0 and ok == nchk, "nvcomp mismatch %s %s %d/%d" % (case, cname, ok, nchk)

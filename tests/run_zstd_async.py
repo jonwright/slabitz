@@ -15,7 +15,7 @@ exactly if the capacities overflowed. Checked here, every output byte-exact:
   bitshuffle-zstd async: two contexts alternated from one thread with
     sbz_dctx_bshuf_decompress_async + sbz_dctx_wait, 3 rounds;
   plain zstd frames (sbz_dctx_decompress_frames), one context, frames of growing
-    size and level vs python zstandard;
+    size and level vs libzstd (zstd_compat);
   SLABITZ_CHECK_SYNC=1 forces the exact path on a warm context.
 """
 import ctypes as ct
@@ -48,7 +48,7 @@ def bshuf_call(lib, dc, raws, e, async_=False):
 
 def main():
     import numpy as np
-    import zstandard as zstd
+    from zstd_compat import zstd
     lib = load()
     lib.sbz_dctx_zstd_stats.argtypes = [ct.c_void_p] + [ct.POINTER(ct.c_uint32)] * 4
     lib.sbz_dctx_bshuf_decompress_async.argtypes = lib.sbz_dctx_bshuf_decompress.argtypes
@@ -142,7 +142,7 @@ def main():
             for i, (n, lvl) in enumerate([(50000, 3), (50000, 3), (400000, 9), (1500000, 1),
                                           (1500000, 19), (60000, 3)]):
                 data = (rng.poisson(2 + 3 * i, n).astype(np.uint8)).tobytes()
-                frames = [zstd.ZstdCompressor(level=lvl).compress(data[j:j + n // 3])
+                frames = [zstd.compress(data[j:j + n // 3], lvl)
                           for j in range(0, n, n // 3)]
                 want = b"".join(data[j:j + n // 3] for j in range(0, n, n // 3))
                 src = b"".join(frames)

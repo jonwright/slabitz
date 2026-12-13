@@ -170,7 +170,7 @@ def read_h5_frames(path, max_frames=16):
 
 def main():
     import numpy as np
-    import zstandard as zstd
+    from zstd_compat import zstd
 
     lib = load_lib()
     cu = cuda()
@@ -287,9 +287,9 @@ def main():
     for fname, codec in real_files:
         fpath = os.path.join(ex_dir, fname)
         if not os.path.isfile(fpath) or not os.access(fpath, os.R_OK):
-            if data_required():
+            # data_required prints the skip, or the failure under SLABITZ_REQUIRE_DATA=1
+            if data_required(fpath):
                 raise RuntimeError(f"required real file missing: {fpath}")
-            print(f"SKIP {fname}: not readable")
             continue
         raws, wants, elem_size = read_h5_frames(fpath, 16)
         n = len(raws)
@@ -334,7 +334,7 @@ def main():
             cu.cuMemFree_v2(p)
         print(f"real {fname} ({n} frames, 2-ctx + upload stream): PASS")
         if fname in ("silicon_u16_zstd2_256k.h5", "silicon_lz4.h5"):
-            timing_samples[codec] = (raws, g)
+            timing_samples[codec] = (raws, g, wants)
 
     # 4. Unaligned stride (frame_bytes + elem_size)
     import bitshuffle
@@ -425,10 +425,9 @@ def main():
     cu.cuMemFree_v2(d_dst_hc)
     cu.cuMemFree_v2(d_err_hc)
 
-    cctx = zstd.ZstdCompressor()
     p0 = b"hello " * 1000
     p1 = b"slabitz " * 1500
-    zf = cctx.compress(p0) + cctx.compress(p1)
+    zf = zstd.compress(p0) + zstd.compress(p1)
     zs_arr = (ct.c_uint64 * 2)()
     zf_cnt = ct.c_uint32()
     zf_tot = ct.c_uint64()
@@ -451,16 +450,28 @@ def main():
     # 7. Non-blocking timing check (host time < 25% of device time at 16 frames/call)
     #    and zero new allocations after warmup
     if not timing_samples:
-        # fallback synthetic 16 frames of 256K u16
-        a16 = (np.arange(16 * 131072, dtype=np.uint16) % 97).reshape(16, 131072)
-        r16_z = [struct.pack(">QI", 262144, 8192) + cctx.compress(bitshuffle.bitshuffle(a16[i]).tobytes())
-                 for i in range(16)]
-        r16_l = [struct.pack(">QI", 262144, 8192) + bitshuffle.compress_lz4(a16[i], block_size=0).tobytes()
-                 for i in range(16)]
-        timing_samples[SBZ_CODEC_ZSTD] = (r16_z, Geom(2, 262144, 8192))
-        timing_samples[SBZ_CODEC_LZ4] = (r16_l, Geom(2, 262144, 8192))
+        # fallback (no real data): 16 synthetic frames of 2M u16 (4 MiB, about a real
+        # frame: smaller frames are too little device work for the 25% check), 8 KiB blocks.
+        # bitshuffle-zstd chunk: 12-byte header, then per block a big-endian u32
+        # compressed size and one zstd frame of that block, bitshuffled on its own
+        # (bitshuffle.bitshuffle shuffles each 4096-element block separately).
+        a16 = np.random.RandomState(26).poisson(20.0, (16, 1 << 21)).astype(np.uint16)
 
-    for codec, (t_raws, t_g) in timing_samples.items():
+        def zstd_chunk(a):
+            shuf = bitshuffle.bitshuffle(a, block_size=4096).tobytes()
+            blocks = [zstd.compress(shuf[o:o + 8192]) for o in range(0, len(shuf), 8192)]
+            return struct.pack(">QI", a.nbytes, 8192) + b"".join(
+                struct.pack(">I", len(f)) + f for f in blocks)
+        r16_z = [zstd_chunk(a16[i]) for i in range(16)]
+        # compress_lz4 writes the per-block sizes but not the 12-byte chunk header
+        r16_l = [struct.pack(">QI", a16[i].nbytes, 8192) + bitshuffle.compress_lz4(a16[i], block_size=0).tobytes()
+                 for i in range(16)]
+        w16 = [a16[i].tobytes() for i in range(16)]
+        timing_samples[SBZ_CODEC_ZSTD] = (r16_z, Geom(2, a16[0].nbytes, 8192), w16)
+        timing_samples[SBZ_CODEC_LZ4] = (r16_l, Geom(2, a16[0].nbytes, 8192), w16)
+        print("non-blocking timing: no real data, synthetic frames")
+
+    for codec, (t_raws, t_g, t_wants) in timing_samples.items():
         t_src, t_sp = make_spans(t_raws)
         d_tsrc = d_alloc(cu, len(t_src))
         d_tdst = d_alloc(cu, len(t_raws) * t_g.chunkBytes)
@@ -472,6 +483,10 @@ def main():
                                                d_tdst, 0, len(t_raws) * t_g.chunkBytes, d_terr, s_a) == SBZ_OK
             assert lib.sbz_ctx_wait(c0) == SBZ_OK
         assert cu.cuStreamSynchronize(s_a) == 0
+        # the timed frames decode correctly (the fallback frames were never checked)
+        assert d_to_int32s(cu, d_terr, len(t_raws)) == [0] * len(t_raws)
+        assert d_to_bytes(cu, d_tdst, len(t_raws) * t_g.chunkBytes) == b"".join(t_wants)
+        compared += len(t_raws) * t_g.chunkBytes
         alloc_before = lib.sbz_ctx_alloc_count(c0)
 
         ev0, ev1 = ct.c_void_p(), ct.c_void_p()
@@ -512,7 +527,7 @@ def main():
     # 8. Same-context two-stream event ordering (Reviewer check 2)
     #    Queue alternating decodes on ONE context (c0) across s_a and s_b without wait() between
     #    them, using distinct payloads and separate output buffers.
-    r_a, g_oa = timing_samples[SBZ_CODEC_ZSTD]
+    r_a, g_oa = timing_samples[SBZ_CODEC_ZSTD][:2]
     r_b = list(reversed(r_a))
     src_oa, sp_oa = make_spans(r_a)
     src_ob, sp_ob = make_spans(r_b)

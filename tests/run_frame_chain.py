@@ -17,7 +17,7 @@ import os
 import random
 import struct
 import ctypes as ct
-import zstandard as zstd
+from zstd_compat import zstd
 
 import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -46,7 +46,7 @@ def make_payload(seed):
 def main():
     seed = int(os.environ.get("DSQ_SEED", 7))
     payload = make_payload(seed)
-    comp = zstd.ZstdCompressor(level=3).compress(payload)
+    comp = zstd.compress(payload, 3)
     fi, blocks = zstd_frame.parse_frame(comp)
     nblk = len(blocks)
     cmp_blocks = [i for i, b in enumerate(blocks) if b.type_name == "compressed"]
@@ -101,7 +101,7 @@ def main():
             lit_offs_cmp[ord_] = len(cmp_data) + info["lit_offs_in_block"]
         cmp_data += b.data
 
-    # global (threaded across streams) offset finalise — required for cross-block repeat offsets.
+    # global (threaded across streams) offset finalise - required for cross-block repeat offsets.
     offs_all = global_finalise(infos_order, starts_order, blockids_order)
     total_seqs = len(offs_all)
     mism = sum(1 for j in range(total_seqs) if offs_all[j] != oracle_offs[j])

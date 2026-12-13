@@ -23,7 +23,7 @@ import os
 import random
 import struct
 import ctypes as ct
-import zstandard as zstd
+from zstd_compat import zstd
 
 import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -32,7 +32,7 @@ sys.path.insert(0, os.path.join(ROOT, "tests"))
 
 from slabitz import zstd_frame, loader
 from kernels import cpu_ref_pcb, cpu_ref_ifs, cpu_ref_dsq, cpu_ref_fso
-from kernels.cpu_ref_pcb import _comp_fse_index, FSE_PROB_TABLE_INDEX_REPEAT
+from kernels.cpu_ref_pcb import _comp_fse_index
 from tools.edu_oracle import run_oracle
 from run_fso_chain import DEF_LLEN, DEF_OFFS, DEF_MLEN, FSE_RLE_TABLE_COUNT, FSE_MAX_COUNT_PROBS
 from run_e2e_chain import decode_literals
@@ -164,7 +164,9 @@ def main():
         payload = b"".join(parts)
     else:
         payload = " ".join(random.choice(words) for _ in range(nw)).encode()
-    comp = zstd.ZstdCompressor(level=5, write_checksum=bool(os.environ.get("DSQ_CHECKSUM"))).compress(payload)
+    P = zstd.CompressionParameter
+    comp = zstd.compress(payload, options={
+        P.compression_level: 5, P.checksum_flag: int(bool(os.environ.get("DSQ_CHECKSUM")))})
     _, blocks = zstd_frame.parse_frame(comp)
     cb = [b for b in blocks if b.type_name == "compressed"]
     nblk = len(cb)

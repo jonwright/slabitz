@@ -28,6 +28,15 @@
  * by the zstd decoder (literal copies read ahead; the values are not used):
  * allocate dev_src with at least 64 bytes behind the input. The library's own
  * upload buffers have this slack.
+ *
+ * CUDA context: every call makes the context's CUDA context current while it
+ * runs and restores the calling thread's current context (or none) before it
+ * returns, on every path, errors included. Device buffers and streams passed to
+ * a context must belong to its CUDA context (sbz_ctx_create); a stream of
+ * another context is refused with SBZ_ERR_ARGS before anything is queued (on
+ * drivers with cuStreamGetCtx, CUDA 9.2+; older drivers cannot check).
+ * Use a context from one thread at a time (the save/restore state is per
+ * context); several contexts may run in several threads.
  */
 #ifndef SLABITZ_H
 #define SLABITZ_H
@@ -91,12 +100,23 @@ typedef struct sbz_bshuf_geom {
 /* Library version string ("v0.0.2dev0"). */
 SBZ_API const char *sbz_version(void);
 
-/* Create a decode context on `device`. Uses the calling thread's current
- * CUDA context if one is set, or retains the device's primary context.
+/* Create a decode context. Which CUDA context it uses:
+ *   device >= 0: the calling thread's current CUDA context if it is on
+ *     `device` (borrowed: for callers with their own cuCtxCreate context),
+ *     otherwise the device's primary context (retained; on drivers without
+ *     the primary-context API, a context of the library's own).
+ *   device == -1: the calling thread's current context; it is an error
+ *     (NULL, message in err) if none is current.
+ * Changed in v0.0.2: a current context on another device is no longer used
+ * for device >= 0 (it was, silently); `device` is always honoured.
+ * sbz_ctx_device says which device a context uses.
  * If kernel_dir is NULL, checks $SLABITZ_KERNEL_DIR then <libdir>/kernels
  * next to libslabitz.so. Returns NULL on failure with message in err. */
 SBZ_API sbz_ctx *sbz_ctx_create(int device, const char *kernel_dir,
                                 char *err, size_t errlen);
+
+/* The device ordinal of ctx's CUDA context (SBZ_ERR_ARGS for a NULL ctx). */
+SBZ_API int sbz_ctx_device(const sbz_ctx *ctx);
 
 SBZ_API void sbz_ctx_destroy(sbz_ctx *ctx);
 

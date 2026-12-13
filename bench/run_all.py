@@ -46,8 +46,8 @@ def data_header():
 def collect_system_info():
     """Return a dict of setup info (GPU, driver, nvCOMP version, CPU cores)."""
     import subprocess
-    import zstandard as zstd
-    info = {"python": sys.version.split()[0], "libzstd": zstd.__version__}
+    from zstd_compat import zstd
+    info = {"python": sys.version.split()[0], "libzstd": zstd.zstd_version}
     try:
         import nvidia.nvcomp as nvcomp
         info["nvcomp_version"] = getattr(nvcomp, "__version__", "?")

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """T06 part 3: fixed-seed round trips over sizes, levels and data kinds.
 
-Compresses many inputs with `zstandard` (libzstd) at levels 1-19, over a log
+Compresses many inputs with libzstd (`zstd_compat`) at levels 1-19, over a log
 scale of sizes from 1 byte to 4 MB, across data kinds (random, text, zeros,
 runs, and u16/u32 detector-like images with Poisson noise and a mask), then
 decompresses with the slabitz library (sbz_dctx_decompress) and checks the
@@ -22,7 +22,7 @@ import os
 import sys
 
 import numpy as np
-import zstandard as zstd
+from zstd_compat import zstd
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LIB = os.path.join(ROOT, "build", "libslabitz.so")
@@ -121,8 +121,8 @@ def main():
                     if kind in ("u16", "u32") and n < 2:
                         continue
                     data = make_data(kind, n, rng)
-                    comp = zstd.ZstdCompressor(level=lvl).compress(data)
-                    want = zstd.ZstdDecompressor().decompress(comp)
+                    comp = zstd.compress(data, lvl)
+                    want = zstd.decompress(comp)
                     rc, got = decompress(lib, dc, comp)
                     if rc != 0 or got[:len(want)] != want:
                         print("FAIL lvl%d n=%d kind=%s rc=%d got=%d want=%d"
@@ -136,7 +136,6 @@ def main():
 
         # ---- concatenated batches: up to 64 single frames per call ----
         # (digest the single-frame cases into a few large concatenations)
-        import math
         per = 64
         for start in range(0, len(batch_frames), per):
             chunk = batch_frames[start:start + per]

@@ -12,7 +12,7 @@ Env: E2E_N / E2E_SEED / DSQ_MULTI select the payload.
 import os
 import random
 import sys
-import zstandard as zstd
+from zstd_compat import zstd
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
@@ -115,7 +115,7 @@ def execute(literals, llen, mlen, offs, out_len):
 
 def main():
     payload = make_payload(int(os.environ.get("E2E_N", 541)), int(os.environ.get("E2E_SEED", 1)))
-    comp = zstd.ZstdCompressor(level=5).compress(payload)
+    comp = zstd.compress(payload, 5)
     _, blocks = zstd_frame.parse_frame(comp)
     block = [b for b in blocks if b.type_name == "compressed"][0].data
     n = len(block)

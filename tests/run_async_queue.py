@@ -231,7 +231,7 @@ def case_staging_ring(lib, cu, si, codec, ncalls=8):
 
 def case_stale_lz4_status(lib, cu, lz):
     """1.7: corrupt LZ4 call, then a context's first plain zstd call"""
-    import zstandard
+    from zstd_compat import zstd
     ctx = lib.sbz_ctx_create(0, KDIR.encode(), None, 0)
     raws = list(lz.raws)
     bad = bytearray(raws[1])
@@ -248,7 +248,7 @@ def case_stale_lz4_status(lib, cu, lz):
             rc = lib.sbz_ctx_wait(ctx)
         check("1.7 corrupt LZ4 call fails", rc == SBZ_ERR_CORRUPT, "rc %d" % rc)
         plain = bytes(bytearray(range(256))) * 4096
-        frame = zstandard.ZstdCompressor(level=3, write_content_size=True).compress(plain)
+        frame = zstd.compress(plain, 3)
         rc = lib.sbz_zstd_decode(ctx, frame, len(frame), 0, None, 1, d_dst, lz.out, d_err, None)
         check("1.7 zstd queue", rc == SBZ_OK, lib.sbz_ctx_error(ctx))
         rc = lib.sbz_ctx_wait(ctx)

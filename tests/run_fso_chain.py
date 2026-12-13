@@ -8,7 +8,7 @@ the oracle's `OFFS` hook (zstd compute_offset value per sequence).
 import os
 import random
 import sys
-import zstandard as zstd
+from zstd_compat import zstd
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
@@ -36,7 +36,7 @@ def make_payload(n=541, seed=1):
 
 
 def decode_block(payload):
-    comp = zstd.ZstdCompressor(level=5).compress(payload)
+    comp = zstd.compress(payload, 5)
     _, blocks = zstd_frame.parse_frame(comp)
     block = [b for b in blocks if b.type_name == "compressed"][0].data
     n = len(block)
@@ -81,9 +81,6 @@ def decode_block(payload):
     _, folded, _, fo1, fo2, fo3, _ = cpu_ref_dsq.decompress_sequences_single_stream(
         block_pad, src_offs, src_size, fse, sl, so, sm, acc_llen, acc_offs, acc_mlen, 0, num_seqs)
 
-    per_seq_stream_final1 = [fo1]
-    per_seq_stream_final2 = [fo2]
-    per_seq_stream_final3 = [fo3]
     return comp, payload, r, folded, fo1, fo2, fo3, num_seqs
 
 

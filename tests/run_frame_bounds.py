@@ -37,7 +37,7 @@ import os
 import struct
 import sys
 
-import zstandard
+from zstd_compat import zstd
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LIB = os.path.join(ROOT, "build", "libslabitz.so")
@@ -109,7 +109,7 @@ def text(seed, n):
 
 
 def zframe(data, level=3):
-    return zstandard.ZstdCompressor(level=level, write_content_size=True).compress(data)
+    return zstd.compress(data, level)   # with its content size
 
 
 def block_header(btype, size, last=True):

@@ -60,9 +60,11 @@ def read_buf(lib, dc, name):
 def text(seed, n):
     random.seed(seed)
     words = "alpha beta gamma delta epsilon zeta eta theta iota kappa".split()
-    out = []
-    while sum(map(len, out)) < n:
-        out.append(random.choice(words) + " ")
+    out, size = [], 0
+    while size < n:   # a running total: re-summing the list made this quadratic
+        w = random.choice(words) + " "
+        out.append(w)
+        size += len(w)
     return "".join(out).encode()[:n]
 
 
@@ -72,10 +74,10 @@ def noise(seed, n):
 
 
 def cases():
-    import zstandard as zstd
+    from zstd_compat import zstd
 
-    def c(data, level=3, **kw):
-        return zstd.ZstdCompressor(level=level, write_content_size=True, **kw).compress(data)
+    def c(data, level=3):
+        return zstd.compress(data, level)   # one frame, with its content size
 
     mixed = text(1, 300000) + noise(2, 70000) + b"\x07" * 200000 + text(3, 50000)
     yield "text-l1", c(text(10, 100000), 1)
@@ -93,9 +95,9 @@ def cases():
 
 # ---------------------------------------------------------------- one case
 def run_one(name, comp):
-    import zstandard as zstd
+    from zstd_compat import zstd
 
-    want = zstd.ZstdDecompressor().decompress(comp)
+    want = zstd.decompress(comp)   # every frame
 
     lib = load()
     err = ct.create_string_buffer(512)

@@ -21,6 +21,7 @@ from __future__ import absolute_import, division, print_function
 
 import collections
 import ctypes
+import functools
 import os
 import struct
 
@@ -244,14 +245,34 @@ def _raise_rc(rc, msg, indices=(), codes=None):
     raise SlabitzError("%s (rc=%d)" % (msg, rc))
 
 
+def _on_device(method):
+    """Run a Decoder method with the Decoder's device current; the caller's current
+    context (or none) is current again afterwards, also on an exception (T26)."""
+
+    @functools.wraps(method)
+    def wrapper(self, *args, **kwargs):
+        with self._cu.device(self._dev):
+            return method(self, *args, **kwargs)
+
+    return wrapper
+
+
 class Decoder(object):
-    """Non-blocking GPU decoder and encoder for bitshuffle-LZ4 and bitshuffle-zstd chunks."""
+    """Non-blocking GPU decoder and encoder for bitshuffle-LZ4 and bitshuffle-zstd chunks.
+
+    `device` is a CUDA device ordinal (None: the current context's device, or 0).
+    Every method runs with that device's primary context current and leaves the
+    calling thread's current context as it found it."""
 
     def __init__(self, device=0, kernel_dir=None):
         cu = _cu()
         self._cu = cu
-        self._dev = cu.device_id() if device is None else int(device)
-        cu.use_device(self._dev)
+        self._ctx = None
+        self._dev = cu.current_device() if device is None else int(device)
+        with cu.device(self._dev):
+            self._init(kernel_dir)
+
+    def _init(self, kernel_dir):
         self._lib = _lib.load_library()
 
         kdir = kernel_dir
@@ -273,6 +294,12 @@ class Decoder(object):
                 "sbz_ctx_create(device=%d) failed: %s"
                 % (self._dev, _decode_str(errbuf.value))
             )
+        ctx_dev = int(self._lib.sbz_ctx_device(self._ctx))
+        if ctx_dev != self._dev:  # the primary context of self._dev is current here
+            self._lib.sbz_ctx_destroy(self._ctx)
+            self._ctx = None
+            raise SlabitzError("sbz_ctx_create(device=%d) gave a context on device %d"
+                               % (self._dev, ctx_dev))
 
         self._chunks_buf = None
         self._chunks_cap = 0
@@ -285,6 +312,7 @@ class Decoder(object):
 
     @property
     def device(self):
+        """The CUDA device ordinal of the C context (sbz_ctx_device)."""
         return self._dev
 
     @property
@@ -304,6 +332,7 @@ class Decoder(object):
     def _ctx_err(self):
         return _decode_str(self._lib.sbz_ctx_error(self._ctx))
 
+    @_on_device
     def decode_device(
         self,
         src,
@@ -328,7 +357,6 @@ class Decoder(object):
         c_geom = _coerce_geom(geom)
 
         cu = self._cu
-        cu.use_device(self._dev)
 
         stream_h = cu._stream_handle(stream)
         c_stream = ctypes.c_void_p(stream_h) if stream_h else None
@@ -395,6 +423,7 @@ class Decoder(object):
         self._pending.append(((src, out, err), err_ptr, n))
         return err
 
+    @_on_device
     def decode(
         self,
         chunks,
@@ -416,7 +445,6 @@ class Decoder(object):
             raise SlabitzError("Decoder is closed")
 
         cu = self._cu
-        cu.use_device(self._dev)
 
         if offsets is not None or lengths is not None:
             if offsets is None or lengths is None:
@@ -537,7 +565,7 @@ class Decoder(object):
         # a single block_bytes, use the device-walk path so corrupt chunks flag
         # err[i] without aborting valid neighbours in the batch.
         block_bytes_set = set()
-        use_device_walk = True
+        walk_on_device = True
         for v in views:
             if v.size < 12:
                 continue
@@ -546,10 +574,10 @@ class Decoder(object):
                 bb_i = DEFAULT_BLOCK_BYTES
             block_bytes_set.add(int(bb_i))
             if len(block_bytes_set) > 1:
-                use_device_walk = False
+                walk_on_device = False
                 break
 
-        if use_device_walk and len(block_bytes_set) == 1:
+        if walk_on_device and len(block_bytes_set) == 1:
             bb = next(iter(block_bytes_set))
             c_geom = _lib.Geom(dt.itemsize, frame_bytes, bb)
             rc = self._lib.sbz_bshuf_decode_device(
@@ -589,6 +617,7 @@ class Decoder(object):
         self._pending.append(((h_slab, d_slab, out, err, views), err_ptr, n))
         return out, err
 
+    @_on_device
     def encode_device(
         self,
         src,
@@ -618,7 +647,6 @@ class Decoder(object):
             raise ValueError("nframes out of range: %d" % nframes_i)
 
         cu = self._cu
-        cu.use_device(self._dev)
         stream_h = cu._stream_handle(stream)
         c_stream = ctypes.c_void_p(stream_h) if stream_h else None
 
@@ -696,6 +724,7 @@ class Decoder(object):
 
         self._pending.append(((src, dst, chunk_offs), 0, 0))
 
+    @_on_device
     def encode(self, frames, codec=ZSTD, block_bytes=None):
         """Encode a numpy array (or sequence of same-shape/dtype arrays) into bitshuffle chunk bytes."""
         if not self._ctx:
@@ -727,7 +756,6 @@ class Decoder(object):
         nframes = len(arrs)
         bound = encode_bound(dt.itemsize, block_bytes, nframes, fb)
         cu = self._cu
-        cu.use_device(self._dev)
         c_stream = cu._current_stream()
 
         d_src = _alloc_on_stream(cu, (max(nframes * fb, 4),), np.uint8, c_stream)
@@ -774,11 +802,11 @@ class Decoder(object):
         self._pinned_free.sort(key=len)
         del self._pinned_free[:-4]  # keep the 4 largest
 
+    @_on_device
     def _raise_wait_error(self, rc):
         msg = self._ctx_err() or ("slabitz wait failed (rc=%d)" % rc)
         if rc in (_lib.SBZ_ERR_CORRUPT, _lib.SBZ_ERR_UNSUPPORTED, _lib.SBZ_ERR_LIMIT):
             cu = self._cu
-            cu.use_device(self._dev)
             for _keep, err_ptr, n in self._pending:
                 if not err_ptr or n <= 0:
                     continue
@@ -790,6 +818,7 @@ class Decoder(object):
                     _raise_rc(rc, msg, indices=bad, codes=host_err)
         _raise_rc(rc, msg)
 
+    @_on_device
     def wait(self):
         """Wait for every call queued on this Decoder since the last wait; raise on error.
 
@@ -804,6 +833,7 @@ class Decoder(object):
         finally:
             self._release_pending()
 
+    @_on_device
     def query(self):
         """Non-blocking check: True if complete, False if busy; raises on error."""
         if not self._ctx:
@@ -824,9 +854,13 @@ class Decoder(object):
             lib = getattr(self, "_lib", None)
             if lib is not None:
                 try:
-                    lib.sbz_ctx_destroy(self._ctx)
+                    with self._cu.device(self._dev):
+                        lib.sbz_ctx_destroy(self._ctx)
                 except Exception:
-                    pass
+                    try:  # interpreter shutdown: the driver bindings may be gone
+                        lib.sbz_ctx_destroy(self._ctx)
+                    except Exception:
+                        pass
             self._ctx = None
         # sbz_ctx_destroy waited for the queued work: the inputs may go
         self._pending = []

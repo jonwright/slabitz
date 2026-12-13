@@ -100,7 +100,6 @@ def make_h5(specs, dirpath):
     with h5py.File(fn, "r") as f:
         for name, dt, n, nel, ces, seed in specs:
             ds = f[name]
-            e = np.dtype(dt).itemsize
             csz = ces or n
             nch = int(math.ceil(n / csz))
             raw = []
@@ -387,22 +386,22 @@ def recompress_chunk(chunk, e, how):
 
     how(i, content) returns (content to compress, drop the FCS?) for frame i.
     The chunk header, the frame count and the raw tail are kept."""
-    import zstandard as zstd
+    from zstd_compat import zstd
     total = struct.unpack_from(">Q", chunk, 0)[0]
     bbytes = struct.unpack_from(">I", chunk, 8)[0]
     nelem, belem = total // e, bbytes // e
     left = nelem % belem
     nframes = nelem // belem + (1 if left - left % 8 else 0)
-    with_fcs = zstd.ZstdCompressor(level=3)
-    no_fcs = zstd.ZstdCompressor(level=3, write_content_size=False)
+    P = zstd.CompressionParameter
     out, pos = [bytes(chunk[:12])], 12
     for i in range(nframes):
         cs = struct.unpack_from(">I", chunk, pos)[0]
         frame = bytes(chunk[pos + 4:pos + 4 + cs])
         pos += 4 + cs
-        content = zstd.ZstdDecompressor().decompress(frame)
+        content = zstd.decompress(frame)
         content, drop = how(i, content)
-        fr = (no_fcs if drop else with_fcs).compress(content)
+        fr = zstd.compress(content, options={P.compression_level: 3,
+                                             P.content_size_flag: 0 if drop else 1})
         if drop:
             assert fr[4] & 0xE0 == 0, "frame %d still has a content size" % i
         out.append(struct.pack(">I", len(fr)) + fr)
