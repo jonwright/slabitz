@@ -1,10 +1,14 @@
-# T27: Release hygiene, header contract, plan-doc refresh
+# T27: Release hygiene, header contract, plan-doc refresh, release checks
 
-Status: todo
-Executor: worker (DeepSeek) for Parts A, C, D; Claude for Part B (C contract
-text needs the runtime read). Reviewed by Claude.
-Depends on: T25 (merged; the async contract it wrote is the base for Part B)
-Branch: `t27-release-hygiene`
+Status: todo, the last task before the release
+Executor: worker (DeepSeek) for Parts A, C, D, E; Claude for Part B (C
+contract text needs the runtime read); the user for Part F (hardware, pip).
+Reviewed by Claude.
+Depends on: T25 (merged; the async contract it wrote is the base for Part B),
+and every task in the "Before the release" table of `docs/dev/README.md`:
+T26, T19b, T28, T23, ext. Do not start until they are merged.
+Branch: `t27-release-hygiene` (a fresh branch from `main` at that point; the
+old remote branch of that name only carried this task file)
 
 ## Background
 
@@ -12,6 +16,14 @@ The code review of 2026-12-03 (`todo_next.md`, never committed) had five
 sections. T25 fixed the C and Python bugs (1.1-1.7, 1.9, 1.10, 2.1, 2.2) and
 T26 plans 1.8. This task takes what is left, re-checked on `main` at
 `0465655` (2026-12-12). Each item below names the file and line on that commit.
+T26 and T28 change `include/slabitz.h`, `slabitz/__init__.py` and `src/`
+before this task starts: re-find every line on the branch's base commit and
+re-check that each item still applies; record any item that no longer applies
+in the report.
+
+On 2026-12-13 the maintainer resolved the open tasks before the release
+(`docs/dev/README.md`): T26, T19b, T28, T23 and ext are done first; T21 and
+T10 part 2 are wontfix. This task then closes the release.
 
 No kernel or C runtime behaviour changes here, so no gate run.
 
@@ -98,7 +110,9 @@ against `src/sbz_chain.c` / `src/sbz_encode.c` before writing:
 6. **Encoder constraints** next to `sbz_bshuf_encode_bound` /
    `sbz_bshuf_encode_device`: `elem_size` in {1, 2, 4, 8}; `block_bytes` a
    multiple of `8 * elem_size` and at most 2^27; at most 256 pieces; bound at
-   most 4 GiB (`sbz_encode.c`, re-find the lines).
+   most 4 GiB (`sbz_encode.c`, re-find the lines). T28 documents its own new
+   parameters (narrow mode, `encode_scratch_bytes`, `stream=`); here, check
+   that text against the code with the rest.
 
 Python (small validation, `slabitz/__init__.py`):
 
@@ -127,36 +141,46 @@ Python (small validation, `slabitz/__init__.py`):
 
 ## Part D: plan docs (worker)
 
-1. `docs/dev/README.md` table:
-   - T24 and T25: merged (PR #44, PR #43). Move both task files and reports to
-     `docs/archive/dev/` (and `reports/`) and list them under "Completed".
-     Fix the relative links that break when moving (`grep -rn
-     'T24_zstd\|T25_async\|reports/T24\|reports/T25' docs AGENTS.md`).
-   - T16: v0.0.1 was released (GitHub release and PyPI, 2026-11-29). Status:
-     "released v0.0.1; open: L40S and crunch fresh-venv install". Drop the
-     `0.1.0` wheel name.
-   - add T27 (this task).
-   - Minor item 6: the docs workflow exists; what is left is the PR workflow
-     (Part E) and the separate benchmark repo.
-2. `docs/dev/T15_bslz4_to_sparse_hook.md:3`: `Status: todo` -> match the
-   README (implemented on `bslz4_to_sparse` branch `slabitz-decoder`,
-   `c483f9e`, awaiting the PyPI wheel; T16 is now released, so say "ready to
-   merge once checked against the v0.0.1 wheel").
-3. `docs/dev/T05_old_cards.md:3`: results are at kernel ID
-   `4d6567704fd5ebec`; the current ID is the one in `src/sbz_kernels_gen.h`
-   (`5aa7d75f83d7b183` on `0465655`). Add "sm_35, sm_61 and sm_50 need a rerun
-   at the current kernel ID".
-4. `AGENTS.md` status table (heading date -> the day of the change):
-   - kernel ID: the table says `3a248c73185ee21f`; use the value from
-     `src/sbz_kernels_gen.h`;
-   - "Wheel (`T16`) todo" -> released v0.0.1;
-   - "GitHub CI / Pages deployment todo" -> Pages and release workflows exist;
-     PR workflow per Part E;
-   - add one line for T25 (queued calls, `SBZ_ERR_RETRY`, inputs live until
-     the wait) and T24 (batched ExecuteSequences);
-   - "Plan and next steps": drop T16 from the remaining list, add T26, T27.
-5. `docs/history.md`: one entry each for T24, T25 (from their reports, two or
-   three lines each).
+The 2026-12-13 decisions are already in `docs/dev/README.md` (tables "Before
+the release", "Release checks", "Merged, to archive", "Wontfix"). This part
+archives what they name and brings the other docs in line.
+
+1. **Archive.** Move to `docs/archive/dev/` (and its `reports/`) the task file
+   and report of every task in the "Merged, to archive" table (T24, T25, T11b),
+   every task of the "Before the release" table merged by then (T26, T19b,
+   T28, T23, with whatever task files and reports they have), and T21 (wontfix).
+   List them under "Completed tasks (archived)", T21 as "wontfix, items 4-6
+   merged". Fix the relative links that break when moving (`grep -rn
+   'T11b_gpu\|T21_perf\|T24_zstd\|T25_async\|T26_multi\|reports/T11b\|reports/T2[1-8]'
+   docs AGENTS.md`).
+2. **`docs/dev/README.md`** after the move: drop the "Merged, to archive"
+   table and the merged rows of "Before the release"; keep the "Wontfix" table
+   as it is (it is the record); the T27 row stays until this task merges.
+   Minor items: record "No sdist" (Part A item 6); drop items already done.
+3. **`docs/history.md`:** one entry each, two or three lines, from their
+   reports: T11b, T24, T25, and T26, T19b, T28, T23 if merged. One entry
+   "Wontfix (2026-12-13)" for T21 items 1/2/3/7, T10 part 2 and the bench
+   repo, copying the reasons from the README "Wontfix" table.
+4. `docs/dev/T15_bslz4_to_sparse_hook.md:3`: `Status: todo` -> "implemented
+   on `bslz4_to_sparse` branch `slabitz-decoder` (`c483f9e`); merge once
+   checked against the release-candidate wheel (T27 Part F)".
+5. `docs/dev/T05_old_cards.md:3`: results are at kernel ID
+   `4d6567704fd5ebec`; the current ID is the one in `src/sbz_kernels_gen.h`.
+   Say "sm_35 and sm_61 rerun at the current kernel ID in T27 Part F; sm_50
+   (960M) waits for the hardware and does not block the release".
+6. `AGENTS.md`:
+   - status table heading date -> the day of the change; kernel ID row = the
+     value in `src/sbz_kernels_gen.h` (check it, do not copy it from here);
+   - "Wheel (`T16`) todo" -> released v0.0.1; `T15` row as item 4;
+   - "GitHub CI / Pages deployment todo" -> Pages, release and PR (Part E)
+     workflows exist;
+   - add one line each for T25 (queued calls, `SBZ_ERR_RETRY`, inputs live
+     until the wait), T24 (batched ExecuteSequences), T26 (context restored,
+     `device` honoured) and T28 (encoder API), from their reports;
+   - "Encoder gate: deferred to `T19b`" -> the encode cells in `bench/gate.py`;
+   - known limits: T10 part 2 "deferred" -> "wontfix for v1";
+   - "Plan and next steps": what remains after the release (T05 sm_50, and
+     anything the README still lists).
 
 ## Part E: pull-request CI (worker)
 
@@ -180,6 +204,26 @@ branch:
    deciding Part A item 3.
 
 No GPU in CI; the GPU suites stay on `sbz test`.
+
+## Part F: release checks (user, with Claude)
+
+After Parts A-E are merged, on the release-candidate wheel built from that
+`main` (`sbz wheel`). Each result goes in the report with its numbers; a check
+that did not run is "not run".
+
+1. **T16, wheel install:** fresh venv, `pip install` the wheel, then from
+   outside the checkout `python3 -m pytest tests/test_python.py -v` with
+   `SLABITZ_TEST_INSTALLED=1`: on the L40S (Slurm) and on crunch (TITAN Black,
+   sm_35). Report passed/skipped counts per machine.
+2. **cupy/torch interop (was minor item 4):** the same venv on the L40S plus
+   `cupy` and `torch`: the two interop tests in `tests/test_python.py` run,
+   not skip, and pass.
+3. **T05, old cards at the current kernel ID:** sm_35 on crunch
+   (`tests/run_suite_kernel_dir.sh $PWD/build/kernels` and `build/sm_35`, as
+   in `AGENTS.md` "Pre-Volta") and sm_61 on the 1050 Ti. sm_50 only if the
+   960M is available; it does not block the release.
+4. **T15:** the `bslz4_to_sparse` branch `slabitz-decoder` passes its tests
+   against the installed release-candidate wheel; then it can merge there.
 
 ## Acceptance
 
@@ -217,9 +261,8 @@ From the worktree with `. $SLABITZ_DEV_ROOT/env.sh`, `PYTHONPATH=$PWD`.
    each that does not exist, then the number checked. Acceptance: it prints a
    nonzero count and no missing target. Also run it on `main` first and put
    both outputs in the report: a link already broken on `main` is listed as
-   pre-existing, not fixed silently. This covers links into the moved T24/T25
-   files and task files (`T24_zstd`, `T25_async`, `reports/T24`,
-   `reports/T25`) and links out of them (e.g. `reports/T25.md:4`
+   pre-existing, not fixed silently. This covers links into the moved task
+   files and reports (Part D item 1) and links out of them (e.g. `reports/T25.md:4`
    `](../T25_async_api_correctness.md)`). `mkdocs build --strict` for the
    public docs runs in `docs.yml` and in the new `ci.yml`: "not run" locally.
 7. Workflows: no `actionlint` and no PyYAML in the shared env. Check by eye
@@ -250,4 +293,6 @@ From the worktree with `. $SLABITZ_DEV_ROOT/env.sh`, `PYTHONPATH=$PWD`.
 
 `docs/dev/reports/T27.md`: each acceptance command with its output, the list
 of CPU-only tests the CI runs, the Python 2.7 result, every decision taken
-(with item number), and "not run" for the GitHub workflows.
+(with item number), any item that no longer applied on the base commit, and
+"not run" for the GitHub workflows. Part F results are added to the same
+report after Parts A-E merge; the task is done when Part F is filled in.
