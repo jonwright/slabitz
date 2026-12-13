@@ -23,7 +23,7 @@ void main(RWStructuredBuffer<zstdgpu_Counters> inoutCounters,
     srt.inoutFseElems      = inoutFseElems;
     srt.initResourcesStage = initResourcesStage;
 
-    if (initResourcesStage != 0u && (inoutCounters[0].Frames_RequestTooLarge & 2u) != 0u)
+    if (initResourcesStage != 0u && (inoutCounters[0].Frames_RequestTooLarge & kzstdgpu_CallFlags_Stop) != 0u)
         return;
 
     zstdgpu_ShaderEntry_InitResources(srt, i);

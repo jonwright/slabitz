@@ -776,6 +776,15 @@ static void sbz_ExecuteSequences_Tile(ZSTDGPU_PARAM_INOUT(zstdgpu_ExecuteSequenc
             const uint32_t total = L + M;
             const uint32_t litLim = litEnd - zstdgpu_MinU32(litOfs, litEnd);
 
+            // T11b: in a corrupt block the literal lengths can run past the literals section
+            // (for raw literals that is past the input). Group-uniform (L and litOfs are), so
+            // the whole group leaves; the rest of the block stays unwritten.
+            ZSTDGPU_BRANCH if (L > litLim)
+            {
+                InterlockedOr(srt.inCounters[0].Frames_RequestTooLarge, kzstdgpu_CallFlag_CorruptBlock);
+                return;
+            }
+
             // Stage the literals from litOfs on when this sequence's are not all in the tile.
             ZSTDGPU_BRANCH if (L > 0u && L <= SBZ_EXEC_TILE_BYTES && litOfs + L - tileBase > tileN)
             {
@@ -1047,7 +1056,7 @@ def patch_execute_sequences_srt(text):
         "    RWStructuredBuffer<uint8_t>              inoutUnCompressedFramesData;\n"
         "    RWStructuredBuffer<uint32_t>             inoutUnCompressedFramesData32;\n"
         "    RWStructuredBuffer<uint4>                inoutUnCompressedFramesData16;\n"
-        "    ZSTDGPU_RO_BUFFER(zstdgpu_Counters)                     inCounters;"
+        "    ZSTDGPU_RW_BUFFER(zstdgpu_Counters)                     inCounters; // T11b: RW (CallFlag_CorruptBlock)"
     )
     n = text.count(old)
     if n != 1:
@@ -1070,6 +1079,25 @@ FRAME_STATUS_ADD = (
     "static const uint32_t kzstdgpu_FrameStatus_BlockTooLarge          = 0xA07A0009u; // a block decodes to more than 128 KiB\n"
     "static const uint32_t kzstdgpu_FrameStatus_OffsetBeforeFrame      = 0xA07A000Au; // a match reaches before the frame start\n"
     "static const uint32_t kzstdgpu_BlockDestOffs_Invalid              = 0xFFFFFFFFu; // block outside its frame: not written\n"
+    "\n"
+    "// T11b (slabitz): call-wide flags in Counters.Frames_RequestTooLarge. Value 1 is\n"
+    "// DS's request-too-large. Value 2: the call overflowed its scratch capacities (the\n"
+    "// host decodes it again, T25). Value 4: a kernel found a corrupt compressed block\n"
+    "// (a size, table header or Huffman code out of range); the call fails with\n"
+    "// SBZ_ERR_CORRUPT. Every kernel after the frame parse exits when 2 or 4 is set, so\n"
+    "// none reads what the corrupt block left behind.\n"
+    "static const uint32_t kzstdgpu_CallFlag_Overflow                  = 2u;\n"
+    "static const uint32_t kzstdgpu_CallFlag_CorruptBlock              = 4u;\n"
+    "static const uint32_t kzstdgpu_CallFlags_Stop                     = 6u;\n"
+    "\n"
+    "// T11b (slabitz): most symbols an FSE table (or an RLE mode byte) may describe for\n"
+    "// each kind, as libzstd: literal length codes 0-35, offset codes 0-31, match length\n"
+    "// codes 0-52 (RFC 8878 3.1.1.3.2.1). The sequence decoder indexes 36- and 53-entry\n"
+    "// baseline tables with them. Huffman weights keep DS's limit (64).\n"
+    "static const uint32_t kzstdgpu_SymbolCountMax_LLen                = 36u;\n"
+    "static const uint32_t kzstdgpu_SymbolCountMax_Offs                = 32u;\n"
+    "static const uint32_t kzstdgpu_SymbolCountMax_MLen                = 53u;\n"
+    "static const uint32_t kzstdgpu_SymbolCountMax_HufW                = 64u;\n"
 )
 
 
@@ -1102,6 +1130,164 @@ def patch_exec_bounds(text):
             raise SystemExit("EXEC_BOUNDS patch %d: expected 1 match, found %d" % (idx, n))
         text = text.replace(old, new)
     return text
+
+
+# T11b: corrupt compressed blocks must not make a kernel read or write out of
+# bounds. The forward bit buffer (frame headers, block parse, Huffman weight
+# headers; none of them a hot loop) gets a sticky `corrupt` flag: a skip past the
+# end of its segment is clamped there and sets it, and a fetch past the whole
+# buffer reads zero. A segment that ends past the buffer sets it at init.
+FORWARD_BITBUF_PATCHES = [
+    ("    uint32_t bytesz;    // must be SGPR and must store the entire compressed buffer\n",
+     "    uint32_t bytesz;    // must be SGPR and must store the entire compressed buffer\n"
+     "    uint32_t corrupt;   // T11b: sticky; a skip ran past the segment or a header is out of range\n"),
+    ("    outBuffer.bytesz = bytesz;\n",
+     "    outBuffer.bytesz = bytesz;\n"
+     "    outBuffer.corrupt = (datasz > bytesz) ? 1u : 0u;\n"),
+    ("        inoutBuffer.bitbuf |= (uint64_t)inoutBuffer.buffer[inoutBuffer.offset] << inoutBuffer.bitcnt;\n",
+     "        // T11b: past the buffer (a corrupt size), read zeros\n"
+     "        const uint32_t fetched = (inoutBuffer.offset < (inoutBuffer.bytesz >> 2)) ? inoutBuffer.buffer[inoutBuffer.offset] : 0u;\n"
+     "        inoutBuffer.bitbuf |= (uint64_t)fetched << inoutBuffer.bitcnt;\n"),
+    ("    const uint32_t leftcnt = inoutBuffer.bitcnt >> 3;\n",
+     "    // T11b: a skip ends at the segment end at most (a corrupt size), so the\n"
+     "    // offset cannot run off or wrap\n"
+     "    {\n"
+     "        const uint32_t pos = (inoutBuffer.offset << 2) - (inoutBuffer.bitcnt >> 3);\n"
+     "        const uint32_t room = (inoutBuffer.datasz > pos) ? inoutBuffer.datasz - pos : 0u;\n"
+     "        if (bytecnt > room)\n"
+     "        {\n"
+     "            inoutBuffer.corrupt = 1u;\n"
+     "            bytecnt = room;\n"
+     "        }\n"
+     "    }\n"
+     "    const uint32_t leftcnt = inoutBuffer.bitcnt >> 3;\n"),
+    ("            inoutBuffer.bitbuf = (uint64_t)inoutBuffer.buffer[inoutBuffer.offset] >> reqbits;\n",
+     "            const uint32_t fetched = (inoutBuffer.offset < (inoutBuffer.bytesz >> 2)) ? inoutBuffer.buffer[inoutBuffer.offset] : 0u;\n"
+     "            inoutBuffer.bitbuf = (uint64_t)fetched >> reqbits;\n"),
+    ("    zstdgpu_Forward_BitBuffer_Pop(inoutBuffer, inoutBuffer.bitcnt & 7);\n}\n",
+     "    zstdgpu_Forward_BitBuffer_Pop(inoutBuffer, inoutBuffer.bitcnt & 7);\n}\n"
+     "\n"
+     "// T11b: the parse ran past its segment (or the parser flagged a bad header)\n"
+     "static inline bool zstdgpu_Forward_BitBuffer_IsCorrupt(ZSTDGPU_PARAM_IN(zstdgpu_Forward_BitBuffer) inBuffer)\n"
+     "{\n"
+     "    return inBuffer.corrupt != 0u ||\n"
+     "           (inBuffer.offset << 2) - (inBuffer.bitcnt >> 3) > inBuffer.datasz;\n"
+     "}\n"),
+]
+
+
+def patch_forward_bitbuf(text):
+    for idx, (old, new) in enumerate(FORWARD_BITBUF_PATCHES):
+        n = text.count(old)
+        if n != 1:
+            raise SystemExit("FORWARD_BITBUF patch %d: expected 1 match, found %d" % (idx, n))
+        text = text.replace(old, new)
+    return text
+
+
+# T11b: the block parser's ZSTDGPU_BREAK() calls (empty in this build) mark the
+# block corrupt, and the parse sets kzstdgpu_CallFlag_CorruptBlock at its end.
+PCB_CORRUPT_PATCHES = [
+    # ParseFseHeader: accuracy log above the table kind's maximum
+    ("    if (accuracyLog2 > accuracyLog2Max)\n    {\n        ZSTDGPU_BREAK();\n    }\n",
+     "    if (accuracyLog2 > accuracyLog2Max)\n    {\n        buffer.corrupt = 1u; // T11b\n    }\n"),
+    # ParseFseHeader: probabilities do not sum to the table size
+    ("        ZSTDGPU_BREAK(); // Corruption\n    }\n    outFseInfo[outFseTableIndex]",
+     "        buffer.corrupt = 1u; // T11b\n    }\n    outFseInfo[outFseTableIndex]"),
+    ("        if (kzstdgpu_MaxCount_LiteralBytes < regeneratedSize)\n        {\n"
+     "            ZSTDGPU_BREAK(); // Corruption\n",
+     "        if (kzstdgpu_MaxCount_LiteralBytes < regeneratedSize)\n        {\n"
+     "            buffer.corrupt = 1u; // T11b\n"),
+    ("            if (1 > compressedSize)\n            {\n                ZSTDGPU_BREAK();\n",
+     "            if (1 > compressedSize)\n            {\n                buffer.corrupt = 1u; // T11b\n"),
+    ("            if (10 > compressedSize)\n            {\n                ZSTDGPU_BREAK();\n",
+     "            if (10 > compressedSize)\n            {\n                buffer.corrupt = 1u; // T11b\n"),
+    # reserved bits of the sequence compression modes
+    ("        if (0 != zstdgpu_BitFieldExtractU32(compressionModes, 0, 2))\n        {\n"
+     "            ZSTDGPU_BREAK();\n",
+     "        if (0 != zstdgpu_BitFieldExtractU32(compressionModes, 0, 2))\n        {\n"
+     "            buffer.corrupt = 1u; // T11b\n"),
+    ("    srt.inoutCompressedBlocks[threadId] = outBlockData;\n}\n",
+     "    srt.inoutCompressedBlocks[threadId] = outBlockData;\n"
+     "\n"
+     "    // T11b: a corrupt block stops the call (every later kernel exits)\n"
+     "    if (zstdgpu_Forward_BitBuffer_IsCorrupt(buffer))\n"
+     "    {\n"
+     "        InterlockedOr(srt.inoutCounters[0].Frames_RequestTooLarge, kzstdgpu_CallFlag_CorruptBlock);\n"
+     "    }\n"
+     "}\n"),
+    # ParseFseHeader: more symbols than the kind has (an LL or ML symbol past the
+    # decoder's baseline tables)
+    ("                                   uint32_t accuracyLog2Max)\n{\n",
+     "                                   uint32_t accuracyLog2Max,\n"
+     "                                   uint32_t symbolCountMax) // T11b\n{\n"),
+    ("    if (remain != 0 || symbol >= kzstdgpu_MaxCount_FseProbs)\n",
+     "    if (remain != 0 || symbol >= kzstdgpu_MaxCount_FseProbs || symbol > symbolCountMax) // T11b\n"),
+    ("fseTableIndex##name, kzstdgpu_FseProbMaxAccuracy_##name)\n",
+     "fseTableIndex##name, kzstdgpu_FseProbMaxAccuracy_##name, kzstdgpu_SymbolCountMax_##name)\n"),
+    # RLE mode: the byte is the symbol
+    ("                fseTableIndex##name = zstdgpu_Forward_BitBuffer_Get(buffer, 8);              \\\n",
+     "                fseTableIndex##name = zstdgpu_Forward_BitBuffer_Get(buffer, 8);              \\\n"
+     "                if (fseTableIndex##name >= kzstdgpu_SymbolCountMax_##name)                   \\\n"
+     "                    buffer.corrupt = 1u; /* T11b */                                          \\\n"),
+]
+
+
+def patch_pcb_corrupt(text):
+    for idx, (old, new) in enumerate(PCB_CORRUPT_PATCHES):
+        n = text.count(old)
+        if n != 1:
+            raise SystemExit("PCB_CORRUPT patch %d: expected 1 match, found %d" % (idx, n))
+        text = text.replace(old, new)
+    return text
+
+
+# T11b: Huffman weights from a corrupt block can give codes longer than 11 bits
+# (up to 23), and every LDS region of the table setup is sized for 11: the
+# RankCount and RankIndex writes then run into the neighbouring regions and the
+# code table store lands past the group's LDS. Stop as soon as the weight sum is
+# known (group-uniform values) and return bitsMax 0, which the literal entry
+# reports as a corrupt block. A leftover that is not a power of two is invalid
+# zstd too (RFC 8878 4.2.1.3).
+HUF_PREINIT_PATCH_OLD = (
+    "    const uint32_t lastWeightUniform = zstdgpu_FindFirstBitHiU32(leftoverBitsUniform) + 1u;\n")
+HUF_PREINIT_PATCH_NEW = (
+    "    const uint32_t lastWeightUniform = zstdgpu_FindFirstBitHiU32(leftoverBitsUniform) + 1u;\n"
+    "\n"
+    "    // T11b: corrupt weights (no weight, a code over 11 bits, a leftover that is not a\n"
+    "    // power of two): the regions below would be written out of range. bitsMax 0\n"
+    "    // tells the caller; every value here is the same on all threads.\n"
+    "    if (weightSumUniform == 0u ||\n"
+    "        maxBitsUniform > kzstdgpu_MaxCount_HuffmanWeightBits ||\n"
+    "        (leftoverBitsUniform & (leftoverBitsUniform - 1u)) != 0u)\n"
+    "    {\n"
+    "        outBitsMax = 0u;\n"
+    "        outCodeTableSize = 0u;\n"
+    "        return;\n"
+    "    }\n")
+
+
+def patch_huf_preinit(text):
+    n = text.count(HUF_PREINIT_PATCH_OLD)
+    if n != 1:
+        raise SystemExit("HUF_PREINIT patch: expected 1 match, found %d" % n)
+    return text.replace(HUF_PREINIT_PATCH_OLD, HUF_PREINIT_PATCH_NEW)
+
+
+# T11b: the sequence decoders report a corrupt stream through the counters.
+SEQ_SRT_COUNTERS_OLD = (
+    "    ZSTDGPU_RW_BUFFER(uint32_t)                             inoutPerSeqStreamFinalOffset3;\n"
+    "    ZSTDGPU_RO_BUFFER(zstdgpu_Counters)                     inCounters;\n")
+SEQ_SRT_COUNTERS_NEW = (
+    "    ZSTDGPU_RW_BUFFER(uint32_t)                             inoutPerSeqStreamFinalOffset3;\n"
+    "    ZSTDGPU_RW_BUFFER(zstdgpu_Counters)                     inCounters; // T11b: RW, sets CallFlag_CorruptBlock\n")
+
+
+def patch_seq_srt_counters(text):
+    n = text.count(SEQ_SRT_COUNTERS_OLD)
+    if n != 1:
+        raise SystemExit("SEQ_SRT_COUNTERS patch: expected 1 match, found %d" % n)
+    return text.replace(SEQ_SRT_COUNTERS_OLD, SEQ_SRT_COUNTERS_NEW)
 
 
 # T10: frames without Frame_Content_Size. The host supplies every frame's size
@@ -1304,6 +1490,8 @@ def main(argv=None):
             print("  patched HLSL shift-count semantics:", rel, "(%d sites)" % len(HLSL_SHIFT_PATCHES))
             text = patch_for_work_items(text)
             print("  patched FOR_WORK_ITEMS uniform trip count:", rel)
+            text = patch_forward_bitbuf(text)
+            print("  bounded the forward bit buffer, corrupt flag (T11b):", rel)
         if rel == "zstdgpu_shaders.h":
             text = patch_typed_buffer_types(text)
             print("  typed byte/halfword buffers as native elements:", rel)
@@ -1319,6 +1507,10 @@ def main(argv=None):
             print("  accepted frames without a content size (T10):", rel)
             text = patch_not_zstd_frame_count(text)
             print("  counted rejected frames in Counters.Frames:", rel)
+            text = patch_pcb_corrupt(text)
+            print("  ParseCompressedBlocks reports corrupt blocks (T11b):", rel)
+            text = patch_huf_preinit(text)
+            print("  Huffman table setup rejects corrupt weights (T11b):", rel)
         if rel == "zstdgpu_shared_structs.h" or rel.startswith("srt_headers/"):
             text = patch_typed_buffer_types(text)
             print("  typed byte/halfword buffers as native elements:", rel)
@@ -1328,6 +1520,8 @@ def main(argv=None):
             if rel == "srt_headers/zstdgpu_srt_structs.h":
                 text = patch_execute_sequences_srt(text)
                 print("  added u32/uint4 output views to ExecuteSequences_SRT:", rel)
+                text = patch_seq_srt_counters(text)
+                print("  DecompressSequences_SRT counters writable (T11b):", rel)
         d.write_text(text)
 
     print("Wrote ported tree to", dst)

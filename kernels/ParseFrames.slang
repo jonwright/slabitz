@@ -37,7 +37,7 @@ void main(
             (uint64_t)c.Blocks_RAW + (uint64_t)c.Blocks_RLE + (uint64_t)c.Blocks_CMP > (uint64_t)allCapacity)
         {
             if (i == 0u)
-                InterlockedOr(inoutCounters[0].Frames_RequestTooLarge, 2u);
+                InterlockedOr(inoutCounters[0].Frames_RequestTooLarge, kzstdgpu_CallFlag_Overflow);
             return;
         }
     }

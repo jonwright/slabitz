@@ -1,6 +1,6 @@
 # T11b: GPU faults on corrupt Huffman, FSE and sequence data
 
-Status: deferred (corrupt input only; do after T16. See "Check before deferral")
+Status: done, awaiting review (report `docs/dev/reports/T11b.md`)
 Executor: Claude (DS transform and kernels; not for the worker)
 Depends on: T11 (`tests/run_gpu_corrupt.py`), T09 (frame bounds and status codes)
 Branch: `t11b-gpu-faults`

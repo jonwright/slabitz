@@ -137,7 +137,7 @@ static void t21d_decompress_literals(ByteAddressBuffer CompressedData,
 [shader("compute")]
 [numthreads(kzstdgpu_TgSizeX_DecompressLiterals, 1, 1)]
 void main(StructuredBuffer<uint32_t> inLitGroupEndPerHuffmanTable,
-          StructuredBuffer<zstdgpu_Counters> inCounters,
+          RWStructuredBuffer<zstdgpu_Counters> inCounters, // T11b: RW (CallFlag_CorruptBlock)
           StructuredBuffer<zstdgpu_LitStreamInfo> inLitRefs,
           ByteAddressBuffer inCompressedData,
           StructuredBuffer<uint32_t> inHufWIdToHufLitId,
@@ -152,7 +152,7 @@ void main(StructuredBuffer<uint32_t> inLitGroupEndPerHuffmanTable,
           uint2 groupId2 : SV_GroupID, uint32_t i : SV_GroupThreadID)
 {
     const uint32_t groupId = zstdgpu_ConvertTo32BitGroupId(groupId2, tgOffset);
-    if ((inCounters[0].Frames_RequestTooLarge & 2u) != 0u ||
+    if ((inCounters[0].Frames_RequestTooLarge & kzstdgpu_CallFlags_Stop) != 0u ||
         groupId >= inCounters[0].DecompressLiteralsGroups ||
         inCounters[0].HUF_Streams_DecodedBytes > litCapacity)
         return;
@@ -195,6 +195,21 @@ void main(StructuredBuffer<uint32_t> inLitGroupEndPerHuffmanTable,
         gsCodeAndSymbol
     );
     GroupMemoryBarrierWithGroupSync();
+
+    // T11b: weights from a corrupt block can give no code, a code longer than the
+    // 11 bits zstd allows (the rank index has 12 entries, the table 2^11 states), or
+    // a table whose codes do not fill 2^bitsMax states. bitsMax and the rank index
+    // are the same on every thread, so the whole group returns. (Nested: the rank
+    // index is read only for a valid bitsMax.)
+    bool badTable = (bitsMax == 0u || bitsMax > 11u);
+    if (!badTable)
+        badTable = Lds[gsRankIndex + bitsMax] != (1u << bitsMax);
+    if (badTable)
+    {
+        if (i == 0u)
+            InterlockedOr(inCounters[0].Frames_RequestTooLarge, kzstdgpu_CallFlag_CorruptBlock);
+        return;
+    }
 
     const uint32_t stateCnt = Lds[gsRankIndex + bitsMax];
     const uint32_t statePairCnt = stateCnt >> 1u;

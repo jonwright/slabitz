@@ -24,7 +24,7 @@ void main(RWStructuredBuffer<uint32_t> inoutInCountsOutPrefix,
     if (srt.workItemCount == 0xFFFFFFFEu || srt.workItemCount == 0xFFFFFFFDu || srt.workItemCount == 0xFFFFFFFCu)
     {
         const zstdgpu_Counters c = inCounters[0];
-        if ((c.Frames_RequestTooLarge & 2u) != 0u)
+        if ((c.Frames_RequestTooLarge & kzstdgpu_CallFlags_Stop) != 0u)
             return;
         srt.workItemCount = (srt.workItemCount == 0xFFFFFFFEu) ? c.Blocks_RAW
                           : (srt.workItemCount == 0xFFFFFFFDu) ? c.Blocks_RLE

@@ -23,7 +23,7 @@ void main(StructuredBuffer<uint8_t> inCompressedData,
           RWStructuredBuffer<uint8_t> inoutUnCompressedFramesData,
           RWStructuredBuffer<uint32_t> inoutUnCompressedFramesData32,
           RWStructuredBuffer<uint4> inoutUnCompressedFramesData16,
-          StructuredBuffer<zstdgpu_Counters> inCounters,
+          RWStructuredBuffer<zstdgpu_Counters> inCounters, // T11b: RW (CallFlag_CorruptBlock)
           StructuredBuffer<uint32_t> inPerFrameBlockCountCMP,
           StructuredBuffer<uint32_t> inBlockSizePrefix,
           StructuredBuffer<uint32_t> inBlockDestOffs,
@@ -45,7 +45,7 @@ void main(StructuredBuffer<uint8_t> inCompressedData,
     // capacities instead of reading the counts back. If this call's real counts
     // exceed them, every kernel touching those buffers does nothing, and the host
     // finds out at sbz_dctx_wait (one readback) and redoes the call exactly.
-    if ((inCounters[0].Frames_RequestTooLarge & 2u) != 0u ||
+    if ((inCounters[0].Frames_RequestTooLarge & kzstdgpu_CallFlags_Stop) != 0u ||
         inCounters[0].HUF_Streams_DecodedBytes > litCapacity ||
         inCounters[0].Seq_Streams_DecodedItems > seqCapacity)
         return;

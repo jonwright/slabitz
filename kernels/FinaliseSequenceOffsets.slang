@@ -40,7 +40,7 @@ void main(RWStructuredBuffer<uint32_t> inoutDecompressedSequenceOffs,
     // capacities instead of reading the counts back. If this call's real counts
     // exceed them, every kernel touching those buffers does nothing, and the host
     // finds out at sbz_dctx_wait (one readback) and redoes the call exactly.
-    if ((inCounters[0].Frames_RequestTooLarge & 2u) != 0u ||
+    if ((inCounters[0].Frames_RequestTooLarge & kzstdgpu_CallFlags_Stop) != 0u ||
         inCounters[0].Seq_Streams_DecodedItems > seqCapacity)
         return;
     // T25: the grid no longer has to cover the capacity. Thread i < workItemCount

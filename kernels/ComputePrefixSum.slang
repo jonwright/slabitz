@@ -27,7 +27,7 @@ void main(StructuredBuffer<uint32_t> inHufWIdToHufLitId,
     srt.tgOffset                                = tgOffset;
     srt.workItemCount                           = workItemCount;
     srt.literalsPerGroup                        = literalsPerGroup;
-    if ((inoutCounters[0].Frames_RequestTooLarge & 2u) != 0u)
+    if ((inoutCounters[0].Frames_RequestTooLarge & kzstdgpu_CallFlags_Stop) != 0u)
         return;
     if (srt.workItemCount == 0xFFFFFFFFu)
         srt.workItemCount = inoutCounters[0].Blocks_CMP;

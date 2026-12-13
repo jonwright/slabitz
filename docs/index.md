@@ -37,8 +37,10 @@ with `hdf5plugin` and [`pac-zstd`](https://github.com/jonwright/pac-zstd)).
   - Plain `.zst` streams without `Frame_Content_Size` are rejected (`Unsupported`);
     bitshuffle-zstd chunks without FCS are supported.
   - **Security:** Valid frames are memcheck-clean and host walks are
-    bounds-checked, but compressed-block payloads are trusted by the GPU decode
-    kernels. **Do not decode untrusted data.**
+    bounds-checked. The GPU decode kernels check the block sizes, FSE and
+    Huffman table headers that a byte-mutation fuzz found to cause faults
+    (0 faults in 20,008 corrupt inputs), but that is a test, not a proof.
+    **Do not decode untrusted data.**
 
 ## Authors & License
 

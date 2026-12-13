@@ -78,7 +78,7 @@ void main(
     srt.frameCount = frameCount;
     srt.compressedBlockCount = compressedBlockCount;
 
-    if ((inoutCounters[0].Frames_RequestTooLarge & 2u) != 0u)
+    if ((inoutCounters[0].Frames_RequestTooLarge & kzstdgpu_CallFlags_Stop) != 0u)
         return;
     if (srt.compressedBlockCount == 0xFFFFFFFFu)
     {

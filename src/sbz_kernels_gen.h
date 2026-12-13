@@ -209,7 +209,7 @@ static const sbz_kparam sbz_kparams_DecompressHuffmanWeights[] = {
 };
 static const sbz_kparam sbz_kparams_InitHuffmanTableAndDecompressLiterals[] = {
     { "inLitGroupEndPerHuffmanTable", 0, 4, 0 },
-    { "inCounters", 0, 88, 0 },
+    { "inCounters", 0, 88, 1 },
     { "inLitRefs", 0, 16, 0 },
     { "inCompressedData", 1, 1, 0 },
     { "inHufWIdToHufLitId", 0, 4, 0 },
@@ -232,7 +232,7 @@ static const sbz_kparam sbz_kparams_DecompressSequences[] = {
     { "inoutPerSeqStreamFinalOffset1", 0, 4, 1 },
     { "inoutPerSeqStreamFinalOffset2", 0, 4, 1 },
     { "inoutPerSeqStreamFinalOffset3", 0, 4, 1 },
-    { "inCounters", 0, 88, 0 },
+    { "inCounters", 0, 88, 1 },
     { "inCompressedData", 1, 1, 0 },
     { "inSeqStreamToRef", 0, 8, 0 },
     { "inSeqStreamToLLenFseId", 0, 4, 0 },
@@ -254,7 +254,7 @@ static const sbz_kparam sbz_kparams_DecompressSequencesMultiStream[] = {
     { "inoutPerSeqStreamFinalOffset1", 0, 4, 1 },
     { "inoutPerSeqStreamFinalOffset2", 0, 4, 1 },
     { "inoutPerSeqStreamFinalOffset3", 0, 4, 1 },
-    { "inCounters", 0, 88, 0 },
+    { "inCounters", 0, 88, 1 },
     { "inCompressedData", 1, 1, 0 },
     { "inSeqStreamToRef", 0, 8, 0 },
     { "inSeqStreamToLLenFseId", 0, 4, 0 },
@@ -305,7 +305,7 @@ static const sbz_kparam sbz_kparams_ExecuteSequences[] = {
     { "inoutUnCompressedFramesData", 0, 1, 1 },
     { "inoutUnCompressedFramesData32", 0, 4, 1 },
     { "inoutUnCompressedFramesData16", 0, 16, 1 },
-    { "inCounters", 0, 88, 0 },
+    { "inCounters", 0, 88, 1 },
     { "inPerFrameBlockCountCMP", 0, 4, 0 },
     { "inBlockSizePrefix", 0, 4, 0 },
     { "inBlockDestOffs", 0, 4, 0 },
@@ -525,6 +525,6 @@ static const sbz_kinfo sbz_kernel_table[SBZK_COUNT] = {
 
 /* Build ID of the kernel set this library was generated with; a kernel
  * directory must carry the same ID in its sbz_kernels.id file. */
-#define SBZ_KERNELS_ID "5aa7d75f83d7b183"
+#define SBZ_KERNELS_ID "1875369e1c35bc30"
 
 #endif /* SBZ_KERNELS_GEN_H */
