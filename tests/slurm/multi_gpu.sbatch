@@ -1,15 +1,17 @@
 #!/bin/bash
 # T26: multi-GPU checks on the POWER9 node with two V100s (Slurm partition low-p9gpu).
-# Submit from the worktree root, after `sbz build-fatbins` (build/kernels holds sm_70):
-#   sbatch tests/slurm/multi_gpu.sbatch             run_multi_gpu.py, run_api.py, the pytest suite
+# Submit from the worktree root, after `sbz build-fatbins` (build/kernels, portable) and,
+# for the full suite, `sbz build --arch sm_70` (the V100 per-kernel set, in the cache):
+#   sbatch tests/slurm/multi_gpu.sbatch             run_multi_gpu.py, then what `sbz test`,
+#                                                   `sbz test-kernels` and `sbz pytest` run
 #   sbatch tests/slurm/multi_gpu.sbatch --quick     run_multi_gpu.py only
 #   sbatch tests/slurm/multi_gpu.sbatch --package   run_multi_gpu.py and tests/test_python.py
-# Python: PYTHON=<ppc64le python3>, or P9_IMAGE=<apptainer image> to run python3 in an
-# image (e.g. /data/id11/jon/p9env/sif/p9imaged11.sif: Python 3.14, numpy 2.5, h5py 3.16,
-# hdf5plugin 7.1, pytest 9, cupy), default the node's /usr/bin/python3 (numpy 1.17,
-# h5py 2.10, pytest 4.6). None of them had the module zstandard on 2026-12-13, which
-# run_api.py and most suite scripts import: those fail with ModuleNotFoundError.
-# The log is build/multi_gpu-<job>.out.
+# Python: P9_IMAGE=<apptainer image> runs python3 in an image (the full suite passes with
+# /data/id11/jon/p9env/sif/p9imaged11.sif: Python 3.14, numpy, h5py 3.16, hdf5plugin,
+# bitshuffle, pytest); PYTHON=<ppc64le python3> another one; default the node's
+# /usr/bin/python3 (numpy 1.17, h5py 2.10: some h5py checks fail there). zstd and LZ4
+# come from tests/zstd_compat.py and tests/lz4_compat.py (stdlib or ctypes over libzstd
+# and liblz4). The log is build/multi_gpu-<job>.out.
 #
 # Neither the Makefile nor pixi has a ppc64le target: the library is built here with the
 # node's system gcc, with the flags and sources of .github/workflows/release.yml (host C
@@ -38,6 +40,8 @@ REPO="$PWD"
 # only the system toolchain: an inherited x86 environment (env.sh) must not leak in
 export PATH="/usr/bin:/bin:$PATH"
 unset LD_LIBRARY_PATH PYTHONPATH CONDA_PREFIX PYTHONHOME
+# an x86 conda environment (env.sh) in the submitting shell exports its compiler flags
+unset CFLAGS CXXFLAGS CPPFLAGS LDFLAGS DEBUG_CFLAGS DEBUG_CXXFLAGS DEBUG_CPPFLAGS
 # PY_EXTRA_PATH: directories put on PYTHONPATH (e.g. a stand-in for a missing module)
 EXTRA="${PY_EXTRA_PATH:-}"
 [ -n "$EXTRA" ] && export PYTHONPATH="$EXTRA"
@@ -50,6 +54,7 @@ if [ -n "${P9_IMAGE:-}" ]; then
     PY=(apptainer exec --nv "${binds[@]}" "$P9_IMAGE" python3)
 else
     PY=("${PYTHON:-/usr/bin/python3}")
+    export PATH="$(dirname "${PY[0]}"):$PATH"   # scripts that call `python3` get it too
 fi
 CC=/usr/bin/gcc
 if [ -n "${SLABITZ_DEV_ROOT:-}" ]; then
@@ -119,7 +124,46 @@ elif [ "$MODE" != "--quick" ]; then
         ls "$TREE/build/hostlibs"
         export APPTAINERENV_LD_LIBRARY_PATH="$TREE/build/hostlibs"
     fi
-    (cd "$TREE" && stage run_api timeout 1800 "${PY[@]}" tests/run_api.py) || fail=1
+    # kernels as `sbz build` links them: this GPU's per-kernel set from the shared cache
+    # in build/, the portable set as build/kernels (built on the login node:
+    # `sbz build --arch sm_70`; the source key must match this tree)
+    ARCH="sm_$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader | head -1 | tr -d .)"
+    KEY="$(cd "$TREE" && /usr/bin/python3 tools/kernel_sources.py)"
+    SET="$SLABITZ_DEV_ROOT/kernels/$KEY/$ARCH"
+    if [ ! -f "$SET/sbz_kernels.id" ]; then
+        echo "no $SET: run  sbz build --arch $ARCH  on the login node"; exit 1
+    fi
+    for e in "$SET"/*; do
+        [ "$(basename "$e")" = sbz_kernels_gen.h ] || ln -sfn "$e" "$TREE/build/$(basename "$e")"
+    done
+    ln -sfn "$(readlink -f "$REPO/build/kernels")" "$TREE/build/kernels"
+    echo "kernels: $SET (+ portable $(readlink -f "$REPO/build/kernels"))"
+    unset SLABITZ_KERNEL_DIR
+    # pac-zstd (the encoders' reference, ext/ in the dev root) is built for x86 only: build
+    # it natively in the tree (libpac.so and its check_rfc validator); PAC_LIB points the
+    # encode tests at it
+    PAC_SRC="${SLABITZ_DEV_ROOT:-}/ext/pac-zstd"
+    if [ -f "$PAC_SRC/Makefile" ]; then
+        rm -rf "$TREE/pac-zstd"
+        mkdir -p "$TREE/pac-zstd"
+        tar -C "$PAC_SRC" --exclude='./build*' --exclude=./.git -cf - . | tar -C "$TREE/pac-zstd" -xf -
+        (stage pac-zstd make -s -C "$TREE/pac-zstd" CC=$CC build/libpac.so build/check_rfc) &&
+            export PAC_LIB="$TREE/pac-zstd/build/libpac.so" || fail=1
+    fi
+    # tools/edu_oracle.py compiles its reference decoder on first use: build it here
+    (cd "$TREE" && stage edu-oracle /usr/bin/python3 -c \
+        "import sys; sys.path.insert(0, 'tools'); import edu_oracle; print(edu_oracle.build('$CC'))") || fail=1
+    # `sbz test`, `sbz test-kernels`, `sbz pytest`, with this Python (in the image if any)
+    RUN=()
+    [ -n "${P9_IMAGE:-}" ] && RUN=(apptainer exec --nv "${binds[@]}" "$P9_IMAGE")
+    for t in run_kernel_id run_host_walk run_features run_compat run_frame_bounds \
+             run_chain_stage01 run_chain_stage2 run_chain_frames run_bshuf_chain \
+             run_bslz4_chain run_zstd_async run_bslz4_device run_bshuf_device run_api \
+             run_unshuffle_slow run_unshuffle_warp run_synth_decode run_pac_fixtures \
+             run_encode_stages run_lz4_encode run_zstd_encode; do
+        (cd "$TREE" && stage "test:$t" timeout 900 "${PY[@]}" "tests/$t.py") || fail=1
+    done
+    (cd "$TREE" && stage test-kernels "${RUN[@]}" bash tests/run_kernel_scripts.sh) || fail=1
     (cd "$TREE" && stage pytest timeout 7200 "${PY[@]}" -m pytest -p no:cacheprovider -q tests) || fail=1
 fi
 
