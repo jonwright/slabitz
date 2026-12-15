@@ -10,8 +10,7 @@ Branch: `t29b-py27-suite`
 
 T29 made every Python file compile under 2.7 and pass `sbz lint`, and checked the
 package on 2.7 (`examples/quickstart.py` passes). It did not run the GPU test suite
-under 2.7. The 2.7 run on an L40S at `f7ebdba` (before T29's last fixes; logs in
-`$SLABITZ_DEV_ROOT/tmp/t29-py27/py27/`) gave `sbz test` 2 of 21 scripts passing,
+under 2.7. The first 2.7 run on an L40S (at `3d6e31f`, before T29's last fixes) gave `sbz test` 2 of 21 scripts passing,
 `sbz test-kernels` 2 PASS / 28 FAIL, and `sbz pytest` 57 failed / 18 passed. T29
 then fixed these causes:
 
@@ -22,7 +21,9 @@ then fixed these causes:
   scripts, `run_host_walk`, `run_chain_stage01`).
 - `run_frame_bounds.py` read a byte as a str.
 
-T29's report has the rerun at its tip. The causes that remain fall into these
+T29's report has the rerun at its tip: `sbz test` 4 of 21, `sbz test-kernels`
+27 PASS / 3 FAIL, `sbz pytest` 47 passed / 29 failed (logs in
+`$SLABITZ_DEV_ROOT/results/t29-py2-compat/py27d/`). The causes that remain fall into these
 classes:
 
 1. **hdf5plugin 2.3.2**, the last release for Python 2, has no bitshuffle-zstd:
