@@ -183,3 +183,24 @@ def test_default_rng():
         assert r.choice([1, 2, 3]) in (1, 2, 3)
     assert (py23._LegacyRng(9).integers(0, 99, size=20) ==
             py23._LegacyRng(9).integers(0, 99, size=20)).all()
+
+
+def test_namespace_package_import():
+    d = tempfile.mkdtemp()
+    try:
+        os.mkdir(os.path.join(d, "pkg"))
+        with open(os.path.join(d, "pkg", "mod.py"), "w") as f:
+            f.write("X = 1\n")
+        with open(os.path.join(d, "user.py"), "w") as f:
+            f.write("from pkg.mod import X\n")
+        old = lint_py.ROOT
+        lint_py.ROOT = d
+        try:
+            assert [c for _, c, _ in lint_py.check("user.py")] == ["LIB"]
+            with open(os.path.join(d, "pkg", "__init__.py"), "w") as f:
+                f.write("")
+            assert lint_py.check("user.py") == []
+        finally:
+            lint_py.ROOT = old
+    finally:
+        shutil.rmtree(d)

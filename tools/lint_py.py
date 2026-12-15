@@ -358,7 +358,20 @@ class Checker(ast.NodeVisitor):
             elif node.id in PY2_BUILTINS:
                 self.add(node, 'BUILTIN', '%s is Python 2 only' % node.id)
 
-    def _imports(self, node, names):
+    def _namespace_pkg(self, node, mod):
+        # import a.b.c: every directory a/, a/b/ of the repository on the way
+        # needs an __init__.py (Python 2 has no namespace packages)
+        parts = mod.split('.')
+        for i in range(1, len(parts)):
+            d = os.path.join(ROOT, *parts[:i])
+            if os.path.isdir(d) and not os.path.isfile(os.path.join(d, '__init__.py')):
+                self.add(node, 'LIB', 'import of %s: %s/ has no __init__.py (a namespace '
+                         'package, Python 3 only)' % (mod, '/'.join(parts[:i])))
+                return
+
+    def _imports(self, node, names, ns_check=None):
+        for mod in (names if ns_check is None else ns_check):
+            self._namespace_pkg(node, mod)
         for mod in names:
             top = mod.split('.')[0]
             if mod in PY3_MODULES or top in PY3_MODULES or mod in PY3_ATTRS:
@@ -371,7 +384,7 @@ class Checker(ast.NodeVisitor):
     def visit_ImportFrom(self, node):
         if node.module and node.level == 0:
             names = [node.module] + ['%s.%s' % (node.module, a.name) for a in node.names]
-            self._imports(node, names)
+            self._imports(node, names, ns_check=names[1:2])
 
     def visit_Try(self, node):
         # Python 2 splits Try into TryExcept (no finalbody) and TryFinally

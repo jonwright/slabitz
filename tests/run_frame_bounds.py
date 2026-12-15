@@ -133,7 +133,7 @@ def lying_frame(btype, size, fcs, payload):
 
 def set_fcs(frame, fcs):
     """Rewrite the content size of a single-segment frame in place (same field size)."""
-    desc = frame[4]
+    desc = bytearray(frame)[4]  # an int on 2.7 too
     assert desc & 0x20 and not desc & 0x03, "single segment, no dictionary expected"
     flag = desc >> 6
     size = {0: 1, 1: 2, 2: 4, 3: 8}[flag]
@@ -145,7 +145,7 @@ def set_fcs(frame, fcs):
 
 
 def one_compressed_block(frame):
-    desc = frame[4]
+    desc = bytearray(frame)[4]  # an int on 2.7 too
     hdr = 5 + {0: 1, 1: 2, 2: 4, 3: 8}[desc >> 6]
     bh = from_le(frame[hdr:hdr + 3])
     return (bh >> 1) & 3 == 2 and bh & 1 == 1
@@ -216,7 +216,7 @@ def neighbours_ok(out, bad_fcs):
 
 
 def fcs_of(frame):
-    desc = frame[4]
+    desc = bytearray(frame)[4]  # an int on 2.7 too
     single, flag = desc & 0x20, desc >> 6
     pos = 5 + (0 if single else 1) + {0: 0, 1: 1, 2: 2, 3: 4}[desc & 3]
     size = {0: 1 if single else 0, 1: 2, 2: 4, 3: 8}[flag]
