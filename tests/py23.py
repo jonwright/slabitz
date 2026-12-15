@@ -197,12 +197,14 @@ def to_le(n, length):
 
 
 def as_bytes(x):
-    """The raw bytes of a buffer: bytes, bytearray, memoryview, numpy array or
-    ctypes object. bytes(x) gives str(x) on Python 2 (text, not the buffer)."""
+    """The raw bytes of a buffer: bytes, bytearray, memoryview, numpy array,
+    ctypes object, or a list/tuple of ints (a ctypes array slice). bytes(x) gives str(x) on Python 2 (text, not the buffer)."""
     if isinstance(x, bytes):
         return x
-    if isinstance(x, bytearray):
-        return bytes(bytearray(x))  # bytearray's str() is its content on Python 2
+    if isinstance(x, (bytearray, list, tuple)):
+        # a list of ints is what slicing a ctypes array gives; bytes(list) is its
+        # repr text on Python 2
+        return bytes(bytearray(x))
     if hasattr(x, "tobytes"):  # numpy arrays, memoryview
         return x.tobytes()
     if isinstance(x, (ctypes.Array, ctypes.Structure, ctypes.Union, ctypes._SimpleCData)):

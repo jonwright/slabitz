@@ -137,6 +137,7 @@ def test_small_helpers():
     assert py23.as_bytes(memoryview(b"abc")[1:]) == b"bc"
     assert py23.as_bytes((ctypes.c_uint8 * 2)(7, 8)) == b"\x07\x08"
     assert py23.as_bytes(ctypes.c_uint32(1)) == b"\x01\x00\x00\x00"
+    assert py23.as_bytes((ctypes.c_uint8 * 4)(1, 2, 3, 4)[:3]) == b"\x01\x02\x03"
     d = tempfile.mkdtemp()
     try:
         sub = os.path.join(d, "a", "b")
