@@ -54,16 +54,26 @@ def _count_bits(v):
     return bin(v & 0xFFFFFFFF).count("1")
 
 
+def _load_le(data, off, size):
+    """Little-endian value of `size` bytes at `off` (partial reads zero-pad high)."""
+    b = bytearray(data)
+    end = min(off + size, len(b))
+    val = 0
+    for i in range(off, end):
+        val |= b[i] << (8 * (i - off))
+    return val
+
+
 def _byte_offset_load_u32(data, byte_offset):
     if byte_offset + 4 > len(data):
         return 0
-    return int.from_bytes(data[byte_offset:byte_offset + 4], "little")
+    return _load_le(data, byte_offset, 4)
 
 
 def _byte_offset_load_u64(data, byte_offset):
     if byte_offset + 8 > len(data):
-        return int.from_bytes(data[byte_offset:len(data)], "little")
-    return int.from_bytes(data[byte_offset:byte_offset + 8], "little")
+        return _load_le(data, byte_offset, len(data) - byte_offset)
+    return _load_le(data, byte_offset, 8)
 
 
 def _binsearch(lds, start, count, key, mask):
@@ -299,4 +309,4 @@ def decompress_huffman_literals(compressed_data, lit_streams, huff_table, bits_m
             stream.consume(bitcnt)
             stream.conditional_fetch()
 
-    return bytes(out)
+    return bytes(bytearray(out))
