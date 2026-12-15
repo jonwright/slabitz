@@ -1,6 +1,6 @@
 # T26: Multi-GPU: restore the caller's context, honour `device`
 
-Status: todo (design settled 2026-12-13)
+Status: merged (PR #48; report `docs/dev/reports/T26.md`)
 Executor: Claude (C runtime: not for the worker)
 Depends on: T25 (touches the same public entry points)
 Branch: `t26-multi-gpu`

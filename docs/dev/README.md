@@ -14,7 +14,6 @@ by T27 Part D with the reason in `docs/history.md`.
 
 | # | Task | Executor | Depends on | Status |
 |---|---|---|---|---|
-| T26 | [Multi-GPU: restore the caller's context, honour `device`](T26_multi_gpu_context.md) | Claude | T25 | todo; design settled 2026-12-13 (test node: `low-p9gpu`, 2x V100) |
 | T19b | Encoder performance gate: encode cells added to `bench/gate.py` and its L40S baseline (not a separate `encode_gate.py`) | Claude | T19 | todo (task file to write) |
 | T28 | Encoder API (was minor item 5, `CF-07`): narrow mode as an API parameter instead of `SLABITZ_ENC_NARROW`, `encode_scratch_bytes(...)` in C and Python, `stream=` on `Decoder.encode()` | Claude | T19b (gate covers the encoder before its code moves) | todo (task file to write) |
 | T23 | Test harness speed & relative kernel symlinks (see minor items 1-2) | worker | - | todo (task file to write) |
@@ -36,6 +35,7 @@ by T27 Part D with the reason in `docs/history.md`.
 | T25 | [Correct results with several calls in flight](T25_async_api_correctness.md) | merged (PR #43) |
 | T24 | [Why nvCOMP zstd is faster; fused-kernel test](T24_zstd_vs_nvcomp.md) | merged (PR #44) |
 | T11b | [GPU faults on corrupt Huffman, FSE and sequence data](T11b_gpu_faults_corrupt_blocks.md) | merged (PR #46) |
+| T26 | [Multi-GPU: restore the caller's context, honour `device`](T26_multi_gpu_context.md) | merged (PR #48); whole suite passed on the 2x V100 node |
 
 ### Wontfix (decided 2026-12-13; T27 Part D archives them)
 

@@ -168,11 +168,13 @@ to an output buffer.
 
 ## Plan and next steps
 
-The single actionable plan is `docs/dev/README.md`: it tracks the remaining
-and deferred tasks (`T16` wheel, `T15` bslz4_to_sparse hook awaiting `T16`,
-`T19b` encoder gate, `T23` test harness speed, `T05` sm_50, optional `T21`).
-`T11b` (corrupt blocks on the GPU) awaits review. Completed task files and reports live in `docs/archive/dev/` and
-`docs/history.md`.
+The single actionable plan is `docs/dev/README.md`. Before the release, in
+order: `T19b` encoder gate, `T28` encoder API, `T23` test harness speed, `ext`
+validators, then `T27` (release hygiene and the release checks: `T16` wheel
+install, `T15` bslz4_to_sparse hook, `T05` old cards). `T11b`, `T24`, `T25`
+and `T26` are merged and wait for `T27` Part D to archive them; `T21` and
+`T10` part 2 are wontfix. Completed task files and reports live in
+`docs/archive/dev/` and `docs/history.md`.
 
 Intended use, which every API and performance decision serves: frames arrive
 as a stream, the upload of batch n+1 overlaps the decode of batch n, decoded
