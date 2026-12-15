@@ -18,6 +18,8 @@ then fixed these causes:
 - `kernels/` and `tools/` became packages.
 - Pointers on 2.7 are `long` (`numbers.Integral`).
 - `slabitz.zstd_frame` read its frame descriptor as a str.
+- `tools/edu_oracle.py` wrote a `str` to an `io.open` text file (19 kernel
+  scripts, `run_host_walk`, `run_chain_stage01`).
 - `run_frame_bounds.py` read a byte as a str.
 
 T29's report has the rerun at its tip. The causes that remain fall into these
@@ -36,9 +38,9 @@ classes:
    `get_chunk_info` (`run_synth_decode`).
 4. **bytes versus int and str**, script by script. The lint cannot see these
    (examples: `tools/synth/zstdlib.py`, the `val |= b[i] << ...` loops in
-   `kernels/cpu_ref_*.py` when `b` is `bytes`). Also `io.open(..., "w")` text
-   files written with `str` (`write() argument 1 must be unicode`:
-   `run_host_walk`, `run_chain_stage01`): write `u"..."` or open in binary.
+   `kernels/cpu_ref_*.py` when `b` is `bytes`; `run_host_walk.py:385`). Also
+   `io.open(..., "w")` text files written with `str` (`write() argument 1 must
+   be unicode`): write `u"..."` or open in binary.
 5. **h5py 2.10's `read_direct_chunk` on Python 2** returns the `repr` text of an
    `array('B', [...])` rather than the chunk. A 32-byte chunk comes back as a
    130-character str starting `"array('B', [0, 1, 2"` (checked with the image's
