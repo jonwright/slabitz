@@ -6,6 +6,7 @@ dataset with `write_direct_chunk`, reading them back on CPU via `hdf5plugin`,
 and reading raw chunks back to decode on GPU via both `decode()` and
 `decode_device()`.
 """
+from __future__ import print_function, division
 
 import argparse
 import os
@@ -25,12 +26,12 @@ from slabitz import _backend_drv as drv  # noqa: E402
 
 
 def make_frames(nframes=4, shape=(512, 512), dtype=np.uint16, seed=123):
-    rng = np.random.default_rng(seed)
+    rng = np.random.RandomState(seed)
     frames = rng.poisson(0.4, size=(nframes,) + shape).astype(dtype)
     for i in range(nframes):
         for _ in range(20):
-            y = int(rng.integers(4, shape[0] - 4))
-            x = int(rng.integers(4, shape[1] - 4))
+            y = int(rng.randint(4, shape[0] - 4))
+            x = int(rng.randint(4, shape[1] - 4))
             frames[i, y - 1 : y + 2, x - 1 : x + 2] += 200
     return frames
 
@@ -41,7 +42,7 @@ def load_frames_from_h5(path, max_frames):
             obj = f[name]
             if isinstance(obj, h5py.Dataset) and obj.ndim >= 3:
                 return np.asarray(obj[:max_frames])
-        raise RuntimeError(f"No >=3D dataset found in {path}")
+        raise RuntimeError("No >=3D dataset found in {}".format(path))
 
 
 def roundtrip_codec(dec, frames, codec, codec_name, block_bytes):
@@ -63,7 +64,7 @@ def roundtrip_codec(dec, frames, codec, codec_name, block_bytes):
                 shape=frames.shape,
                 dtype=dtype,
                 chunks=(1,) + frame_shape,
-                **hdf5plugin.Bitshuffle(nelems=nelems_per_block, cname=codec_name),
+                **hdf5plugin.Bitshuffle(nelems=nelems_per_block, cname=codec_name)
             )
             for i, chunk in enumerate(chunks):
                 ds.id.write_direct_chunk((i, 0, 0), chunk)
@@ -71,17 +72,17 @@ def roundtrip_codec(dec, frames, codec, codec_name, block_bytes):
         # 3. Verify CPU readback via hdf5plugin
         with h5py.File(tmp.name, "r") as f:
             cpu_frames = f["data"][:]
-            assert np.array_equal(cpu_frames, frames), f"{codec_name}: CPU hdf5plugin mismatch"
+            assert np.array_equal(cpu_frames, frames), "{}: CPU hdf5plugin mismatch".format(codec_name)
             compared += frames.nbytes
 
             # 4. Read raw chunks back and decode on GPU (high-level decode)
             ds = f["data"]
-            raw_chunks = [bytes(ds.id.read_direct_chunk((i, 0, 0))[1]) for i in range(nframes)]
+            raw_chunks = [ds.id.read_direct_chunk((i, 0, 0))[1].tobytes() for i in range(nframes)]
 
         out, err = dec.decode(raw_chunks, codec, dtype, frame_shape)
         dec.wait()
         assert (err.get() == 0).all()
-        assert np.array_equal(out.get(), frames), f"{codec_name}: GPU decode() mismatch"
+        assert np.array_equal(out.get(), frames), "{}: GPU decode() mismatch".format(codec_name)
         compared += frames.nbytes
 
         # 5. Also demonstrate device-resident decode_device() (zero hot-path allocs)
@@ -99,14 +100,16 @@ def roundtrip_codec(dec, frames, codec, codec_name, block_bytes):
         dec.decode_device(d_src, offs, lens, d_out, codec=codec, geom=geom, err=d_err)
         dec.wait()
         assert (d_err.get() == 0).all()
-        assert np.array_equal(d_out.get(), frames), f"{codec_name}: GPU decode_device() mismatch"
+        assert np.array_equal(d_out.get(), frames), "{}: GPU decode_device() mismatch".format(codec_name)
         compared += frames.nbytes
 
     total_comp = sum(len(c) for c in chunks)
     print(
-        f"{codec_name.upper():4s}: {nframes} frames {frames.nbytes / 1e6:.2f} MB -> "
-        f"{total_comp / 1e6:.2f} MB ({frames.nbytes / total_comp:.2f}x), "
-        f"verified {compared} B (CPU hdf5plugin + GPU decode + GPU decode_device)"
+        "{:4s}: {} frames {:.2f} MB -> "
+        "{:.2f} MB ({:.2f}x), "
+        "verified {} B (CPU hdf5plugin + GPU decode + GPU decode_device)".format(
+            codec_name.upper(), nframes, frames.nbytes / 1e6, total_comp / 1e6,
+            frames.nbytes / total_comp, compared)
     )
     return compared
 
@@ -128,7 +131,7 @@ def main():
         total_compared += roundtrip_codec(dec, frames, slabitz.ZSTD, "zstd", 253952)
 
     assert total_compared > 0
-    print(f"PASS: total verified {total_compared} bytes")
+    print("PASS: total verified {} bytes".format(total_compared))
 
 
 if __name__ == "__main__":
