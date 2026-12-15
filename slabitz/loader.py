@@ -34,7 +34,10 @@ class _CUDARuntimeError(RuntimeError):
     """Raised when a CUDA Driver API call returns a nonzero status."""
 
 
-def _sym(name, *args, restype=None):
+def _sym(name, *args, **kw):
+    restype = kw.pop("restype", None)
+    if kw:
+        raise TypeError("_sym: unexpected keyword(s) %s" % ", ".join(sorted(kw)))
     f = getattr(_driver(), name)
     f.restype = restype or _ct.c_int
     f.argtypes = args
@@ -140,7 +143,9 @@ class _Module:
         self._cuLoad = sym_("cuModuleLoadData", _ct.POINTER(_ct.c_void_p), _ct.c_void_p)
         self._cuGetFn = sym_("cuModuleGetFunction", _ct.POINTER(_ct.c_void_p), _ct.c_void_p, _ct.c_char_p)
         self._mod = _ct.c_void_p()
-        drv._check(self._cuLoad(_ct.byref(self._mod), bytes(cubin)))
+        if not isinstance(cubin, bytes):
+            cubin = bytes(bytearray(cubin))
+        drv._check(self._cuLoad(_ct.byref(self._mod), cubin))
         self._kernels = {}
 
     def function(self, name):
@@ -155,11 +160,9 @@ class _Kernel:
     def __init__(self, drv, fn):
         self._drv = drv
         self._fn = fn
-        self._cuLaunch = sym_(
-            "cuLaunchKernel", _ct.c_void_p,
-            *([_ct.c_uint] * 6), _ct.c_uint, _ct.c_void_p,
-            _ct.POINTER(_ct.c_void_p), _ct.c_void_p,
-        )
+        argtypes = ([_ct.c_void_p] + [_ct.c_uint] * 6 + [_ct.c_uint, _ct.c_void_p,
+                    _ct.POINTER(_ct.c_void_p), _ct.c_void_p])
+        self._cuLaunch = sym_("cuLaunchKernel", *argtypes)
 
     def __call__(self, grid, block, args, shared=0, stream=None):
         """Launch with ``args`` a list/tuple of ctypes values (kept alive)."""
@@ -172,10 +175,10 @@ class _Kernel:
         b = tuple(block) + (1,) * (3 - len(block))
         # Keep args alive until after the launch so cuLaunchKernel reads valid memory.
         self._drv._check(self._cuLaunch(
-            self._fn, *[c for c in g], *[c for c in b], shared, stream, params, None
+            *([self._fn] + list(g) + list(b) + [shared, stream, params, None])
         ))
         return args
 
 
-def sym_(name, *args, restype=None):
-    return _sym(name, *args, restype=restype)
+def sym_(name, *args, **kw):
+    return _sym(name, *args, **kw)

@@ -132,7 +132,7 @@ def codec_of_chunk(buf):
     cs = struct.unpack_from(">I", mv, 12)[0]
     if cs == 0 or 16 + cs > len(mv):
         raise ValueError("invalid first block length %d in %d-byte chunk" % (cs, len(mv)))
-    if len(mv) >= 20 and bytes(mv[16:20]) == _ZSTD_MAGIC:
+    if len(mv) >= 20 and mv[16:20].tobytes() == _ZSTD_MAGIC:  # bytes(mv) is str(mv) on 2.7
         return ZSTD
     return LZ4
 
