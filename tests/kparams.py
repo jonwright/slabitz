@@ -20,6 +20,8 @@ each launch.
 
 Parses the header with a regex; needs no compiler. Importable from any cwd.
 """
+from __future__ import print_function, division
+
 import ctypes as ct
 import os
 import re

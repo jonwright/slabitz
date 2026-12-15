@@ -19,6 +19,8 @@ shared Fse alloc counters threaded across blocks. Offset history resets per stre
 
 Usage: run_exec_multiblock.py <exec.cubin>
 """
+from __future__ import print_function, division
+
 import os
 import random
 import struct
@@ -29,6 +31,7 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "tests"))
+from py23 import as_bytes  # noqa: E402
 
 from slabitz import zstd_frame, loader
 from kernels import cpu_ref_pcb, cpu_ref_ifs, cpu_ref_dsq, cpu_ref_fso
@@ -63,7 +66,7 @@ def build_table(r, kind, mode, index, cmpbc, prev):
     """Returns (elems, accuracy, data_start) for one seq table."""
     if mode == 3:  # repeat: carry previous block's table for this kind
         if prev.get(kind) is None:
-            raise RuntimeError(f"repeat table with no previous: {kind}")
+            raise RuntimeError("repeat table with no previous: %s" % kind)
         return prev[kind]
     if mode == 2:  # compressed: probs in fse_info/fse_probs
         info = r["fse_info"][index]
@@ -160,7 +163,7 @@ def main():
         parts = []
         for _ in range(12):
             parts.append(" ".join(random.choice(words) for _ in range(4000)).encode())
-            parts.append(bytes(random.randrange(0, 256) for _ in range(2000)))
+            parts.append(bytes(bytearray(random.randrange(0, 256) for _ in range(2000))))
         payload = b"".join(parts)
     else:
         payload = " ".join(random.choice(words) for _ in range(nw)).encode()
@@ -170,7 +173,7 @@ def main():
     _, blocks = zstd_frame.parse_frame(comp)
     cb = [b for b in blocks if b.type_name == "compressed"]
     nblk = len(cb)
-    print(f"frame: {nblk} compressed blocks, payload={len(payload)} bytes")
+    print("frame: %d compressed blocks, payload=%d bytes" % (nblk, len(payload)))
 
     d = run_oracle(comp, expected=payload)
     seq = d["SEQ"]
@@ -193,7 +196,7 @@ def main():
     acc_s = 0
     for i, b in enumerate(cb):
         if i >= len(seq):
-            raise RuntimeError(f"oracle SEQ missing for block {i}")
+            raise RuntimeError("oracle SEQ missing for block %d" % i)
         num_seqs = len(seq[i]) // 3
         info = decode_block_seqs(b.data, num_seqs, cmpbc, fse_alloc_start, prev, frame_fse)
         infos.append(info)
@@ -201,9 +204,9 @@ def main():
         acc_s += num_seqs
         blockids.append(i)
         ll = info["ll"]
-        print(f"  block{i}: ok seqs={num_seqs} llen_sum={sum(ll)} "
-              f"mlen_sum={sum(info['ml'])} bsize={info['block_decomp']} "
-              f"litType={info['lit_type']:#x} litSize={info['lit_size']}")
+        print("  block%d: ok seqs=%d llen_sum=%d mlen_sum=%d bsize=%d litType=%#x litSize=%d"
+              % (i, num_seqs, sum(ll), sum(info["ml"]), info["block_decomp"],
+                 info["lit_type"], info["lit_size"]))
         ll_all += ll
         ml_all += info["ml"]
         size_prefix += info["block_decomp"]
@@ -222,7 +225,7 @@ def main():
     offs_all = global_finalise(infos, starts, blockids)
     total_seqs = len(offs_all)
     mism = sum(1 for j in range(total_seqs) if offs_all[j] != oracle_offs[j])
-    print(f"  global finalise: {mism}/{total_seqs} offset mismatches vs oracle")
+    print("  global finalise: %d/%d offset mismatches vs oracle" % (mism, total_seqs))
     if mism:
         return 1
 
@@ -241,7 +244,8 @@ def main():
         compressed_blocks += [lit_offs_by_block[i], lit_type | lit_size, i, i]
 
     out_size = len(payload)
-    print(f"assembled: total_seqs={total_seqs} streams={seq_stream_cnt} lit_bytes={len(literals)}")
+    print("assembled: total_seqs=%d streams=%d lit_bytes=%d"
+          % (total_seqs, seq_stream_cnt, len(literals)))
 
     with open(CUBIN, "rb") as f:
         cubin = f.read()
@@ -250,7 +254,7 @@ def main():
 
     def dev(bytes_or_vals):
         if isinstance(bytes_or_vals, (bytes, bytearray)):
-            padded = bytes(bytes_or_vals) + b"\x00" * ((-len(bytes_or_vals)) % 4)
+            padded = as_bytes(bytes_or_vals) + b"\x00" * ((-len(bytes_or_vals)) % 4)
             m = loader.DeviceMemory(drv, len(padded))
             m.from_host(padded)
             return m, len(padded)
@@ -304,22 +308,23 @@ def main():
     kparams.check_args("ExecuteSequences", args)
 
     bx = kparams.info("ExecuteSequences")["block_x"]
-    print(f"launching exec (grid=(1,1,1) block={bx}) over {nblk} blocks...", flush=True)
+    print("launching exec (grid=(1,1,1) block=%d) over %d blocks..." % (bx, nblk))
+    sys.stdout.flush()
     fn(grid=(1, 1, 1), block=(bx, 1, 1), args=args, shared=0)
     drv.synchronize()
 
     raw = out_mem.to_host(out_padded)
-    g_out = bytes(raw[:out_size])
+    g_out = as_bytes(raw[:out_size])
     ok = g_out == payload
-    print(f"{'PASS' if ok else 'FAIL'}: GPU multi-block ExecuteSequences == libzstd "
-          f"({out_size} bytes, {nblk} blocks)")
+    print("%s: GPU multi-block ExecuteSequences == libzstd (%d bytes, %d blocks)"
+          % ("PASS" if ok else "FAIL", out_size, nblk))
     if not ok:
-        print(f"  g_out[0:24]  = {list(g_out[0:24])}")
-        print(f"  payload[0:24]= {list(payload[0:24])}")
-        print(f"  literals[0:24]={list(literals[0:24])}")
+        print("  g_out[0:24]  = %s" % (list(g_out[0:24]),))
+        print("  payload[0:24]= %s" % (list(payload[0:24]),))
+        print("  literals[0:24]=%s" % (list(literals[0:24]),))
         for i in range(min(out_size, len(payload))):
             if g_out[i] != payload[i]:
-                print(f"  first diff at {i}: got={g_out[i]} want={payload[i]}")
+                print("  first diff at %d: got=%d want=%d" % (i, g_out[i], payload[i]))
                 break
     print("compared %d bytes" % (out_size if ok else 0))
     return 0 if ok and out_size > 0 else 1

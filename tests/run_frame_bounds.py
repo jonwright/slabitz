@@ -32,12 +32,15 @@ output), and a good call after each: every good call must be byte-exact.
 
 Usage: timeout 600 python3 tests/run_frame_bounds.py
 """
+from __future__ import print_function, division
+
 import ctypes as ct
 import os
 import struct
 import sys
 
 from zstd_compat import zstd
+from py23 import to_le, from_le
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LIB = os.path.join(ROOT, "build", "libslabitz.so")
@@ -105,7 +108,7 @@ def text(seed, n):
     while len(out) < n:
         x = (x * 1103515245 + 12345) & 0x7FFFFFFF
         out += words[x % len(words)] + b" %d " % (x % 997)
-    return bytes(out[:n])
+    return bytes(bytearray(out[:n]))
 
 
 def zframe(data, level=3):
@@ -118,13 +121,13 @@ def block_header(btype, size, last=True):
 
 def single_raw_frame(payload):
     """Single segment, 4-byte content size, one raw block."""
-    return (struct.pack("<I", ZSTD_MAGIC) + bytes([0xA0]) + struct.pack("<I", len(payload))
+    return (struct.pack("<I", ZSTD_MAGIC) + bytes(bytearray([0xA0])) + struct.pack("<I", len(payload))
             + block_header(0, len(payload)) + payload)
 
 
 def lying_frame(btype, size, fcs, payload):
     """1 KiB window, 4-byte content size `fcs`, one raw/RLE block of `size` bytes."""
-    return (struct.pack("<I", ZSTD_MAGIC) + bytes([0x80, 0x00]) + struct.pack("<I", fcs)
+    return (struct.pack("<I", ZSTD_MAGIC) + bytes(bytearray([0x80, 0x00])) + struct.pack("<I", fcs)
             + block_header(btype, size) + payload)
 
 
@@ -137,21 +140,21 @@ def set_fcs(frame, fcs):
     if flag == 1:
         field = struct.pack("<H", fcs - 256)
     else:
-        field = (fcs).to_bytes(size, "little")
+        field = to_le(fcs, size)
     return frame[:5] + field + frame[5 + size:]
 
 
 def one_compressed_block(frame):
     desc = frame[4]
     hdr = 5 + {0: 1, 1: 2, 2: 4, 3: 8}[desc >> 6]
-    bh = int.from_bytes(frame[hdr:hdr + 3], "little")
+    bh = from_le(frame[hdr:hdr + 3])
     return (bh >> 1) & 3 == 2 and bh & 1 == 1
 
 
 def big_rle_frame(fcs_log=27):
     """Single segment, content size 2^fcs_log, made of 128 KiB RLE blocks."""
     n = (1 << fcs_log) // (128 * 1024)
-    out = struct.pack("<I", ZSTD_MAGIC) + bytes([0xA0]) + struct.pack("<I", 1 << fcs_log)
+    out = struct.pack("<I", ZSTD_MAGIC) + bytes(bytearray([0xA0])) + struct.pack("<I", 1 << fcs_log)
     for i in range(n):
         out += block_header(1, 128 * 1024, last=(i == n - 1)) + b"\x5a"
     return out
@@ -171,12 +174,12 @@ BAD = {
     "patch-from": (open(PATCHFROM, "rb").read(), "match offset before frame start"),
 }
 REJECTS = {
-    "no-fcs": (struct.pack("<I", ZSTD_MAGIC) + bytes([0x00, 0x00]) + block_header(0, 5)
+    "no-fcs": (struct.pack("<I", ZSTD_MAGIC) + bytes(bytearray([0x00, 0x00])) + block_header(0, 5)
                + b"hello", SBZ_ERR_UNSUPPORTED, "frame 0: no content size"),
-    "window-2^29": (struct.pack("<I", ZSTD_MAGIC) + bytes([0x80, 19 << 3])
+    "window-2^29": (struct.pack("<I", ZSTD_MAGIC) + bytes(bytearray([0x80, 19 << 3]))
                     + struct.pack("<I", 5) + block_header(0, 5) + b"hello",
                     SBZ_ERR_UNSUPPORTED, "frame 0: window 2^29 exceeds 2^29"),
-    "dictionary": (struct.pack("<I", ZSTD_MAGIC) + bytes([0x21, 0x00, 0x05])
+    "dictionary": (struct.pack("<I", ZSTD_MAGIC) + bytes(bytearray([0x21, 0x00, 0x05]))
                    + block_header(0, 5) + b"hello", SBZ_ERR_UNSUPPORTED,
                    "frame 0: dictionary"),
     "over-1GiB": (big_rle_frame() * 9, SBZ_ERR_LIMIT, "exceeds 1 GiB"),
@@ -217,7 +220,7 @@ def fcs_of(frame):
     single, flag = desc & 0x20, desc >> 6
     pos = 5 + (0 if single else 1) + {0: 0, 1: 1, 2: 2, 3: 4}[desc & 3]
     size = {0: 1 if single else 0, 1: 2, 2: 4, 3: 8}[flag]
-    v = int.from_bytes(frame[pos:pos + size], "little")
+    v = from_le(frame[pos:pos + size])
     return v + 256 if size == 2 else v
 
 

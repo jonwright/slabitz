@@ -10,6 +10,8 @@ Usage:
     run_lit_gpu_chain.py <lit.cubin>
 Env: LIT_N and LIT_SEED select the payload (defaults 541/1).
 """
+from __future__ import print_function, division
+
 import os
 import random
 import struct
@@ -20,6 +22,7 @@ from zstd_compat import zstd
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "tests"))
+from py23 import as_bytes  # noqa: E402
 
 from slabitz import zstd_frame, loader
 from kernels import cpu_ref_pcb, cpu_ref_ifs, cpu_ref_dhw, cpu_ref_dl
@@ -38,12 +41,12 @@ class Buf(ct.Structure):
 
 def make_payload(n=541, seed=1):
     random.seed(seed)
-    return (b"hello world " * 20 + b"\n" + bytes(random.randrange(32, 127) for _ in range(n - 200)))[:n]
+    return (b"hello world " * 20 + b"\n" + bytes(bytearray(random.randrange(32, 127) for _ in range(n - 200))))[:n]
 
 
 def pack_u8_bytes(dst):
     """Pack a byte sequence into a 4-byte-aligned uint32 array (little-endian)."""
-    padded = bytes(dst) + b"\x00" * ((-len(dst)) % 4)
+    padded = bytes(bytearray(dst)) + b"\x00" * ((-len(dst)) % 4)
     return struct.pack("%dI" % (len(padded) // 4), *[x for x in struct.unpack("%dI" % (len(padded) // 4), padded)])
 
 
@@ -60,10 +63,10 @@ def main():
     probs = r["fse_probs"][0:64]
     offs, size = r["huf_refs"][0][1]
     lit_streams = [lr[1] for lr in sorted(r["lit_refs"])]
-    print(f"block={n} B acc={acc} lit_streams={len(lit_streams)}")
+    print("block=%d B acc=%d lit_streams=%d" % (n, acc, len(lit_streams)))
 
     truth = run_oracle(comp, expected=payload)["LITS"][0]
-    print(f"oracle literals len={len(truth)}")
+    print("oracle literals len=%d" % len(truth))
 
     # CPU weights + Huffman table (validated refs)
     dtable = cpu_ref_ifs.ref_initfse_table(probs, info, 0, 0, 0, 1 << acc)
@@ -76,7 +79,7 @@ def main():
     bits_max, code_table_size, rank_index, rcp, cas = cpu_ref_dl.preinit_huffman_table(cw, ccount)
     huff_table = cpu_ref_dl.expand_huffman_table(bits_max, code_table_size, rank_index, cas)
     cpu_lits = cpu_ref_dl.decompress_huffman_literals(block, lit_streams, huff_table, bits_max)
-    print(f"CPU lit ref len={len(cpu_lits)}")
+    print("CPU lit ref len=%d" % len(cpu_lits))
 
     # ---- GPU setup ----
     data = bytearray(block)
@@ -88,7 +91,7 @@ def main():
     fn = drv.load(cubin).function("main_0")
 
     comp_m = loader.DeviceMemory(drv, len(data))
-    comp_m.from_host(bytes(data))
+    comp_m.from_host(bytes(bytearray(data)))
 
     lit_group_end = loader.DeviceMemory(drv, 4 * 2)        # StructuredBuffer<uint32>
     lit_group_end.from_host(struct.pack("2I", 4, 4))        # per-bt end; not read for htCount==1
@@ -114,7 +117,7 @@ def main():
     huflitid_to_litstream.from_host(struct.pack("2I", 0, len(lit_streams)))
 
     literals = loader.DeviceMemory(drv, MAX_LIT * 4)       # byte view + dword view share ptr
-    literals.from_host(bytes(MAX_LIT * 4))
+    literals.from_host(b"\x00" * (MAX_LIT * 4))
 
     huf_weights = loader.DeviceMemory(drv, 256 * 4)
     huf_weights.from_host(pack_u8_bytes(cw))
@@ -142,29 +145,33 @@ def main():
         ct.c_uint32(MAX_LIT * 4),      # litCapacity (literal bytes the buffer holds)
     ]
     kparams.check_args("InitHuffmanTableAndDecompressLiterals", args)
-    print("launching main_0...", flush=True)
+    print("launching main_0...")
+    sys.stdout.flush()
     # no dynamic shared memory: the kernel's LDS (1292 dwords) is static, as the
     # C library launches it (sbz_cuda.c passes 0)
     fn(grid=(1, 1, 1), block=(32, 1, 1), args=args, shared=0)
-    print("launched, synchronizing...", flush=True)
+    print("launched, synchronizing...")
+    sys.stdout.flush()
     drv.synchronize()
-    print("synced", flush=True)
+    print("synced")
+    sys.stdout.flush()
 
     raw = literals.to_host(MAX_LIT * 4)
     lit_byte_len = max(do_ + ds for (_, _, do_, ds) in lit_streams)
-    g_lits = bytes(raw[:lit_byte_len])
-    print(f"GPU literals len={lit_byte_len}")
+    g_lits = as_bytes(raw[:lit_byte_len])
+    print("GPU literals len=%d" % lit_byte_len)
 
     mism_g = [i for i in range(min(len(g_lits), len(truth))) if g_lits[i] != truth[i]]
     ok_g = (not mism_g) and len(g_lits) == len(truth)
-    print(f"{'PASS' if ok_g else 'FAIL'}: GPU literals vs oracle ({len(g_lits)} vs {len(truth)}, "
-          f"{len(mism_g)} mismatch)")
+    print("%s: GPU literals vs oracle (%d vs %d, %d mismatch)"
+          % ("PASS" if ok_g else "FAIL", len(g_lits), len(truth), len(mism_g)))
     if mism_g:
         print("  first (idx, gpu, oracle):", [(i, g_lits[i], truth[i]) for i in mism_g[:15]])
 
     mism_c = [i for i in range(min(len(cpu_lits), len(truth))) if cpu_lits[i] != truth[i]]
     ok_c = (not mism_c) and len(cpu_lits) == len(truth)
-    print(f"{'PASS' if ok_c else 'FAIL'}: CPU lit ref vs oracle ({len(mism_c)} mismatch)")
+    print("%s: CPU lit ref vs oracle (%d mismatch)"
+          % ("PASS" if ok_c else "FAIL", len(mism_c)))
 
     print("compared %d bytes" % (len(g_lits) if ok_g else 0))
     sys.exit(0 if (ok_g and ok_c and len(g_lits) > 0) else 1)

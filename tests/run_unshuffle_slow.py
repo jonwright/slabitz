@@ -8,12 +8,17 @@ a multiple of 32, and lengths that leave a raw tail.
 
 Usage: python3 tests/run_unshuffle_slow.py [build/unshuf/unshuf.cubin]
 """
+from __future__ import print_function, division
+
 import ctypes as ct
 import os
+import struct
 import sys
 
 import bitshuffle
 import numpy as np
+
+from py23 import default_rng  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
@@ -30,7 +35,7 @@ class Buf(ct.Structure):
 def case(drv, fn, dtype, n, block_bytes, seed):
     e = np.dtype(dtype).itemsize
     B = block_bytes // e
-    rng = np.random.default_rng(seed)
+    rng = default_rng(seed)
     a = rng.integers(0, 1 << min(8 * e, 62), n, dtype=np.uint64).astype(dtype)
     t = bitshuffle.bitshuffle(a, B).view(np.uint8)
     full, rem = n // B, n % B
@@ -57,7 +62,7 @@ def case(drv, fn, dtype, n, block_bytes, seed):
         kparams.check_args("BitUnshuffleSlow", args)
         fn(grid=(max(1, (full_elems + 255) // 256), 1, 1), block=(256, 1, 1), args=args)
     if last > 0:
-        tblog = (full_elems * e).to_bytes(4, "little") * 2
+        tblog = struct.pack("<I", full_elems * e) * 2
         dTbl2 = loader.DeviceMemory(drv, max(len(tblog), 4))
         dTbl2.from_host(tblog)
         args2 = [Buf(dIn.ptr, len(inp)), Buf(dOut.ptr, len(want)), Buf(dTbl2.ptr, 1),

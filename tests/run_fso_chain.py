@@ -5,6 +5,8 @@ Chain: decode sequences (cpu_ref_dsq) to get the DS offset-history-encoded offse
 FinaliseSequenceOffsets scalar logic (cpu_ref_fso), and compare the resolved real byte offsets to
 the oracle's `OFFS` hook (zstd compute_offset value per sequence).
 """
+from __future__ import print_function, division
+
 import os
 import random
 import sys
@@ -32,7 +34,7 @@ def make_payload(n=541, seed=1):
         random.seed(seed)
         return " ".join(random.choice(words) for _ in range(int(n) if n > 10000 else 12000)).encode()
     random.seed(seed)
-    return (b"hello world " * 20 + b"\n" + bytes(random.randrange(32, 127) for _ in range(n - 200)))[:n]
+    return (b"hello world " * 20 + b"\n" + bytes(bytearray(random.randrange(32, 127) for _ in range(n - 200))))[:n]
 
 
 def decode_block(payload):
@@ -104,9 +106,9 @@ def main():
         if resolved[i] != truth[i]:
             mism += 1
             if mism <= 5:
-                print(f"  seq {i}: res={resolved[i]} oracle={truth[i]} folded={folded[i]}")
+                print("  seq %d: res=%d oracle=%d folded=%d" % (i, resolved[i], truth[i], folded[i]))
     ok = mism == 0 and len(resolved) == len(truth)
-    print(f"{'PASS' if ok else 'FAIL'}: FinaliseSequenceOffsets ({num_seqs} seqs, {mism} mismatch)")
+    print("%s: FinaliseSequenceOffsets (%d seqs, %d mismatch)" % ("PASS" if ok else "FAIL", num_seqs, mism))
     print("compared %d sequence offsets" % (num_seqs if ok else 0))
     return 0 if ok and num_seqs > 0 else 1
 

@@ -14,6 +14,8 @@ blocks sharing output words, blocks spanning several 256-word iterations.
 Usage:
     PYTHONPATH=$PWD python3 tests/run_memsetmemcpy_chain.py [build/mmcpy/mmcpy.cubin]
 """
+from __future__ import print_function, division
+
 import ctypes as ct
 import os
 import random
@@ -36,7 +38,7 @@ class Buf(ct.Structure):
 def upload(drv, data, keep):
     n = max(4, (len(data) + 3) & ~3)
     m = loader.DeviceMemory(drv, n)
-    m.from_host(bytes(data) + bytes(n - len(data)))
+    m.from_host(data + b"\0" * (n - len(data)))
     keep.append(m)
     return m
 
@@ -46,13 +48,13 @@ def run_gpu(drv, fn, comp, dest_offs, refs, gidx, flags, out_bytes, nblocks):
     counters = [0] * 22
     counters[13 if flags else 14] = nblocks
     cntM = upload(drv, struct.pack("22I", *counters), keep)
-    cdM = upload(drv, comp + bytes(4), keep)
+    cdM = upload(drv, comp + b"\0" * 4, keep)
     dM = upload(drv, struct.pack("%dI" % len(dest_offs), *dest_offs), keep)
     rM = upload(drv, b"".join(struct.pack("II", o, s) for o, s in refs), keep)
     gM = upload(drv, struct.pack("%dI" % len(gidx), *gidx), keep)
     padded = (out_bytes + 3) & ~3
     outM = loader.DeviceMemory(drv, padded)
-    outM.from_host(bytes([SENTINEL]) * padded)
+    outM.from_host(bytes(bytearray([SENTINEL])) * padded)
     args = [
         Buf(cntM.ptr, 22), Buf(cdM.ptr, (len(comp) + 4 + 3) // 4),
         Buf(dM.ptr, len(dest_offs)), Buf(rM.ptr, len(refs)), Buf(gM.ptr, len(gidx)),
@@ -73,14 +75,14 @@ def expected(comp, dest_offs, refs, gidx, flags, out_bytes):
         for k in range(size):
             out[d + k] = comp[offs + k] if flags else (offs & 0xFF)
         n += size
-    return bytes(out), n
+    return bytes(bytearray(out)), n
 
 
 def make_case(rng, flags, sizes, comp_len=70000, gap_max=0, start=0):
     """Blocks packed back to back (gap_max=0 => adjacent, sharing words) in a random
     global order; refs/prefix order is independent of destination order."""
     comp_len = max(comp_len, max(sizes) + 1000)
-    comp = bytes(rng.randrange(256) for _ in range(comp_len))
+    comp = bytes(bytearray(rng.randrange(256) for _ in range(comp_len)))
     nb = len(sizes)
     pos = start
     dests = []
@@ -131,8 +133,8 @@ def main():
         status = "PASS" if not mism and compared > 0 else "FAIL"
         if status == "FAIL":
             ok = False
-        print(f"{status}: {name} ({len(sizes)} blocks, {compared} bytes written, "
-              f"{len(cpu)} bytes checked, {len(mism)} mismatch)")
+        print("%s: %s (%d blocks, %d bytes written, %d bytes checked, %d mismatch)"
+              % (status, name, len(sizes), compared, len(cpu), len(mism)))
         if mism:
             j = mism[0]
             print("   first mismatches at", mism[:8], "gpu %02x cpu %02x" % (gpu[j], cpu[j]))

@@ -9,12 +9,16 @@ set back untransposed, and checks the in/out byte offsets too.
 
 Usage: python3 tests/run_unshuffle_warp.py [build/unshufw/unshufw.cubin]
 """
+from __future__ import print_function, division
+
 import ctypes as ct
 import os
 import sys
 
 import bitshuffle
 import numpy as np
+
+from py23 import default_rng  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
@@ -35,7 +39,7 @@ def case(drv, fn, dtype, nfull, B, in_off, out_off, seed):
     e = np.dtype(dtype).itemsize
     block_bytes = B * e
     n = nfull * B
-    rng = np.random.default_rng(seed)
+    rng = default_rng(seed)
     a = rng.integers(0, 1 << min(8 * e, 62), n, dtype=np.uint64).astype(dtype)
     t = bitshuffle.bitshuffle(a, B).view(np.uint8)
     body = n * e
@@ -48,7 +52,7 @@ def case(drv, fn, dtype, nfull, B, in_off, out_off, seed):
     inbuf = bytearray(in_off) + inp
     outbuf = bytearray(body + out_off)
     dIn = loader.DeviceMemory(drv, max(len(inbuf), 4))
-    dIn.from_host(bytes(inbuf))
+    dIn.from_host(bytes(bytearray(inbuf)))
     dOut = loader.DeviceMemory(drv, max(len(outbuf), 4))
     dOut.from_host(b"\0" * dOut.size)
     block_bytes = B * e

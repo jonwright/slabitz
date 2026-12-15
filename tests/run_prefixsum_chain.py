@@ -9,6 +9,8 @@ waves (n a multiple of 32) for both exclusive and inclusive output.
 Usage:
     PYTHONPATH=$PWD python3 tests/run_prefixsum_chain.py build/ps/ps.cubin
 """
+from __future__ import print_function, division
+
 import ctypes as ct
 import random
 import struct
@@ -30,7 +32,7 @@ class Buf(ct.Structure):
 
 def dm(drv, src):
     m = loader.DeviceMemory(drv, len(src) * 4)
-    m.from_host(struct.pack(f"{len(src)}I", *src))
+    m.from_host(struct.pack("%dI" % len(src), *src))
     return m
 
 
@@ -56,7 +58,7 @@ def run_gpu(drv, fn, counts, inclusive):
     kparams.check_args("PrefixSum", args)
     fn(grid=(nb, 1, 1), block=(BLOCK, 1, 1), args=args)
     drv.synchronize()
-    return list(struct.unpack(f"{n}I", idM.to_host(n * 4)))
+    return list(struct.unpack("%dI" % n, idM.to_host(n * 4)))
 
 
 def main():
@@ -68,7 +70,7 @@ def main():
     for n in (32, 64, 96, 128):
         for inclusive in (0, 1):
             counts = [random.randrange(1, 5) for _ in range(n)]
-            cases.append((f"n={n} inclusive={inclusive}", counts, inclusive))
+            cases.append(("n=%d inclusive=%d" % (n, inclusive), counts, inclusive))
 
     all_ok = True
     compared = 0
@@ -76,7 +78,7 @@ def main():
         cpu = cpu_ref(counts, inclusive)
         gpu = run_gpu(drv, fn, counts, inclusive)
         bad = [(j, gpu[j], cpu[j]) for j in range(len(cpu)) if gpu[j] != cpu[j]]
-        print(f"  {name}: {'PASS' if not bad else 'FAIL'} ({len(bad)} mismatch)")
+        print("  %s: %s (%d mismatch)" % (name, "PASS" if not bad else "FAIL", len(bad)))
         if bad:
             print("    first few:", bad[:6])
         all_ok &= (not bad)

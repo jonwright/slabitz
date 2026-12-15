@@ -9,6 +9,8 @@ blocks (Seq_Streams a multiple of 32).
 Usage:
     PYTHONPATH=$PWD python3 tests/run_pso_chain.py build/pso/pso.cubin
 """
+from __future__ import print_function, division
+
 import ctypes as ct
 import struct
 import os
@@ -31,7 +33,7 @@ class Buf(ct.Structure):
 
 def dm(drv, src):
     m = loader.DeviceMemory(drv, len(src) * 4)
-    m.from_host(struct.pack(f"{len(src)}I", *src))
+    m.from_host(struct.pack("%dI" % len(src), *src))
     return m
 
 
@@ -56,9 +58,9 @@ def run_gpu(drv, fn, fin1, fin2, fin3, seq_to_block, per_frame_blocks, per_frame
     kparams.check_args("PrefixSequenceOffsets", args)
     fn(grid=(nb, 1, 1), block=(BLOCK, 1, 1), args=args)
     drv.synchronize()
-    return (list(struct.unpack(f"{n}I", f1M.to_host(n * 4))),
-            list(struct.unpack(f"{n}I", f2M.to_host(n * 4))),
-            list(struct.unpack(f"{n}I", f3M.to_host(n * 4))))
+    return (list(struct.unpack("%dI" % n, f1M.to_host(n * 4))),
+            list(struct.unpack("%dI" % n, f2M.to_host(n * 4))),
+            list(struct.unpack("%dI" % n, f3M.to_host(n * 4))))
 
 
 compared = 0
@@ -73,7 +75,7 @@ def check(name, f1, f2, f3, seq_to_block, per_frame_blocks, per_frame_min, frame
     g1, g2, g3 = run_gpu(drv, fn, f1, f2, f3, seq_to_block, per_frame_blocks, per_frame_min, seq_streams, frame_count)
     bad = [(j, (g1[j], g2[j], g3[j]), (c1[j], c2[j], c3[j])) for j in range(len(f1))
            if (g1[j], g2[j], g3[j]) != (c1[j], c2[j], c3[j])]
-    print(f"  {name}: {'PASS' if not bad else 'FAIL'} ({len(bad)} mismatch)")
+    print("  %s: %s (%d mismatch)" % (name, "PASS" if not bad else "FAIL", len(bad)))
     if bad:
         print("    first few:", bad[:6])
     return not bad

@@ -19,6 +19,8 @@ Checked, every output byte-exact:
   - all committed pac zstd fixtures (data/pac/) vs SHA-256 hashes;
   - the two real zstd files (first 16 frames), if readable (or required).
 """
+from __future__ import print_function, division
+
 import ctypes as ct
 import hashlib
 import json
@@ -29,6 +31,7 @@ import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "tests"))
+from py23 import temp_dir, as_bytes  # noqa: E402
 from run_bshuf_chain import (load, read_buf, make_h5, Span, KDIR, find_chunked,  # noqa: E402
                              SBZ_ERR_CORRUPT, data_required)
 
@@ -69,8 +72,8 @@ def main():
     if not dc:
         print("FAIL create: %s" % err.value.decode())
         return 1
-    bad = 0
-    compared = 0
+    bad = [0]
+    compared = [0]
 
     def stats():
         v = [ct.c_uint32() for _ in range(4)]
@@ -79,7 +82,6 @@ def main():
 
     def run(name, raws, want, e, chunk_bytes, block_bytes, expect_rc=0, expect_replay=0,
             wipe_host=False, check_exact_inc=False):
-        nonlocal bad, compared
         src = b"".join(raws)
         offs = [0]
         for r in raws:
@@ -114,15 +116,15 @@ def main():
         if rc == 0:
             got = read_buf(lib, dc, "BshufOutput")[:len(want)]
             ok = ok and got == want and len(want) > 0
-            compared += len(want)
+            compared[0] += len(want)
             detail += ", %d B %s" % (len(want), "match" if got == want else "DIFFER")
         else:
             detail += ": " + lib.sbz_dctx_error(dc).decode()
         cu.cuMemFree_v2(d.value)
-        bad += not ok
+        bad[0] += not ok
         print("%s %s: %s" % ("ok  " if ok else "FAIL", name, detail))
 
-    with tempfile.TemporaryDirectory(dir=os.path.join(ROOT, "build")) as td:
+    with temp_dir(dir=os.path.join(ROOT, "build")) as td:
         cases = [("u16 8k tails", "uint16", 300003, 0),
                  ("u32 248k", "uint32", 150000, 248 * 1024 // 4),
                  ("u64 8k tails", "uint64", 50005, 0),
@@ -161,7 +163,7 @@ def main():
                 # a corrupt chunk: the first block record says more bytes than the chunk has
                 bad_raw = bytearray(raws[2])
                 bad_raw[12:16] = struct.pack(">I", len(bad_raw))
-                run("u16 8k, corrupt chunk 2", raws[:2] + [bytes(bad_raw)] + raws[3:], want, e,
+                run("u16 8k, corrupt chunk 2", raws[:2] + [bytes(bytearray(bad_raw))] + raws[3:], want, e,
                     n * e, block, expect_rc=SBZ_ERR_CORRUPT, expect_replay=1)
                 run("u16 8k, again after the error", raws, want, e, n * e, block)
 
@@ -210,9 +212,9 @@ def main():
                 if hashlib.sha256(got[off:off + nb]).hexdigest() != frm["sha256"]:
                     ok = False
                 off += nb
-            compared += tot
+            compared[0] += tot
         cu.cuMemFree_v2(d.value)
-        bad += not ok
+        bad[0] += not ok
         print("%s pac/%s: rc=%d, replays=%d, %d B" % ("ok  " if ok else "FAIL", stem, rc, nrep, tot))
 
     # Real zstd files (silicon, CeO2)
@@ -220,13 +222,13 @@ def main():
     for name in ("silicon_u16_zstd2_256k.h5", "ceo2_u32_zstd2_256k.h5"):
         path = os.path.join(examples, name)
         if not os.path.exists(path):
-            bad += data_required(path)
+            bad[0] += data_required(path)
             continue
         import h5py
         import hdf5plugin  # noqa: F401
         with h5py.File(path, "r") as f:
             ds = find_chunked(f)
-            raws = [bytes(ds.id.read_direct_chunk((i, 0, 0))[1]) for i in range(16)]
+            raws = [as_bytes(ds.id.read_direct_chunk((i, 0, 0))[1]) for i in range(16)]
             want = ds[:16].tobytes()
             e = ds.dtype.itemsize
             fb = ds.shape[1] * ds.shape[2] * e
@@ -234,8 +236,8 @@ def main():
         run(os.path.basename(path), raws, want, e, fb, block)
 
     lib.sbz_dctx_destroy(dc)
-    ok = bad == 0 and compared > 0
-    print("%s: %d B compared, %d failed" % ("PASS" if ok else "FAIL", compared, bad))
+    ok = bad[0] == 0 and compared[0] > 0
+    print("%s: %d B compared, %d failed" % ("PASS" if ok else "FAIL", compared[0], bad[0]))
     return 0 if ok else 1
 
 

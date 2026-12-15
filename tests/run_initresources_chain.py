@@ -8,6 +8,8 @@ default-prob copies) and compares full buffers to kernels/cpu_ref_initresources.
 Usage:
     PYTHONPATH=$PWD python3 tests/run_initresources_chain.py build/ir/ir.cubin
 """
+from __future__ import print_function, division
+
 import ctypes as ct
 import struct
 import os
@@ -34,12 +36,12 @@ class Buf(ct.Structure):
 
 def dm(drv, src, nbytes=4):
     m = loader.DeviceMemory(drv, len(src) * nbytes)
-    m.from_host(struct.pack(f'{len(src)}' + ('Q' if nbytes == 8 else 'I'), *src))
+    m.from_host(struct.pack('%d' % len(src) + ('Q' if nbytes == 8 else 'I'), *src))
     return m
 
 
 def to_host(m, count):
-    return list(struct.unpack(f'{count}I', m.to_host(count * 4)))
+    return list(struct.unpack('%dI' % count, m.to_host(count * 4)))
 
 
 def run_gpu(drv, fn, stage, counters, fse_probs_default, fse_infos, fse_elems, fse_probs):
@@ -66,7 +68,7 @@ def check(name, cpu, gpu):
     global compared
     compared += len(cpu)
     bad = [(j, gpu[j], cpu[j]) for j in range(len(cpu)) if gpu[j] != cpu[j]]
-    print(f"  {name}: {'PASS' if not bad else 'FAIL'} ({len(bad)} mismatch)")
+    print("  %s: %s (%d mismatch)" % (name, "PASS" if not bad else "FAIL", len(bad)))
     if bad:
         print("    first few:", bad[:5])
     return not bad
@@ -88,7 +90,7 @@ def main():
 
     all_ok = True
     for stage in (0, 1):
-        print(f"stage {stage}:")
+        print("stage %d:" % stage)
         c0, i0, e0, p0 = ref_init_resources(counters, default, fse_infos, fse_elems, fse_probs, stage)
         cg, ig, eg, pg = run_gpu(drv, fn, stage, counters, default, fse_infos, fse_elems, fse_probs)
         all_ok &= check("counters", c0, cg)

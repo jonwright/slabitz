@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """T14: Python package `slabitz` test suite."""
+from __future__ import print_function, division
 
 import ctypes
 import glob
@@ -19,6 +20,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "tests"))
+from py23 import perf_counter, default_rng, as_bytes  # noqa: E402
 
 import slabitz  # noqa: E402
 try:
@@ -72,7 +74,7 @@ def _read_real_chunks(fname, limit):
         raw_chunks = []
         for i in range(n):
             _, buf = ds.id.read_direct_chunk((i,) + (0,) * (ds.ndim - 1))
-            raw_chunks.append(bytes(buf))
+            raw_chunks.append(as_bytes(buf))
     return raw_chunks, dtype, frame_shape, ref
 
 
@@ -229,7 +231,7 @@ def test_corrupt_and_unsupported():
     # Corrupt middle chunk (index 1) while keeping 0 and 2 intact
     bad_chunk = bytearray(chunks[1])
     bad_chunk[16:] = b"\xff" * (len(bad_chunk) - 16)
-    mixed = [chunks[0], bytes(bad_chunk), chunks[2]]
+    mixed = [chunks[0], bytes(bytearray(bad_chunk)), chunks[2]]
 
     with slabitz.Decoder(device=0) as dec:
         out, err = dec.decode(mixed, slabitz.ZSTD, dt, (npix,))
@@ -305,12 +307,12 @@ def test_non_blocking_driver():
         dec.decode_device(d_src, offs, lens, d_out, codec=slabitz.ZSTD, geom=geom, err=d_err, stream=stream)
         dec.wait()
 
-        t0 = time.perf_counter()
+        t0 = perf_counter()
         dec.decode_device(d_src, offs, lens, d_out, codec=slabitz.ZSTD, geom=geom, err=d_err, stream=stream)
         q_rc = cuStreamQuery(stream.handle)
-        t_host = time.perf_counter() - t0
+        t_host = perf_counter() - t0
         dec.wait()
-        t_total = time.perf_counter() - t0
+        t_total = perf_counter() - t0
 
         assert q_rc == 600, "expected CUDA_ERROR_NOT_READY (600) after 16-frame decode_device, got %d" % q_rc
         assert t_host < 0.25 * t_total, "host %.3f ms not << total %.3f ms" % (t_host * 1e3, t_total * 1e3)
@@ -395,7 +397,7 @@ def test_corrupt_zstd_256k_batch_preserves_last_chunk():
                 bad[16:20] = b"\x00\x00\x00\x00"
             else:
                 bad[12:16] = struct.pack(">I", len(bad))
-            mixed = [chunks[0], bytes(bad), chunks[2], chunks[3]]
+            mixed = [chunks[0], bytes(bytearray(bad)), chunks[2], chunks[3]]
             blob, offs, lens = _pack_chunks(mixed)
 
             with slabitz.Decoder(device=0) as dec:
@@ -430,7 +432,7 @@ def _h5_decode_chunk(chunk_bytes, shape, dtype, codec, block_bytes):
 
 @pytest.mark.gpu
 def test_encode_python_api():
-    rng = np.random.default_rng(1902)
+    rng = default_rng(1902)
     with slabitz.Decoder(device=0) as dec:
         # Independent hdf5plugin decode for single/batch, tails, constant, incompressible
         for cname, blk in ((slabitz.LZ4, 8192), (slabitz.ZSTD, 8192)):
@@ -502,7 +504,7 @@ def test_python_stream_and_validation():
                 assert hashlib.sha256(arr[i].tobytes()).hexdigest() == want_sha
 
         # CF-06.5: CAI v3 stream sync across distinct streams
-        rng = np.random.default_rng(1906)
+        rng = default_rng(1906)
         fr = rng.integers(0, 500, size=(8192,), dtype=np.uint16)
         s_prod = drv.Stream()
         s_cons = drv.Stream()

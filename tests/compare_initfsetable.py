@@ -7,6 +7,7 @@ and diffs the valid DTable region element-by-element.
 Usage:
     python3 tests/compare_initfsetable.py [build/ifs/ifs.cubin]
 """
+from __future__ import print_function, division
 
 import ctypes as ct
 import struct
@@ -38,7 +39,7 @@ def run_gpu(drv, fn, probs, fse_info, table_start_index, group_id,
 
     # DS FseProbs is bound to the shader as Buffer<int32> on GPU (ZSTDGPU_*_TYPED_BUFFER maps
     # StorageType only on CPU); the shader indexes it by int32 element. Pass probs as dwords.
-    pbytes = struct.pack(f"{n_probs}i", *probs)
+    pbytes = struct.pack("%di" % n_probs, *probs)
     probsM = loader.DeviceMemory(drv, max(len(pbytes), 4))
     outM = loader.DeviceMemory(drv, N * 4)
     infosM = loader.DeviceMemory(drv, 1024 * 4)
@@ -49,7 +50,7 @@ def run_gpu(drv, fn, probs, fse_info, table_start_index, group_id,
     infosM.from_host(struct.pack("1024i", *infos))
     cntM.from_host(struct.pack("16i", *counters))
     dargM.from_host(struct.pack("16i", *dargs))
-    outM.from_host(struct.pack(f"{N}i", *([-12345678] * N)))
+    outM.from_host(struct.pack("%di" % N, *([-12345678] * N)))
 
     args = [
         Buf(probsM.ptr, n_probs),
@@ -67,7 +68,7 @@ def run_gpu(drv, fn, probs, fse_info, table_start_index, group_id,
     kparams.check_args("InitFseTable", args)
     fn(grid=(group_id + 1, 1, 1), block=(128, 1, 1), args=args, shared=3212)
     drv.synchronize()
-    return list(struct.unpack(f"{N}i", outM.to_host(N * 4)))
+    return list(struct.unpack("%di" % N, outM.to_host(N * 4)))
 
 
 def main():
@@ -99,7 +100,7 @@ def main():
         status = "PASS" if not mism else "FAIL"
         if mism:
             ok = False
-        print(f"{status}: {name} ({n} elems, {len(mism)} mismatch)")
+        print("%s: %s (%d elems, %d mismatch)" % (status, name, n, len(mism)))
         if mism:
             print("   first 10:", mism[:10])
             print("   gpu[:10]:", gpu[:10])

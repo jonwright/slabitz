@@ -35,6 +35,8 @@ continued -- the decoder is not fixed here.
 
 Usage:  timeout 600 python3 tests/run_features.py
 """
+from __future__ import print_function, division
+
 import ctypes as ct
 import os
 import struct
@@ -45,6 +47,7 @@ from zstd_compat import zstd
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "tests"))
+from py23 import from_le, to_le, as_bytes, makedirs, default_rng  # noqa: E402
 from tools.edu_oracle import run_oracle
 
 LIB = os.path.join(ROOT, "build", "libslabitz.so")
@@ -184,7 +187,7 @@ def parse_frame_header(frame):
         if fcs_size == 8:
             fcs_value = struct.unpack_from("<Q", frame, pos)[0]
         else:
-            fcs_value = int.from_bytes(frame[pos:pos + fcs_size], "little")
+            fcs_value = from_le(frame[pos:pos + fcs_size])
             if fcs_size == 2:
                 fcs_value += 256
         pos += fcs_size
@@ -214,7 +217,7 @@ def classify_stream(buf):
         pos = orig + info["header_end"]
         block_types = []
         while True:
-            bh = int.from_bytes(buf[pos:pos + 3], "little")
+            bh = from_le(buf[pos:pos + 3])
             last = bh & 1
             btype = (bh >> 1) & 3
             bsize = (bh >> 3) & 0x3FFFFF
@@ -314,7 +317,7 @@ class BitWriter:
             self.pos += 8 - (self.pos % 8)
 
     def tobytes(self):
-        return bytes(self.b)
+        return bytes(bytearray(self.b))
 
 
 def frame_header(content_size=None, single=True, fcs_flag=None, checksum=False,
@@ -343,15 +346,15 @@ def frame_header(content_size=None, single=True, fcs_flag=None, checksum=False,
         # an explicit single-segment flag may still request a given fcs_flag
         pass
     desc |= (fcs_flag << 6)
-    out = struct.pack("<I", ZSTD_MAGIC) + bytes([desc])
+    out = struct.pack("<I", ZSTD_MAGIC) + bytes(bytearray([desc]))
     if not single:
-        out += bytes([window_desc if window_desc is not None else 0])
+        out += bytes(bytearray([window_desc if window_desc is not None else 0]))
     if dict_flag:
         nb = {1: 1, 2: 2, 3: 4}[dict_flag]
-        out += (dict_val & ((1 << (8 * nb)) - 1)).to_bytes(nb, "little")
+        out += to_le(dict_val & ((1 << (8 * nb)) - 1), nb)
     if single or fcs_flag:
         if fcs_flag == 0:
-            out += bytes([content_size & 0xFF])
+            out += bytes(bytearray([content_size & 0xFF]))
         elif fcs_flag == 1:
             out += struct.pack("<H", (content_size - 256) & 0xFFFF)
         elif fcs_flag == 2:
@@ -362,7 +365,7 @@ def frame_header(content_size=None, single=True, fcs_flag=None, checksum=False,
 
 
 def block_header(bsize, btype, last=True):
-    return ((1 if last else 0) | (btype << 1) | (bsize << 3)).to_bytes(3, "little")
+    return to_le((1 if last else 0) | (btype << 1) | (bsize << 3), 3)
 
 
 def zstd_frame(content, block_bodies, single=True, fcs_flag=None, checksum=False,
@@ -391,7 +394,7 @@ def rle_literals(symbol, size, sf=1):
     else:
         bw.write(size, 20)
     bw.align()
-    return bw.tobytes() + bytes([symbol & 0xFF])
+    return bw.tobytes() + bytes(bytearray([symbol & 0xFF]))
 
 
 def raw_literals(data, sf=None):
@@ -409,7 +412,7 @@ def raw_literals(data, sf=None):
     else:
         bw.write(n, 20)
     bw.align()
-    return bw.tobytes() + bytes(data)
+    return bw.tobytes() + bytes(bytearray(data))
 
 
 def skippable_frame(payload, magic_offset=0):
@@ -445,53 +448,53 @@ def make_libzstd_corpus():
     trng = random.Random(7)
     for _ in range(3):          # token3's base would consume draws 0..2
         trng.getrandbits(8)
-    token4_base = bytes(trng.getrandbits(8) for _ in range(4))   # draws 3..6
-    token4 = b"".join(token4_base + bytes([i & 0xFF])
+    token4_base = bytes(bytearray(trng.getrandbits(8) for _ in range(4)))   # draws 3..6
+    token4 = b"".join(token4_base + bytes(bytearray([i & 0xFF]))
                       for i in range(30000 // 5))
-    token8_base = bytes(trng.getrandbits(8) for _ in range(8))   # draws 7..14
-    token8 = b"".join(token8_base + bytes([i & 0xFF])
+    token8_base = bytes(bytearray(trng.getrandbits(8) for _ in range(8)))   # draws 7..14
+    token8 = b"".join(token8_base + bytes(bytearray([i & 0xFF]))
                       for i in range(30000 // 9))
 
     datasets = {
         "text": (b"The quick brown fox jumps over the lazy dog. " * 2000),
-        "random": (bytes(rng.getrandbits(8) for _ in range(20000))),
-        "zeros": (bytes(30000)),
-        "runs": (bytes([7]) * 30000),
-        "u16": (np.random.default_rng(1).poisson(3, 40000)
+        "random": (bytes(bytearray(rng.getrandbits(8) for _ in range(20000)))),
+        "zeros": (b"\x00" * 30000),
+        "runs": (bytes(bytearray([7])) * 30000),
+        "u16": (default_rng(1).poisson(3, 40000)
                 .astype(np.uint16).tobytes()),
-        "u32": (np.random.default_rng(2).poisson(5, 40000)
+        "u32": (default_rng(2).poisson(5, 40000)
                 .astype(np.uint32).tobytes()),
         # low-entropy literal-heavy data: this is what drives the RLE and repeat
         # LL/OF/ML table modes, the 1-stream compressed literals, and the
         # size_format 3 literals (from probe8).
-        "skew0": (np.random.default_rng(3)
+        "skew0": (default_rng(3)
                   .choice(np.array([65, 66, 67, 68]),
                           size=300, p=[0.85, 0.1, 0.03, 0.02])
                   .astype(np.uint8).tobytes()),
-        "skew1": (np.random.default_rng(4)
+        "skew1": (default_rng(4)
                   .choice(np.array([65, 66]),
                           size=900, p=[0.9, 0.1])
                   .astype(np.uint8).tobytes()),
-        "skew2": (np.random.default_rng(5)
+        "skew2": (default_rng(5)
                   .choice(np.array([65, 66, 67]),
                           size=2000, p=[0.8, 0.12, 0.08])
                   .astype(np.uint8).tobytes()),
-        "skew3": (np.random.default_rng(6)
+        "skew3": (default_rng(6)
                   .choice(np.array([65, 66, 67, 68]),
                           size=30000, p=[0.85, 0.1, 0.03, 0.02])
                   .astype(np.uint8).tobytes()),
         # mostly-literals, low-diversity: compressible but literal-heavy
-        "litmix": (bytes([65]) * 15000 + bytes([66]) * 15000),
+        "litmix": (bytes(bytearray([65])) * 15000 + bytes(bytearray([66])) * 15000),
         "token4": token4,
         "token8": token8,
         # detector-like u16/u32 images (Poisson noise) - these drive the
         # treeless literals, the 1-stream treeless (sf 0) and the repeat LL/OF
         # table modes (from probe12).
-        "img1": (np.random.default_rng(1).poisson(3, 200000)
+        "img1": (default_rng(1).poisson(3, 200000)
                  .astype(np.uint16).tobytes()),
-        "img2": (np.random.default_rng(1).poisson(5, 200000)
+        "img2": (default_rng(1).poisson(5, 200000)
                  .astype(np.uint32).tobytes()),
-        "img3": (np.random.default_rng(2).poisson(3, 80000)
+        "img3": (default_rng(2).poisson(3, 80000)
                  .astype(np.uint16).tobytes()),
     }
     # columnar detector-like rows -> many same-offset matches (RLE offset table)
@@ -541,13 +544,13 @@ def make_handbuilt_corpus():
     for sf, size in ((1, 500), (3, 50000)):
         lit = rle_literals(0x42, size, sf=sf)
         add("hand-rle-literals-sf%d" % sf,
-            zstd_frame(bytes([0x42]) * size, [(2, zero_seq_block(lit))]))
+            zstd_frame(bytes(bytearray([0x42])) * size, [(2, zero_seq_block(lit))]))
 
     # ---- RLE frame block (block type 1): the block header size is the
     #      REGENERATED size; the single body byte is the repeat symbol. ----
     rle_size = 300
     fr = frame_header(rle_size, single=True) \
-        + block_header(rle_size, 1, last=True) + bytes([ord("B")])
+        + block_header(rle_size, 1, last=True) + bytes(bytearray([ord("B")]))
     add("hand-rle-frame-block", fr)
 
     # ---- raw frame block (block type 0) ----
@@ -685,7 +688,7 @@ def main():
     libzstd_expected_concat = bytearray()
     base = 0
 
-    os.makedirs(BUGS, exist_ok=True)
+    makedirs(BUGS)
 
     # ---- per-entry pass: one fresh context per entry (a GPU fault still stops
     #      the run, see CURRENT).  Matrix cells are bumped ONLY after a
@@ -837,9 +840,9 @@ def main():
             dc = make_dctx(lib)
             try:
                 rc, got = decompress_frames(lib, dc,
-                                            bytes(frame_bytes_concat),
+                                            as_bytes(frame_bytes_concat),
                                             frame_spans)
-                want_concat = bytes(libzstd_expected_concat)
+                want_concat = as_bytes(libzstd_expected_concat)
                 if rc == 0 and got[:len(want_concat)] == want_concat:
                     compared_frames += len(want_concat)
                 else:
@@ -906,7 +909,7 @@ def reproducer_path(name, data):
     """Write a minimal reproducer for an xfail and return its path."""
     fn = os.path.join(BUGS, name.replace("/", "_") + ".zst")
     try:
-        os.makedirs(BUGS, exist_ok=True)
+        makedirs(BUGS)
         with open(fn, "wb") as f:
             f.write(data)
     except OSError:

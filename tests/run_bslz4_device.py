@@ -13,6 +13,8 @@ kernel walks the block records on the device. Checked, every output vs h5py:
   - a corrupt chunk (a block record past the end): SBZ_ERR_CORRUPT after the
     replay, and the context works afterwards.
 """
+from __future__ import print_function, division
+
 import ctypes as ct
 import os
 import struct
@@ -21,6 +23,7 @@ import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "tests"))
+from py23 import temp_dir, as_bytes  # noqa: E402
 from run_bslz4_chain import (load, read_buf, make_h5, Span, KDIR, find_chunked,  # noqa: E402
                              SBZ_ERR_CORRUPT)
 
@@ -61,8 +64,8 @@ def main():
     if not dc:
         print("FAIL create: %s" % err.value.decode())
         return 1
-    bad = 0
-    compared = 0
+    bad = [0]
+    compared = [0]
 
     def replays():
         r = ct.c_uint32()
@@ -70,7 +73,6 @@ def main():
         return r.value
 
     def run(name, raws, want, e, chunk_bytes, block_bytes, expect_rc=0, expect_replay=0):
-        nonlocal bad, compared
         src = b"".join(raws)
         offs = [0]
         for r in raws:
@@ -96,15 +98,15 @@ def main():
         if rc == 0:
             got = read_buf(lib, dc, "BshufOutput")[:len(want)]
             ok = ok and got == want and len(want) > 0
-            compared += len(want)
+            compared[0] += len(want)
             detail += ", %d B %s" % (len(want), "match" if got == want else "DIFFER")
         else:
             detail += ": " + lib.sbz_dctx_error(dc).decode()
         cu.cuMemFree_v2(d.value)
-        bad += not ok
+        bad[0] += not ok
         print("%s %s: %s" % ("ok  " if ok else "FAIL", name, detail))
 
-    with tempfile.TemporaryDirectory(dir=os.path.join(ROOT, "build")) as td:
+    with temp_dir(dir=os.path.join(ROOT, "build")) as td:
         cases = [("u16 8k tails", "uint16", 300003, 0),
                  ("u32 248k", "uint32", 150000, 248 * 1024 // 4),
                  ("u64 8k tails", "uint64", 50005, 0),
@@ -127,7 +129,7 @@ def main():
                 # a corrupt chunk: the first block record says more bytes than the chunk has
                 bad_raw = bytearray(raws[2])
                 bad_raw[12:16] = struct.pack(">I", len(bad_raw))
-                run("u16 8k, corrupt chunk 2", raws[:2] + [bytes(bad_raw)] + raws[3:], want, e,
+                run("u16 8k, corrupt chunk 2", raws[:2] + [bytes(bytearray(bad_raw))] + raws[3:], want, e,
                     n * e, block, expect_rc=SBZ_ERR_CORRUPT, expect_replay=1)
                 run("u16 8k, again after the error", raws, want, e, n * e, block)
 
@@ -144,7 +146,7 @@ def main():
         import hdf5plugin  # noqa: F401
         with h5py.File(path, "r") as f:
             ds = find_chunked(f)
-            raws = [bytes(ds.id.read_direct_chunk((i, 0, 0))[1]) for i in range(16)]
+            raws = [as_bytes(ds.id.read_direct_chunk((i, 0, 0))[1]) for i in range(16)]
             want = ds[:16].tobytes()
             e = ds.dtype.itemsize
             fb = ds.shape[1] * ds.shape[2] * e
@@ -152,8 +154,8 @@ def main():
         run(os.path.basename(path), raws, want, e, fb, block)
 
     lib.sbz_dctx_destroy(dc)
-    ok = bad == 0 and compared > 0
-    print("%s: %d B compared, %d failed" % ("PASS" if ok else "FAIL", compared, bad))
+    ok = bad[0] == 0 and compared[0] > 0
+    print("%s: %d B compared, %d failed" % ("PASS" if ok else "FAIL", compared[0], bad[0]))
     return 0 if ok else 1
 
 

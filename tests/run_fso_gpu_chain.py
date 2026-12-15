@@ -8,6 +8,8 @@ Reuses run_fso_chain.decode_block for the sequence decode + folded offsets.
 Usage: run_fso_gpu_chain.py <fso.cubin>
 Env: DSQ_MULTI=1 for multi-sequence blocks; DSQ_SEED/DSQ_N select the payload.
 """
+from __future__ import print_function, division
+
 import os
 import sys
 import struct
@@ -35,7 +37,7 @@ def main():
     comp, pl, r, folded, fo1, fo2, fo3, num_seqs = decode_block(payload)
     d = run_oracle(comp, expected=pl)
     truth = [x[0] for x in d["OFFS"]]
-    print(f"seqs={num_seqs}")
+    print("seqs=%d" % num_seqs)
 
     with open(CUBIN, "rb") as f:
         cubin = f.read()
@@ -87,10 +89,12 @@ def main():
 
     import math
     grid = (max(1, (num_seqs + 255) // 256), 1, 1)
-    print(f"launching main_0 grid={grid} block=256...", flush=True)
+    print("launching main_0 grid=%s block=256..." % (grid,))
+    sys.stdout.flush()
     fn(grid=grid, block=(256, 1, 1), args=args, shared=0)
     drv.synchronize()
-    print("synced", flush=True)
+    print("synced")
+    sys.stdout.flush()
 
     g_offs = struct.unpack("%dI" % num_seqs, offs_device.to_host(num_seqs * 4))
 
@@ -99,9 +103,10 @@ def main():
         if g_offs[i] != truth[i]:
             mism += 1
             if mism <= 5:
-                print(f"  seq {i}: gpu={g_offs[i]} oracle={truth[i]}")
+                print("  seq %d: gpu=%d oracle=%d" % (i, g_offs[i], truth[i]))
     ok = mism == 0 and len(g_offs) == len(truth)
-    print(f"{'PASS' if ok else 'FAIL'}: GPU FinaliseSequenceOffsets vs oracle ({num_seqs} seqs, {mism} mismatch)")
+    print("%s: GPU FinaliseSequenceOffsets vs oracle (%d seqs, %d mismatch)"
+          % ("PASS" if ok else "FAIL", num_seqs, mism))
     print("compared %d sequence offsets" % (num_seqs if ok else 0))
     return 0 if ok and num_seqs > 0 else 1
 
