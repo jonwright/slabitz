@@ -8,6 +8,8 @@ on 4 GB GPUs), verifies every case byte-exact on the GPU, and times the decode c
 Usage:
   SLABITZ_EXAMPLES=/path/to/examples python3 bench/pac_matrix.py [--frames 4] [--reps 3]
 """
+from __future__ import print_function, division
+
 import argparse
 import ctypes as ct
 import os
@@ -15,6 +17,8 @@ import sys
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "tests"))
+from py23 import perf_counter  # noqa: E402
 LIB = os.path.join(ROOT, "build", "libslabitz.so")
 KDIR = os.environ.get("SLABITZ_KERNEL_DIR", os.path.join(ROOT, "build"))
 
@@ -68,7 +72,7 @@ def encode_stock(fr, block_bytes, cname, clevel):
     with h5py.File("mem.h5", "w", driver="core", backing_store=False) as f:
         ds = f.create_dataset("d", data=fr, chunks=fr.shape, **hdf5plugin.Bitshuffle(**kw))
         _, raw = ds.id.read_direct_chunk((0,) * fr.ndim)
-        return bytes(raw)
+        return raw.tobytes()
 
 
 def encode_stock_zstd(fr, block_bytes):
@@ -84,7 +88,7 @@ def encode_pac_zstd(pac, enc, fr, block_bytes):
     m = pac.pac_compress_chunk(enc, buf.ctypes.data, cap, fr.ctypes.data, fb, e, block_bytes)
     if m <= 0:
         raise RuntimeError("pac_compress_chunk failed (rc=%d)" % m)
-    return bytes(buf[:m].tobytes())
+    return buf[:m].tobytes()
 
 
 def read_buf(lib, dc, name):
@@ -176,9 +180,8 @@ def main():
 
     total_compared = 0
     print(
-        "%-24s %-6s %7s %8s %7s %4s" % ("case", "codec", "ratio", "ms/fr", "GB/s", "ok"),
-        flush=True,
-    )
+        "%-24s %-6s %7s %8s %7s %4s" % ("case", "codec", "ratio", "ms/fr", "GB/s", "ok"))
+    sys.stdout.flush()
     try:
         for name in ("silicon", "thaumatin", "ceo2"):
             raw_fr, msk = frames[name]
@@ -230,7 +233,7 @@ def main():
                                     "%s %s warmup failed: %s"
                                     % (case, cname, lib.sbz_dctx_error(dc).decode())
                                 )
-                        t0 = time.perf_counter()
+                        t0 = perf_counter()
                         for _ in range(a.reps):
                             rc = lib.sbz_dctx_bshuf_decompress(
                                 dc, src, len(src), spans, a.frames, e
@@ -240,12 +243,11 @@ def main():
                                     "%s %s timed failed: %s"
                                     % (case, cname, lib.sbz_dctx_error(dc).decode())
                                 )
-                        dt_s = (time.perf_counter() - t0) / a.reps / a.frames
+                        dt_s = (perf_counter() - t0) / a.reps / a.frames
                         print(
                             "%-24s %-6s %7.2f %8.2f %7.2f %4s"
-                            % (case, cname, fb / len(ch), dt_s * 1e3, fb / dt_s / 1e9, ok_str),
-                            flush=True,
-                        )
+                            % (case, cname, fb / len(ch), dt_s * 1e3, fb / dt_s / 1e9, ok_str))
+                        sys.stdout.flush()
     finally:
         lib.sbz_dctx_destroy(dc)
         if enc is not None and pac is not None:

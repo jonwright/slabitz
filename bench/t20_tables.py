@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """T20 tables: python3 bench/t20_tables.py DIR PREFIX METRIC TAG:label,TAG:label,... (first = base).
 Median over rounds of per-round median, spread = max-min; speed-up = base time / time."""
-import glob, json, re, statistics as st, sys
+from __future__ import print_function, division
+import glob, json, os, re, sys
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tests"))
+from py23 import median  # noqa: E402
 d, prefix, metric, tl = sys.argv[1:5]
 tags = [t.split(":") for t in tl.split(",")]
 def vals(tag, n):
@@ -19,7 +22,7 @@ for n in names:
     for i, (t, _) in enumerate(tags):
         v = vals(t, n)
         if not v: row.append("-"); continue
-        m, sp = st.median(v), max(v) - min(v)
+        m, sp = median(v), max(v) - min(v)
         if i == 0: b = m; row.append("%.1f +- %.1f" % (m, sp))
         else: row.append("%.1f +- %.1f (%.2fx)" % (m, sp, b / m))
     print("| %s | %s |" % (n, " | ".join(row)))

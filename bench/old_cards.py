@@ -11,6 +11,8 @@ decode time (1 process and N processes), host->device copy time of the decoded f
 
   SLABITZ_KERNEL_DIR=build/sm_35 python3 bench/old_cards.py FILE.h5 [--frames 32] [--procs N]
 """
+from __future__ import print_function, division
+
 import argparse
 import ctypes as ct
 import multiprocessing as mp
@@ -21,6 +23,7 @@ import time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "tests"))
 from run_bshuf_chain import find_chunked  # noqa: E402
+from py23 import perf_counter, as_bytes  # noqa: E402
 
 KDIR = os.environ.get("SLABITZ_KERNEL_DIR", os.path.join(ROOT, "build"))
 
@@ -78,10 +81,10 @@ def cpu_worker(args):
     with h5py.File(path, "r") as f:
         ds = find_chunked(f)
         out = np.empty(ds.shape[1:], ds.dtype)
-        t0 = time.perf_counter()
+        t0 = perf_counter()
         for i in idx:
             ds.read_direct(out, np.s_[i])
-        return time.perf_counter() - t0
+        return perf_counter() - t0
 
 
 def cpu_rate(path, nframes, procs):
@@ -93,9 +96,9 @@ def cpu_rate(path, nframes, procs):
     work = [(path, [i % nframes for i in range(p, nframes * reps, procs)]) for p in range(procs)]
     with mp.Pool(procs) as pool:
         pool.map(cpu_worker, work[:procs])  # start-up
-        t0 = time.perf_counter()
+        t0 = perf_counter()
         pool.map(cpu_worker, work)
-        return (time.perf_counter() - t0) / (nframes * reps)
+        return (perf_counter() - t0) / (nframes * reps)
 
 
 def h2d_rate(nbytes, reps=20):
@@ -113,11 +116,11 @@ def h2d_rate(nbytes, reps=20):
     for src in (ct.cast(page, ct.c_void_p), hptr):
         cu.cuMemcpyHtoD_v2(dptr, src, ct.c_size_t(nbytes))
         cu.cuCtxSynchronize()
-        t0 = time.perf_counter()
+        t0 = perf_counter()
         for _ in range(reps):
             cu.cuMemcpyHtoD_v2(dptr, src, ct.c_size_t(nbytes))
         cu.cuCtxSynchronize()
-        out.append((time.perf_counter() - t0) / reps)
+        out.append((perf_counter() - t0) / reps)
     cu.cuMemFreeHost(hptr)
     cu.cuMemFree_v2(dptr)
     cu.cuCtxDestroy_v2(ctx)
@@ -134,7 +137,7 @@ def gpu_rate(path, batch, total):
         ds = find_chunked(f)
         e = ds.dtype.itemsize
         load, decode, read_buf, _, entry, Span = chain_for(ds)
-        raw = [bytes(ds.id.read_direct_chunk((i, 0, 0))[1]) for i in range(total)]
+        raw = [ds.id.read_direct_chunk((i, 0, 0))[1].tobytes() for i in range(total)]
         want0 = ds[0:batch].tobytes()
     lib = load()
     err = ct.create_string_buffer(512)
@@ -145,12 +148,12 @@ def gpu_rate(path, batch, total):
         calls = prep_calls(entry, lib, dc, raw[:batch], batch, e, Span)
         run_calls(entry, lib, dc, calls, e)
         got = read_buf(lib, dc, "BshufOutput")
-        if bytes(got[:len(want0)]) != want0:
+        if as_bytes(got[:len(want0)]) != want0:
             raise SystemExit("GPU output differs from h5py (batch %d)" % batch)
         calls = prep_calls(entry, lib, dc, raw, batch, e, Span)
-        t0 = time.perf_counter()
+        t0 = perf_counter()
         run_calls(entry, lib, dc, calls, e)
-        return (time.perf_counter() - t0) / (len(calls) * batch)
+        return (perf_counter() - t0) / (len(calls) * batch)
     finally:
         lib.sbz_dctx_destroy(dc)
 
@@ -159,7 +162,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("h5")
     ap.add_argument("--frames", type=int, default=32)
-    ap.add_argument("--procs", type=int, default=os.cpu_count())
+    ap.add_argument("--procs", type=int, default=mp.cpu_count())
     ap.add_argument("--batches", default="1,4,16")
     a = ap.parse_args()
 
@@ -173,7 +176,7 @@ def main():
     ms = lambda s: "%7.2f ms" % (s * 1e3)  # noqa: E731
     gbs = lambda s: "%6.2f GB/s" % (fbytes / s / 1e9)  # noqa: E731
     print("%s: %d frames, %.2f MB/frame, ratio %.0f, %d CPU cores"
-          % (os.path.basename(a.h5), n, fbytes / 1e6, fbytes / cbytes, os.cpu_count()))
+          % (os.path.basename(a.h5), n, fbytes / 1e6, fbytes / cbytes, mp.cpu_count()))
 
     c1 = cpu_rate(a.h5, n, 1)
     cn = cpu_rate(a.h5, n, a.procs)

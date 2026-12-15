@@ -10,6 +10,8 @@ counts by offset class (1, P = one bit plane, other), the matches longer than th
 (merged plane repeats, copied in offset-sized steps by zstdgpu_MatchCopy), and the number of
 those steps. No GPU needed.
 """
+from __future__ import print_function, division
+
 import argparse
 import os
 import struct

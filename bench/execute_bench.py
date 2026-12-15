@@ -14,6 +14,8 @@ global block index, cmp ordinal, seq start) so each copy writes its own output r
 
 Importing this module does not allocate a GPU context; call :func:`run_gpu_bench` to do work.
 """
+from __future__ import print_function, division
+
 import os
 import sys
 import ctypes as ct
@@ -23,6 +25,7 @@ import numpy as np
 _REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, _REPO)
 sys.path.insert(0, os.path.join(_REPO, "tests"))
+from py23 import perf_counter, as_bytes  # noqa: E402
 
 from slabitz import zstd_frame, loader
 import kparams  # noqa: E402  (tests/kparams.py)
@@ -47,7 +50,7 @@ class _GpuCtx:
         self.fn = self.drv.load(self.bin).function("main_0")
 
     def up(self, host_bytes):
-        padded = bytes(host_bytes) + b"\x00" * ((-len(host_bytes)) % 4)
+        padded = as_bytes(host_bytes) + b"\x00" * ((-len(host_bytes)) % 4)
         m = loader.DeviceMemory(self.drv, max(len(padded), 4))
         m.from_host(padded)
         return m, len(padded)
@@ -118,7 +121,7 @@ def prepare_frame(comp, payload):
             # ground truth and avoids the words-soup-only fse_info[256] literal-table lookup)
             if lits_hook is None or lit_seen >= len(lits_hook):
                 raise RuntimeError("oracle LITS hook missing a CMP-literal block")
-            lits = bytes(lits_hook[lit_seen])
+            lits = as_bytes(lits_hook[lit_seen])
             lit_seen += 1
             lit_all.append(lits)
             lit_offs_cmp[ord_] = lit_offs
@@ -140,7 +143,7 @@ def prepare_frame(comp, payload):
         dest_offs.append(acc - sz)
     out_size = len(payload)
     if acc != out_size:
-        raise ValueError(f"frame decomp {acc} != payload {out_size}")
+        raise ValueError("frame decomp {} != payload {}".format(acc, out_size))
 
     literals = b"".join(lit_all)
     global_block_index_cmp = [cmp_blocks[i] for i in range(ncmp)]
@@ -254,8 +257,8 @@ def build_tile(frames):
         "compressed_blocks": comp_blk,
         "seq_starts": seq_starts,
         "ll": ll, "ml": ml, "offs": offs,
-        "literals": bytes(literals),
-        "cmp_data": bytes(cmp_data),
+        "literals": as_bytes(literals),
+        "cmp_data": as_bytes(cmp_data),
         "raw_fill": raw_fill,
         "t_out_size": out_running,
         "t_lit_size": len(literals),
@@ -332,8 +335,8 @@ def expand(tile, N):
         "ll": np.asarray(ll, dtype=np.uint32),
         "ml": np.asarray(ml, dtype=np.uint32),
         "offs": np.asarray(offs, dtype=np.uint32),
-        "literals": bytes(literals),
-        "cmp_data": bytes(cmp_data),
+        "literals": as_bytes(literals),
+        "cmp_data": as_bytes(cmp_data),
         "raw_fill": raw_fill,
         "per_frame_cmp": per_frame_cmp,
         "out_size": total_out,
@@ -403,7 +406,6 @@ def _time_wall(ctx, launch, warmup=2, reps=5):
     async; ``cuCtxSynchronize`` waits for completion, so this measures launch + kernel time, and
     the launch overhead is negligible for the large batches we time. Host<->device copies are
     excluded (all uploads happen before the timed region)."""
-    import time
     for _ in range(warmup):
         ctx.drv.synchronize()
         launch()
@@ -411,10 +413,10 @@ def _time_wall(ctx, launch, warmup=2, reps=5):
     ts = []
     for _ in range(reps):
         ctx.drv.synchronize()
-        t0 = time.perf_counter()
+        t0 = perf_counter()
         launch()
         ctx.drv.synchronize()
-        ts.append(time.perf_counter() - t0)
+        ts.append(perf_counter() - t0)
     return sorted(ts)[len(ts) // 2]
 
 
@@ -429,7 +431,6 @@ def run_gpu_bench(frames, N, cubin=CUBIN, warmup=2, reps=5, verify=True, per_fra
     single-warp reference). An earlier version of this file claimed grid.x>1 was broken; that was
     a bug in kernels/ExecuteSequences.slang (scalar SV_GroupID), fixed in slabitz a8812cc.
     """
-    import time
     ctx = _GpuCtx(cubin)
     tile = build_tile(frames)
     g = expand(tile, N)
@@ -443,7 +444,7 @@ def run_gpu_bench(frames, N, cubin=CUBIN, warmup=2, reps=5, verify=True, per_fra
     out_prefill = bytearray(g["out_size"] + (-g["out_size"]) % 16)
     for (dest, data) in g["raw_fill"]:
         out_prefill[dest:dest + len(data)] = data
-    out_mem, out_cnt = ctx.up(bytes(out_prefill))
+    out_mem, out_cnt = ctx.up(as_bytes(out_prefill))
 
     # Single-workgroup batch: one 32-thread workgroup walks every compressed block.
     counters_vals = [0] * 24
@@ -498,7 +499,7 @@ def run_gpu_bench(frames, N, cubin=CUBIN, warmup=2, reps=5, verify=True, per_fra
         launch()
         ctx.drv.synchronize()
         raw = out_mem.to_host(out_cnt)
-        gpu_out = bytes(raw[:g["out_size"]])
+        gpu_out = as_bytes(raw[:g["out_size"]])
         verified = gpu_out == expected
 
     # ---- timing (median of reps, after warmup) ----

@@ -17,13 +17,19 @@ Set-up: a package of symlinks to the reference's sources plus its built extensio
 counters, admin-only on the L40S node). The "unblock" time excludes the upload: the upload is
 queued before its start event. "decompress" is the fused decode + unshuffle to compare with.
 """
+from __future__ import print_function, division
+
 import argparse
+import os
+import sys
 import time
 
 import h5py
 import hdf5plugin  # noqa: F401
 import numpy as np
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tests"))
+from py23 import perf_counter  # noqa: E402
 import bslz4_to_sparse.cuda as bc
 
 
@@ -96,9 +102,9 @@ def main():
         del out
         t = []
         for _ in range(a.reps):
-            t0 = time.perf_counter()
+            t0 = perf_counter()
             out = dec.decompress(sub)  # complete when returned (per the docstring)
-            t.append(time.perf_counter() - t0)
+            t.append(perf_counter() - t0)
             del out
         t = np.array(t)
         if timed is not None:
