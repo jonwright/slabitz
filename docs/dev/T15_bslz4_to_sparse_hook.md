@@ -1,6 +1,6 @@
 # T15: bslz4_to_sparse decoder hook (other repo)
 
-Status: todo
+Status: implemented on `bslz4_to_sparse` branch `slabitz-decoder` (`c483f9e`); merge once checked against the release-candidate wheel (T27 Part F)
 Executor: Claude designs the hook; worker drafts the tests; Claude reviews
 Depends on: T14
 Repository: bslz4_to_sparse (use the most recent clone,

@@ -1,6 +1,6 @@
 # T25: Correct results with several calls in flight
 
-Status: merged (PR #43; baseline refreshed)
+Status: merged (PR #43; baseline refreshed; report `docs/archive/dev/reports/T25.md`)
 Executor: Claude (C runtime and concurrency: not for the worker)
 Depends on: T13, T14 (public C API, Python package)
 Branch: `t25-async-api`

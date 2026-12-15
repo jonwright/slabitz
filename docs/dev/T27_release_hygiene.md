@@ -6,7 +6,7 @@ contract text needs the runtime read); the user for Part F (hardware, pip).
 Reviewed by Claude.
 Depends on: T25 (merged; the async contract it wrote is the base for Part B),
 and every task in the "Before the release" table of `docs/dev/README.md`:
-T26, T19b, T28, T23, ext. Do not start until they are merged.
+T29, T19b, T28, T23, ext (T26 merged). Do not start until they are merged.
 Branch: `t27-release-hygiene` (a fresh branch from `main` at that point; the
 old remote branch of that name only carried this task file)
 
@@ -49,11 +49,8 @@ No kernel or C runtime behaviour changes here, so no gate run.
    - remove the classifier `Programming Language :: Python :: Free Threading
      :: 3 - Stable`: `Decoder` keeps shared mutable state with no lock and
      `_lib._LIBS` is an unlocked global;
-   - the `py2.py3` tag and `Requires-Python: >=2.7` are right only if the
-     three shipped modules compile under Python 2.7 (acceptance 3). If they
-     do not, record which lines fail in `QUESTIONS.txt` and do not change the
-     tag or the code: the maintainer decides between fixing them and going
-     py3-only. Part E item 4 depends on this result, not on the tag;
+   - the `py2.py3` tag and `Requires-Python: >=2.7` stay: since T29 every
+     Python file compiles under 2.7 and `sbz lint` checks it (acceptance 3);
    - the long description is `README.md`, whose relative links
      (`examples/quickstart.py`, `docs/...`) break on PyPI. Rewrite relative
      links to absolute `https://github.com/jonwright/slabitz/blob/main/...`
@@ -129,10 +126,10 @@ Python (small validation, `slabitz/__init__.py`):
 
 1. `docs/api.md` C API list: add `sbz_version`, `sbz_ctx_error`,
    `sbz_zstd_frame_sizes`, `sbz_bshuf_output_bytes`. Same in `README.md:127`.
-2. `README.md:136` and the AGENTS.md status table list `decode`,
-   `decode_device`, `encode`, `encode_device` as package contents. They are
-   `Decoder` methods (`slabitz.decode` does not exist). Write them as
-   `Decoder.decode`, etc.
+2. `README.md:136` lists `decode`, `decode_device`, `encode`,
+   `encode_device` as package contents. They are `Decoder` methods
+   (`slabitz.decode` does not exist). Write them as `Decoder.decode`, etc.
+   (The AGENTS.md status table was fixed on 2026-12-15.)
 3. `docs/quickstart.md` section 3 (`:57-67`): say that `torch.from_dlpack`
    on `uint16` needs torch 2.3 or later, and that `dec.wait()`, or work on the
    same stream, is required before another stream reads `out`.
@@ -141,46 +138,26 @@ Python (small validation, `slabitz/__init__.py`):
 
 ## Part D: plan docs (worker)
 
-The 2026-12-13 decisions are already in `docs/dev/README.md` (tables "Before
-the release", "Release checks", "Merged, to archive", "Wontfix"). This part
-archives what they name and brings the other docs in line.
+Most of the original Part D was done on 2026-12-15 (branch `plan-cleanup`):
+T11b, T21 (wontfix), T24, T25 and T26 archived with their reports, history
+entries 38-43 (v0.0.1, T25, T24, T11b, T26, the wontfix decisions), the T05,
+T15 and T16 status lines, and the AGENTS.md status table (date, T24/T25/T26,
+wheel, T15, CI, T10 part 2 wontfix). What is left for this task:
 
-1. **Archive.** Move to `docs/archive/dev/` (and its `reports/`) the task file
-   and report of every task in the "Merged, to archive" table (T24, T25, T11b),
-   every task of the "Before the release" table merged by then (T26, T19b,
-   T28, T23, with whatever task files and reports they have), and T21 (wontfix).
-   List them under "Completed tasks (archived)", T21 as "wontfix, items 4-6
-   merged". Fix the relative links that break when moving (`grep -rn
-   'T11b_gpu\|T21_perf\|T24_zstd\|T25_async\|T26_multi\|reports/T11b\|reports/T2[1-8]'
+1. **Archive** the task files and reports of the tasks merged since then (T29,
+   T19b, T28, T23), list them under "Completed tasks (archived)", and fix the
+   links that break (`grep -rn 'T19b\|T23_\|T28_\|T29_\|reports/T19b\|reports/T2[389]'
    docs AGENTS.md`).
-2. **`docs/dev/README.md`** after the move: drop the "Merged, to archive"
-   table and the merged rows of "Before the release"; keep the "Wontfix" table
-   as it is (it is the record); the T27 row stays until this task merges.
-   Minor items: record "No sdist" (Part A item 6); drop items already done.
-3. **`docs/history.md`:** one entry each, two or three lines, from their
-   reports: T11b, T24, T25, and T26, T19b, T28, T23 if merged. One entry
-   "Wontfix (2026-12-13)" for T21 items 1/2/3/7, T10 part 2 and the bench
-   repo, copying the reasons from the README "Wontfix" table.
-4. `docs/dev/T15_bslz4_to_sparse_hook.md:3`: `Status: todo` -> "implemented
-   on `bslz4_to_sparse` branch `slabitz-decoder` (`c483f9e`); merge once
-   checked against the release-candidate wheel (T27 Part F)".
-5. `docs/dev/T05_old_cards.md:3`: results are at kernel ID
-   `4d6567704fd5ebec`; the current ID is the one in `src/sbz_kernels_gen.h`.
-   Say "sm_35 and sm_61 rerun at the current kernel ID in T27 Part F; sm_50
-   (960M) waits for the hardware and does not block the release".
-6. `AGENTS.md`:
-   - status table heading date -> the day of the change; kernel ID row = the
-     value in `src/sbz_kernels_gen.h` (check it, do not copy it from here);
-   - "Wheel (`T16`) todo" -> released v0.0.1; `T15` row as item 4;
-   - "GitHub CI / Pages deployment todo" -> Pages, release and PR (Part E)
-     workflows exist;
-   - add one line each for T25 (queued calls, `SBZ_ERR_RETRY`, inputs live
-     until the wait), T24 (batched ExecuteSequences), T26 (context restored,
-     `device` honoured) and T28 (encoder API), from their reports;
-   - "Encoder gate: deferred to `T19b`" -> the encode cells in `bench/gate.py`;
-   - known limits: T10 part 2 "deferred" -> "wontfix for v1";
-   - "Plan and next steps": what remains after the release (T05 sm_50, and
-     anything the README still lists).
+2. **`docs/dev/README.md`:** drop their rows from "Before the release"; the
+   T27 row stays until this task merges. Minor items: record "No sdist" (Part
+   A item 6); drop items done by then.
+3. **`docs/history.md`:** one entry each for T29, T19b, T28, T23 (two or three
+   lines, from their reports).
+4. **`AGENTS.md`:** status date; kernel ID row = the value in
+   `src/sbz_kernels_gen.h` (check it, do not copy it from here); "Encoder gate:
+   deferred to `T19b`" -> the encode cells in `bench/gate.py`; a line for T28
+   (encoder API); "Plan and next steps": what remains after the release (T05
+   sm_50, and anything the README still lists).
 
 ## Part E: pull-request CI (worker)
 
@@ -196,12 +173,8 @@ branch:
    test_codec_and_geom` (and any other test that skips cleanly without a GPU;
    list which in the report). numpy, h5py, hdf5plugin, pytest from pip.
 3. `mkdocs build --strict` with the same tooling as `docs.yml`.
-4. Python 2.7 compile check of the shipped modules (`__init__.py`, `_lib.py`,
-   `_backend_drv.py`) in the `python:2.7` container:
-   `python -m py_compile ...`. Add this job only if acceptance 3 exited 0
-   (the modules compile under 2.7 now). If it failed, leave the job out and
-   say so in the report and `QUESTIONS.txt`: the maintainer adds it after
-   deciding Part A item 3.
+4. (Python 2.7: done by T29's `.github/workflows/lint.yml`, which compiles
+   every Python file under 2.7; nothing to add here.)
 
 No GPU in CI; the GPU suites stay on `sbz test`.
 
@@ -238,9 +211,7 @@ From the worktree with `. $SLABITZ_DEV_ROOT/env.sh`, `PYTHONPATH=$PWD`.
    `unzip -l dist/*.whl` lists no `loader.py`, no `zstd_frame.py`; `unzip -p
    dist/*.whl '*/METADATA'` has no `Free Threading` line and no relative
    Markdown link (`grep -n '](\(examples\|docs\)/'` prints nothing).
-3. `singularity exec ~/git/snakepit/snakepit-legacy.sif python2.7 -m
-   py_compile slabitz/__init__.py slabitz/_lib.py slabitz/_backend_drv.py`:
-   exit 0, or the failing lines are in `QUESTIONS.txt` (Part A item 3).
+3. `sbz lint`: 0 findings under both interpreters (T29).
 4. Installed-wheel test: in a fresh venv under `tmp/t27-release-hygiene/`,
    install the wheel, then from the worktree `SLABITZ_TEST_INSTALLED=1
    PYTHONPATH=<venv site-packages> python3 -m pytest tests/test_python.py -k
@@ -262,8 +233,8 @@ From the worktree with `. $SLABITZ_DEV_ROOT/env.sh`, `PYTHONPATH=$PWD`.
    nonzero count and no missing target. Also run it on `main` first and put
    both outputs in the report: a link already broken on `main` is listed as
    pre-existing, not fixed silently. This covers links into the moved task
-   files and reports (Part D item 1) and links out of them (e.g. `reports/T25.md:4`
-   `](../T25_async_api_correctness.md)`). `mkdocs build --strict` for the
+   files and reports (Part D item 1) and links out of them (e.g. an archived
+   report's `](../T25_async_api_correctness.md)`). `mkdocs build --strict` for the
    public docs runs in `docs.yml` and in the new `ci.yml`: "not run" locally.
 7. Workflows: no `actionlint` and no PyYAML in the shared env. Check by eye
    that `ci.yml` and the changed `release.yml` use only steps and actions

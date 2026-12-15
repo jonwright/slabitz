@@ -343,7 +343,52 @@ output element by element with the reference and the oracle.
     test + mutation check, passed the L40S decode gate (`bench/gate.py`), and
     verified both encode and decode on the `sm_35` TITAN Black (driver 340).
 
-All completed task specifications and reports (`T-1` through `T22`, where done)
+38. **v0.0.1 on PyPI, docs and benchmarks** (2026-11-29 to 2026-11-30, PRs
+    #33-#41). The MVP: development history archived, the wheel (T16) released as
+    v0.0.1 with Pages and release workflows, benchmark tables for the L40S and
+    the A16 (kernel timings only, linked to pac-zstd and bslz4_to_sparse), and
+    the version bumped to `v0.0.2dev0` (T27 makes it PEP 440).
+39. **Several calls in flight** (2026-12-05, PR #43). T25 fixed the async
+    findings of the 2026-12-03 code review: each decode call keeps its own
+    record, and `sbz_ctx_wait` checks every call queued since the last wait.
+    An overflowed scratch capacity is detected on the device
+    (`FinalizeStatus`), marks the call's `dev_err` entries `SBZ_ERR_RETRY`, and
+    the wait decodes it again with doubled capacities; capacities are learned,
+    with no extra host walk. Inputs must stay live until the wait.
+40. **Why nvCOMP zstd is faster** (2026-12-06, PR #44). T24 Part 1 (nsys over
+    the 12-case matrix) found the gap in ExecuteSequences' per-frame sequence
+    chain. Part 2 batches it: 1.18-2.19x on that kernel at 248 KiB, gate pass,
+    baseline refreshed. Part 3 fuses the unshuffle into ExecuteSequences for
+    blocks up to 32 KiB (decode 1.07-1.16x at 8 KiB, unchanged at 248 KiB);
+    the unfused path stays as fallback and oracle.
+41. **No GPU faults on corrupt compressed blocks** (2026-12-13, PR #46). T11b
+    replayed T11's faults under memcheck and, with more fuzzing and a hand-made
+    case, found seven causes (literal stream sizes, FSE headers, Huffman code
+    lengths over 11 bits, a first-block Repeat mode, literal lengths past the
+    block, symbols past their code). Each is checked outside the hot loops and sets a call-wide flag; later
+    kernels exit and the call returns `SBZ_ERR_CORRUPT`. Fuzz: 0 faults in
+    20,008 inputs, 0 memcheck errors in 2008; seven reproducers committed.
+42. **Multi-GPU** (2026-12-13, PR #48). T26: every exported call that touches
+    CUDA saves the caller's current context and restores it on return (an
+    enter/leave bracket in the backend); `device` is honoured, a current
+    context on that device is borrowed, and `sbz_ctx_device` reports the one in
+    use. The whole suite passed on a POWER9 node with two V100s
+    (`tests/slurm/multi_gpu.sbatch`, Python 3.14 image), plus a two-GPU
+    threaded test. Tests and benches moved to the `compression.zstd` API
+    (`tests/zstd_compat.py`, a ctypes backport down to Python 2.7).
+43. **Wontfix for v1** (decided 2026-12-13). T21 items 1, 2, 3 and 7: none is
+    where the time goes (at 248 KiB the small kernels and DecompressSequences
+    offer about 2 % each, the zstd unshuffle already runs at about 75 % of L40S
+    DRAM peak, and CUDA graphs save at most 0.2 ms per call and need a second
+    path for driver 340); the cost is ExecuteSequences' serial chain (T24), and
+    new performance work starts from a fresh gate profile. T10 part 2 (plain
+    `.zst` streams without `Frame_Content_Size`): such a stream has no outside
+    size, so it would need a mid-call readback or worst-case slots and
+    compaction; it stays a documented limit (`SBZ_ERR_UNSUPPORTED`). A separate
+    `slabitz-bench` repository: out of scope, `bench/` and the T24 harness
+    cover it.
+
+All completed task specifications and reports (`T-1` through `T26`, where done)
 are archived under `docs/archive/dev/` and `docs/archive/dev/reports/`.
 
 ## Publication snapshot
