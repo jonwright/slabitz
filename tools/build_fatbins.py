@@ -22,6 +22,7 @@ from __future__ import print_function, division
 
 import argparse
 import multiprocessing
+import multiprocessing.pool
 import os
 import shutil
 import sys
