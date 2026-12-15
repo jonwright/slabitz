@@ -17,12 +17,16 @@ It is registered under the pytest `slow` marker (not in `sbz test`).
 
 Usage:  timeout 600 python3 tests/run_roundtrip.py
 """
+
+from __future__ import print_function, division
+
 import ctypes as ct
 import os
 import sys
 
 import numpy as np
 from zstd_compat import zstd
+from py23 import default_rng
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LIB = os.path.join(ROOT, "build", "libslabitz.so")
@@ -93,9 +97,9 @@ def make_data(kind, n, nprng):
         return (b"The quick brown fox jumps over the lazy dog. "
                 * (n // 44 + 1))[:n]
     if kind == "zeros":
-        return bytes(n)
+        return b"\x00" * n
     if kind == "runs":
-        return bytes([int(nprng.integers(0, 256))]) * n
+        return bytes(bytearray([int(nprng.integers(0, 256))])) * n
     if kind in ("u16", "u32"):
         typ = np.uint16 if kind == "u16" else np.uint32
         esz = np.dtype(typ).itemsize
@@ -115,7 +119,7 @@ def main():
     batch_frames = []         # (compressed_frame, expected_output)
     try:
         for lvl in LEVELS:
-            rng = np.random.default_rng(1000 + lvl)
+            rng = default_rng(1000 + lvl)
             for n in SIZES:
                 for kind in ("random", "text", "zeros", "runs", "u16", "u32"):
                     if kind in ("u16", "u32") and n < 2:

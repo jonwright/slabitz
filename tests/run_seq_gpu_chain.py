@@ -8,6 +8,9 @@ read back LLen/MLen/Offs -> compare to the oracle `SEQ` hook.
 Usage: run_seq_gpu_chain.py <seq.cubin>
 Env: DSQ_MULTI=1 for word-soup multi-sequence blocks; DSQ_SEED/DSQ_N select the payload.
 """
+
+from __future__ import print_function, division
+
 import os
 import random
 import sys
@@ -47,7 +50,8 @@ def make_payload(n=541, seed=1):
         random.seed(seed)
         return " ".join(random.choice(words) for _ in range(int(n) if n > 10000 else 12000)).encode()
     random.seed(seed)
-    return (b"hello world " * 20 + b"\n" + bytes(random.randrange(32, 127) for _ in range(n - 200)))[:n]
+    return (b"hello world " * 20 + b"\n" + bytes(bytearray(
+        random.randrange(32, 127) for _ in range(n - 200))))[:n]
 
 
 def main():
@@ -88,7 +92,8 @@ def main():
     truth = [(truth_flat[3 * i], truth_flat[3 * i + 1], truth_flat[3 * i + 2])
              for i in range(len(truth_flat) // 3)]
     num_seqs = len(truth)
-    print(f"block={n} B seq_stream=(src_offs,{src_size}) accs=({acc_llen},{acc_offs},{acc_mlen}) seqs={num_seqs}")
+    print("block={} B seq_stream=(src_offs,{}) accs=({},{},{}) seqs={}".format(
+        n, src_size, acc_llen, acc_offs, acc_mlen, num_seqs))
 
     start_llen = cpu_ref_dsq.compute_fse_data_start_llen(0, 1)
     start_offs = cpu_ref_dsq.compute_fse_data_start_offs(0, 1)
@@ -170,12 +175,14 @@ def main():
     ]
     if KERNEL == "DecompressSequencesMultiStream":
         args.append(ct.c_uint32(MAX_SEQ))  # seqCapacity (sequence slots in the outputs)
-    print("launching main_0 (grid=1, block=1)...", flush=True)
+    print("launching main_0 (grid=1, block=1)...")
+    sys.stdout.flush()
     disp_block = 32 if os.environ.get("DSQ_SEQMS") else 1
     kparams.check_args(KERNEL, args)
     fn(grid=(1, 1, 1), block=(disp_block, 1, 1), args=args, shared=0)
     drv.synchronize()
-    print("synced", flush=True)
+    print("synced")
+    sys.stdout.flush()
 
     g_llen = out_llen_mem.to_host(MAX_SEQ * 4)
     g_mlen = out_mlen_mem.to_host(MAX_SEQ * 4)
@@ -189,17 +196,19 @@ def main():
         tl, tm, to = truth[i]
         if g_llen[i] != tl or g_mlen[i] != tm:
             mism += 1
-            print(f"  seq {i}: gpu=({g_llen[i]},{g_mlen[i]},{g_offs[i]}) oracle=({tl},{tm},{to}) LL_ML_MISMATCH")
+            print("  seq {}: gpu=({},{},{}) oracle=({},{},{}) LL_ML_MISMATCH".format(
+                i, g_llen[i], g_mlen[i], g_offs[i], tl, tm, to))
         if to > 3 and g_offs[i] != to:
             mism += 1
-            print(f"  seq {i}: off gpu={g_offs[i]} oracle(coded)={to} OFFS_MISMATCH")
+            print("  seq {}: off gpu={} oracle(coded)={} OFFS_MISMATCH".format(i, g_offs[i], to))
 
     ok = mism == 0
-    print(f"{'PASS' if ok else 'FAIL'}: GPU seq decode vs oracle ({num_seqs} seqs, {mism} mismatch)")
+    print("{}: GPU seq decode vs oracle ({} seqs, {} mismatch)".format(
+        "PASS" if ok else "FAIL", num_seqs, mism))
     bs = struct.unpack("%dI" % 4, out_block_size.to_host(16))
     expect_bs = (sum(t[1] for t in truth) + literal_size) & 0xFFFFFFFF
-    print(f"  inoutBlockSizePrefix[0]={bs[0]} (expect totalMLen+litSize={expect_bs}) "
-          f"finalOff1={struct.unpack('I', out_fo1.to_host(4))[0]:#x}")
+    print("  inoutBlockSizePrefix[0]={} (expect totalMLen+litSize={}) "
+          "finalOff1={:#x}".format(bs[0], expect_bs, struct.unpack('I', out_fo1.to_host(4))[0]))
     if bs[0] != expect_bs:
         print("  FAIL: blockSizePrefix mismatch")
         ok = False

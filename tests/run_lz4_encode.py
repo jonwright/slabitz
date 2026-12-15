@@ -6,9 +6,13 @@ Usage:
   python3 tests/run_lz4_encode.py --fast     # small subset (for compute-sanitizer)
   python3 tests/run_lz4_encode.py --bench    # 16-frame throughput vs pac-zstd CPU
 """
+
+from __future__ import print_function, division
+
 import argparse
-import concurrent.futures
 import ctypes as ct
+import multiprocessing
+import multiprocessing.pool
 import os
 import struct
 import sys
@@ -20,6 +24,8 @@ import h5py
 import hdf5plugin  # noqa: F401
 from lz4_compat import lz4_block  # lz4.block, or its ctypes backport
 import numpy as np
+
+from py23 import perf_counter, as_bytes, default_rng
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "tools"))
@@ -104,7 +110,7 @@ class PrimaryCuda:
         buf = (ct.c_uint8 * nbytes)()
         rc = self.dtoh_fn(buf, ptr, nbytes)
         assert rc == 0, "cuMemcpyDtoH_v2 failed: %d" % rc
-        return bytes(buf)
+        return as_bytes(buf)
 
 
 def load_lib():
@@ -154,7 +160,7 @@ def decode_chunk_lz4_hand(chunk_bytes, elem_size, dtype):
             pos += tail
         done += b
     assert pos == len(chunk_bytes), "trailing bytes in chunk: %d != %d" % (pos, len(chunk_bytes))
-    return bytes(out)
+    return as_bytes(out)
 
 
 def decode_chunk_hdf5plugin(chunk_bytes, shape, dtype, block_bytes):
@@ -254,7 +260,7 @@ def run_tests(lib, ctx, drv, pac_path, fast=False):
     pac.pac_set_narrow(enc, 1)
 
     cases = []
-    rng = np.random.default_rng(1801)
+    rng = default_rng(1801)
     for dt in (np.uint8, np.uint16, np.uint32, np.uint64):
         e = np.dtype(dt).itemsize
         blks = [8192, pac_ref.PAC_LZ4_BLOCK] if fast else [8192, pac_ref.PAC_LZ4_BLOCK, 253952]
@@ -354,7 +360,7 @@ def run_bench(lib, ctx, drv, pac_path):
         ce[mask4m] = 0
 
     nframes = 16
-    ncpu = os.cpu_count() or 1
+    ncpu = multiprocessing.cpu_count() or 1
     blk = pac_ref.PAC_LZ4_BLOCK
     print("\n=== T18 LZ4 Encode Bench (16 frames, 56 kB blocks; ncpu=%d) ===" % ncpu)
     for name, fr in [("silicon_u16", si), ("ceo2_u32", ce)]:
@@ -372,11 +378,11 @@ def run_bench(lib, ctx, drv, pac_path):
             assert lib.sbz_ctx_wait(ctx) == SBZ_OK
         times = []
         for _ in range(7):
-            t0 = time.perf_counter()
+            t0 = perf_counter()
             rc = lib.sbz_bshuf_encode_device(ctx, SBZ_CODEC_LZ4, e, blk, d_src, nframes, fb, d_dst, cap, d_offs, None)
             assert rc == SBZ_OK
             rc = lib.sbz_ctx_wait(ctx)
-            t1 = time.perf_counter()
+            t1 = perf_counter()
             assert rc == SBZ_OK
             times.append(t1 - t0)
         gpu_med = float(np.median(times))
@@ -387,10 +393,10 @@ def run_bench(lib, ctx, drv, pac_path):
         ccap = pac.pac_bound(fb, e, blk)
         out = np.empty(ccap, dtype=np.uint8)
         pac.pac_compress_chunk(enc, out.ctypes.data, ccap, fr.ctypes.data, fb, e, blk)
-        t0 = time.perf_counter()
+        t0 = perf_counter()
         for _ in range(nframes):
             pac.pac_compress_chunk(enc, out.ctypes.data, ccap, fr.ctypes.data, fb, e, blk)
-        cpu1_dt = time.perf_counter() - t0
+        cpu1_dt = perf_counter() - t0
         pac.pac_free(enc)
         cpu1_gbps = (batch.nbytes / 1e9) / cpu1_dt
 
@@ -410,11 +416,15 @@ def run_bench(lib, ctx, drv, pac_path):
                     created.append(en)
             pac.pac_compress_chunk(tls.enc, tls.out.ctypes.data, ccap, fr.ctypes.data, fb, e, blk)
 
-        with concurrent.futures.ThreadPoolExecutor(max_workers=ncpu) as pool:
+        pool = multiprocessing.pool.ThreadPool(ncpu)
+        try:
             list(pool.map(_worker, range(ncpu)))
-            t0 = time.perf_counter()
+            t0 = perf_counter()
             list(pool.map(_worker, range(nframes)))
-            cpun_dt = time.perf_counter() - t0
+            cpun_dt = perf_counter() - t0
+        finally:
+            pool.close()
+            pool.join()
         for en in created:
             pac.pac_free(en)
         cpun_gbps = (batch.nbytes / 1e9) / cpun_dt

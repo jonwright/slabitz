@@ -8,6 +8,9 @@ from byte-packed CompressedData segments.
 Usage:
     PYTHONPATH=$PWD python3 tests/run_decodehw_chain.py build/dhw2/dhw2.cubin
 """
+
+from __future__ import print_function, division
+
 import ctypes as ct
 import struct
 import os
@@ -30,7 +33,7 @@ class Buf(ct.Structure):
 
 def dm(drv, src, nbytes=4):
     m = loader.DeviceMemory(drv, len(src) * nbytes)
-    m.from_host(struct.pack(f"{len(src)}{'Q' if nbytes == 8 else 'I'}", *src))
+    m.from_host(struct.pack("{}{}".format(len(src), "Q" if nbytes == 8 else "I"), *src))
     return m
 
 
@@ -51,9 +54,9 @@ def run_gpu(drv, fn, counters, data_words, huf_refs, weight_count, out_len):
     daM = dm(drv, [0] * 64)
     # weightCount is a uint8 buffer: one byte per table index.
     wM = loader.DeviceMemory(drv, CMP)
-    wM.from_host(bytes(weight_count))
+    wM.from_host(bytes(bytearray(weight_count)))
     oM = loader.DeviceMemory(drv, out_len)
-    oM.from_host(bytes(out_len))
+    oM.from_host(b"\x00" * out_len)
     args = [Buf(oM.ptr, out_len), Buf(wM.ptr, CMP), Buf(cM.ptr, len(counters)),
             Buf(dM.ptr, len(data_words)), Buf(rM.ptr, len(huf_refs)),
             Buf(daM.ptr, 64),
@@ -85,14 +88,14 @@ def main():
 
     # cpu has the same length after init; compare.
     bad = [(j, gpu_[j], cpu[j]) for j in range(len(cpu)) if gpu_[j] != cpu[j]]
-    print(f"  DecodeHuffmanWeights: {'PASS' if not bad else 'FAIL'} ({len(bad)} mismatch)")
+    print("  DecodeHuffmanWeights: {} ({} mismatch)".format("PASS" if not bad else "FAIL", len(bad)))
     if bad:
         print("    first few:", bad[:6])
         # highlight the touched regions
         for h in range(CMP):
             base = h * MAX_WEIGHTS
-            print(f"    table{h} cpu:", cpu[base:base + weight_count[h]])
-            print(f"    table{h} gpu:", gpu_[base:base + weight_count[h]])
+            print("    table{} cpu:".format(h), cpu[base:base + weight_count[h]])
+            print("    table{} gpu:".format(h), gpu_[base:base + weight_count[h]])
     drv.destroy()
     print("compared %d weight slots" % (len(cpu) if not bad else 0))
     sys.exit(0 if not bad and len(cpu) > 0 else 1)

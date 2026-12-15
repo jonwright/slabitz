@@ -14,6 +14,10 @@ runtime and produces the intermediate metadata that the decompress passes read.
 Usage:
     run_parse_blocks.py <cubin> [--payload-size N] [--compress-level L]
 """
+
+from __future__ import print_function, division
+
+import binascii
 import ctypes as ct
 import struct
 import os
@@ -48,7 +52,7 @@ def make_payload(n=541, seed=1):
     import random
     random.seed(seed)
     nbytes = n - 200
-    body = bytes(random.randrange(32, 127) for _ in range(nbytes))
+    body = bytes(bytearray(random.randrange(32, 127) for _ in range(nbytes)))
     return (b"hello world " * 20 + b"\n" + body)[:n]
 
 
@@ -73,7 +77,7 @@ def run(drv, fn, block):
     refs = struct.pack("II", 0, n)
 
     buf_dword = loader.DeviceMemory(drv, n_u32 * 4)
-    buf_dword.from_host(bytes(data))
+    buf_dword.from_host(bytes(bytearray(data)))
 
     # --- output/scratch buffers (generous) ---
     cnt = loader.DeviceMemory(drv, MAX_COUNTERS * 4)
@@ -109,7 +113,7 @@ def run(drv, fn, block):
     # zero-init all outputs so unwritten entries are deterministic (RAW/RLE blocks write none)
     for m in (cnt, fsainfo, cbd, huf, lit, sqto, sll, sof, sml, sbi, bsp, pfsm, psss,
               sq_lookback, bsq_lookback, fprobs, dhwc, lit_lookback, hw2hl, hl2ls, hl2hw, hcl):
-        m.from_host(bytes(m.size))
+        m.from_host(b"\x00" * m.size)
     args = [
         Buf(cnt.ptr, MAX_COUNTERS), Buf(fsainfo.ptr, MAXCPB), Buf(cbd.ptr, MAXCPB),
         Buf(huf.ptr, MAXCPB), Buf(lit.ptr, MAXCPB), Buf(sqto.ptr, MAXCPB),
@@ -133,21 +137,22 @@ def run(drv, fn, block):
 
     def words(mem, count):
         raw = mem.to_host(count * 4)
-        return list(struct.unpack(f"{count}I", raw))
+        return list(struct.unpack("{}I".format(count), raw))
 
-    out = {
-        "counters": words(cnt, 24),
-        "fse_info": words(fsainfo, 8),
-        "fse_probs_nonzero": [v for v in words(fprobs, 256) if v],
-        "block_datas": [struct.unpack("IIII", cbd.to_host(16))],
-        "huf_refs": [struct.unpack("II", huf.to_host(8))],
-        "lit_refs": [struct.unpack("16I", lit.to_host(64))[i * 4:i * 4 + 4] for i in range(4)],
-        "seq_stream_to_ref": [struct.unpack("II", sqto.to_host(8))],
-        "seq_LLen": words(sll, 8), "seq_Offs": words(sof, 8), "seq_MLen": words(sml, 8),
-        "seq_blockid": words(sbi, 8),
-        "block_size_prefix": words(bsp, 8),
-        "decomp_hw_count": words(dhwc, 16),
-    }
+    from collections import OrderedDict
+    out = OrderedDict([
+        ("counters", words(cnt, 24)),
+        ("fse_info", words(fsainfo, 8)),
+        ("fse_probs_nonzero", [v for v in words(fprobs, 256) if v]),
+        ("block_datas", [struct.unpack("IIII", cbd.to_host(16))]),
+        ("huf_refs", [struct.unpack("II", huf.to_host(8))]),
+        ("lit_refs", [struct.unpack("16I", lit.to_host(64))[i * 4:i * 4 + 4] for i in range(4)]),
+        ("seq_stream_to_ref", [struct.unpack("II", sqto.to_host(8))]),
+        ("seq_LLen", words(sll, 8)), ("seq_Offs", words(sof, 8)), ("seq_MLen", words(sml, 8)),
+        ("seq_blockid", words(sbi, 8)),
+        ("block_size_prefix", words(bsp, 8)),
+        ("decomp_hw_count", words(dhwc, 16)),
+    ])
     return out
 
 
@@ -156,15 +161,15 @@ def main():
         cubin = f.read()
     payload = make_payload()
     block = make_compressed_block(payload)
-    print(f"payload len={len(payload)}  compressed block len={len(block)}")
-    print("block head:", block[:8].hex())
+    print("payload len={}  compressed block len={}".format(len(payload), len(block)))
+    print("block head:", binascii.hexlify(block[:8]).decode())
 
     drv = loader.Driver(0)
     fn = drv.load(cubin).function("main_0")
     out = run(drv, fn, block)
 
     for k, v in out.items():
-        print(f"{k}: {v}")
+        print("{}: {}".format(k, v))
     return 0
 
 

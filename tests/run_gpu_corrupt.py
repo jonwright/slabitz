@@ -56,7 +56,11 @@ Usage (from the worktree):
   timeout 5400 gpu-run --time 01:30:00 python3 tests/run_gpu_corrupt.py
   python3 tests/run_gpu_corrupt.py --replay build/corrupt_cases/gpu-fault-0.bin
 """
+
+from __future__ import print_function, division
+
 import argparse
+import bisect
 import ctypes as ct
 import json
 import os
@@ -64,6 +68,23 @@ import struct
 import subprocess
 import sys
 import random
+
+from py23 import run, makedirs, monotonic, from_le, to_le, as_bytes
+
+
+def _weighted(rng, population, weights):
+    """random.choices(population, weights=weights, k=1)[0], on Python 2.7 too.
+
+    Replicates the CPython 3.6+ algorithm exactly (bisect_right over the
+    cumulative weights on one rng.random() draw), so the chosen item AND the
+    RNG state advance match what random.choices produced on Python 3."""
+    cum = []
+    acc = 0
+    for w in weights:
+        acc += w
+        cum.append(acc)
+    total = cum[-1]
+    return population[bisect.bisect_right(cum, rng.random() * total)]
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LIB = os.path.join(ROOT, "build", "libslabitz.so")
@@ -157,6 +178,7 @@ def make_dctx(lib):
 # --------------------------------------------------------------------------
 def frame_spans(buf):
     """Yield (offset, size) of each zstd frame in `buf` (skipping skippable)."""
+    buf = bytearray(buf)  # buf[i] is an int on both Py2 and Py3
     n = len(buf)
     pos = 0
     spans = []
@@ -181,7 +203,7 @@ def frame_spans(buf):
             cab += {0: 1, 1: 2, 2: 4, 3: 8}[fcs_flag]
         pos = orig + cab
         while True:
-            bh = int.from_bytes(buf[pos:pos + 3], "little")
+            bh = from_le(buf[pos:pos + 3])
             last = bh & 1
             btype = (bh >> 1) & 3
             bsize = (bh >> 3) & 0x3FFFFF
@@ -204,6 +226,7 @@ def frame_spans(buf):
 
 def frame_blocks(frame):
     """Yield (btype, body_start, body_len) per block of one frame."""
+    frame = bytearray(frame)  # frame[i] is an int on both Py2 and Py3
     desc = frame[4]
     single = bool(desc & 0x20)
     pos = 5
@@ -216,7 +239,7 @@ def frame_blocks(frame):
         pos += {0: 1, 1: 2, 2: 4, 3: 8}[fcs_flag]
     out = []
     while True:
-        bh = int.from_bytes(frame[pos:pos + 3], "little")
+        bh = from_le(frame[pos:pos + 3])
         last = bh & 1
         btype = (bh >> 1) & 3
         bsize = (bh >> 3) & 0x3FFFFF
@@ -235,6 +258,7 @@ def frame_blocks(frame):
 
 
 def frame_content_size(frame):
+    frame = bytearray(frame)  # frame[i] is an int on both Py2 and Py3
     desc = frame[4]
     single = bool(desc & 0x20)
     pos = 5
@@ -248,7 +272,7 @@ def frame_content_size(frame):
     nb = {0: 1, 1: 2, 2: 4, 3: 8}[fcs_flag]
     if nb == 8:
         return struct.unpack_from("<Q", frame, pos)[0]
-    v = int.from_bytes(frame[pos:pos + nb], "little")
+    v = from_le(frame[pos:pos + nb])
     if nb == 2:
         v += 256
     return v
@@ -274,7 +298,7 @@ def mutate_frame(frame, body_start, body_len, kind, byte_off, rng):
         new_len = body_len - 4
         _set_block_size(fr, body_start - 3, new_len)
         del fr[body_start + body_len - 4:body_start + body_len]
-        return bytes(fr)
+        return as_bytes(fr)
     abs_off = body_start + byte_off
     if kind == "bit":
         fr[abs_off] ^= (1 << rng.randrange(8))
@@ -288,7 +312,7 @@ def mutate_frame(frame, body_start, body_len, kind, byte_off, rng):
             fr[body_start + byte_off + i] = rng.randrange(256)
     else:
         raise ValueError("unknown kind %r" % kind)
-    return bytes(fr)
+    return as_bytes(fr)
 
 
 # --------------------------------------------------------------------------
@@ -296,8 +320,8 @@ def mutate_frame(frame, body_start, body_len, kind, byte_off, rng):
 # [BE u32 c][c bytes].  Returns (total, block_bytes, records).
 # --------------------------------------------------------------------------
 def chunk_records(chunk, elem):
-    total = int.from_bytes(chunk[0:8], "big")
-    block_bytes = int.from_bytes(chunk[8:12], "big")
+    total = struct.unpack(">Q", chunk[0:8])[0]
+    block_bytes = struct.unpack(">I", chunk[8:12])[0]
     S = total // elem
     B = block_bytes // elem
     nfull = S // B
@@ -307,7 +331,7 @@ def chunk_records(chunk, elem):
     pos = 12
     recs = []
     for _ in range(nf):
-        cs = int.from_bytes(chunk[pos:pos + 4], "big")
+        cs = struct.unpack(">I", chunk[pos:pos + 4])[0]
         payload_start = pos + 4
         recs.append(dict(start=payload_start, size=cs,
                          payload=chunk[payload_start:payload_start + cs]))
@@ -322,7 +346,7 @@ def build_chunk(total, block_bytes, payloads):
     for p in payloads:
         out += struct.pack(">I", len(p))
         out += p
-    return bytes(out)
+    return as_bytes(out)
 
 
 # --------------------------------------------------------------------------
@@ -352,6 +376,7 @@ class _BR:
 def seq_modes_offset(body):
     """Offset within `body` of the sequence-section compression_modes byte, or
     None if the block has no sequences.  Bits: 7-6 LL, 5-4 OF, 3-2 ML."""
+    body = bytearray(body)  # body[i] is an int on both Py2 and Py3
     br = _BR(body)
     block_type = br.read(2)
     size_format = br.read(2)
@@ -411,7 +436,7 @@ def load_bases():
                 if cs is None:
                     raise ValueError("base %s has no FCS" % name)
             else:
-                cs = int.from_bytes(src[0:8], "big")
+                cs = struct.unpack(">Q", src[0:8])[0]
             out.append(dict(name=name, kind=kind, path=path, elem=elem,
                             src=src, cs=cs))
     return out
@@ -492,7 +517,7 @@ def build_mutant(base, rng):
         rec = cands[rng.randrange(len(cands))]
         mkind = rng.choice(MUT_KINDS)
         if base["kind"] == "bshuf":
-            payload = bytes(rec["payload"])
+            payload = rec["payload"]
             pframes = [(b, s, l) for b, s, l in frame_blocks(payload) if b == 2 and l >= 8]
             if not pframes:
                 raise ValueError("no compressed blocks inside chunk frame")
@@ -507,22 +532,22 @@ def build_mutant(base, rng):
         else:
             p = bytearray(rec["payload"])
             if mkind == "trunc":
-                mut_payload = bytes(p[:len(p) - 4])
+                mut_payload = as_bytes(p[:len(p) - 4])
             elif mkind == "zero":
                 p[rng.randrange(len(p))] = 0x00
-                mut_payload = bytes(p)
+                mut_payload = as_bytes(p)
             elif mkind == "ff":
                 p[rng.randrange(len(p))] = 0xFF
-                mut_payload = bytes(p)
+                mut_payload = as_bytes(p)
             elif mkind == "bit":
                 i = rng.randrange(len(p))
                 p[i] ^= (1 << rng.randrange(8))
-                mut_payload = bytes(p)
+                mut_payload = as_bytes(p)
             else:  # run8
                 start = rng.randrange(max(1, len(p) - 7))
                 for i in range(min(8, len(p) - start)):
                     p[start + i] = rng.randrange(256)
-                mut_payload = bytes(p)
+                mut_payload = as_bytes(p)
         new_payloads = [r["payload"] if r["start"] != rec["start"] else mut_payload
                         for r in recs]
         mut_chunk = build_chunk(total, block_bytes, new_payloads)
@@ -558,7 +583,7 @@ def _byte_writer():
             if self.pos % 8:
                 self.pos += 8 - (self.pos % 8)
         def tobytes(self):
-            return bytes(self.b)
+            return as_bytes(self.b)
     return BW
 
 
@@ -568,7 +593,7 @@ def build_named_seeds(bases):
     BW = _byte_writer()
 
     def block_header(bsize, btype, last=True):
-        return ((1 if last else 0) | (btype << 1) | (bsize << 3)).to_bytes(3, "little")
+        return to_le((1 if last else 0) | (btype << 1) | (bsize << 3), 3)
 
     def rle_literals(symbol, size, sf=1):
         bw = BW()
@@ -581,7 +606,7 @@ def build_named_seeds(bases):
         else:
             bw.write(size, 20)
         bw.align()
-        return bw.tobytes() + bytes([symbol & 0xFF])
+        return bw.tobytes() + bytes(bytearray([symbol & 0xFF]))
 
     def zero_seq_block(lit):
         return lit + b"\x00"
@@ -597,12 +622,12 @@ def build_named_seeds(bases):
             else:
                 fcs_flag = 3
         desc = (0x20 if single else 0) | (fcs_flag << 6)
-        out = struct.pack("<I", ZSTD_MAGIC) + bytes([desc])
+        out = struct.pack("<I", ZSTD_MAGIC) + bytes(bytearray([desc]))
         nb = {0: 1, 1: 2, 2: 4, 3: 8}[fcs_flag]
         if single and fcs_flag == 1:
             out += struct.pack("<H", (content_size - 256) & 0xFFFF)
         else:
-            out += (content_size & ((1 << (8 * nb)) - 1)).to_bytes(nb, "little")
+            out += to_le(content_size & ((1 << (8 * nb)) - 1), nb)
         return out
 
     jobs = []
@@ -638,7 +663,7 @@ def build_named_seeds(bases):
         if block_index >= len(blocks):
             return []
         btype, body_start, body_len = blocks[block_index]
-        body = frame[body_start:body_start + body_len]
+        body = bytearray(frame[body_start:body_start + body_len])
         off = seq_modes_offset(body)
         if off is None:
             return []
@@ -659,7 +684,7 @@ def build_named_seeds(bases):
                 nv |= (ll << 6) | (of << 4) | (3 << 2)
             fr = bytearray(frame)
             fr[body_start + off] = nv
-            res.append((name, bytes(fr)))
+            res.append((name, as_bytes(fr)))
         return res
 
     for bname, blk in [("v1.5.7-l3-text", 0), ("v1.5.7-l19-text", 1)]:
@@ -760,7 +785,7 @@ def classify(layout, ref, check_middle, rc, errmsg, out):
 # --------------------------------------------------------------------------
 def _write_job(job, seq):
     wd = os.path.join(JOBS, "job%05d" % seq)
-    os.makedirs(wd, exist_ok=True)
+    makedirs(wd)
     tp = os.path.join(wd, "triple.bin")
     open(tp, "wb").write(job["triple"])
     doc = dict(triple_path=tp, kind=job["kind"], elem=job.get("elem", 0),
@@ -782,7 +807,7 @@ def _spawn(job, seq):
     jp, tp = _write_job(job, seq)
     cmd = [sys.executable, os.path.abspath(__file__), "--worker", jp]
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                            text=True, cwd=ROOT)
+                            universal_newlines=True, cwd=ROOT)
     return proc, jp, tp
 
 
@@ -801,8 +826,7 @@ def build_job_list(rng, args, bases, named):
     n_mut = 0
     while n_mut < args.n:
         # the brief's mix: 40% stock zstd, 30% pac-zstd, 30% bitshuffle-LZ4
-        ctype = rng.choices(["stock", "pac-zstd", "pac-lz4"],
-                            weights=[40, 30, 30])[0]
+        ctype = _weighted(rng, ["stock", "pac-zstd", "pac-lz4"], [40, 30, 30])
         group = group_of[ctype]
         tup = rng.choice(group)
         base = bmap[tup[0]]
@@ -830,17 +854,17 @@ def run_all(args, bases, named):
     counts = {}
     saved = []
     results = []
-    os.makedirs(JOBS, exist_ok=True)
+    makedirs(JOBS)
     while queue or active:
         while queue and len(active) < PARALLEL:
             job = queue.popleft()
             proc, jp, tp = _spawn(job, seq)
             seq += 1
-            active.append((proc, jp, tp, job, time.monotonic()))
+            active.append((proc, jp, tp, job, monotonic()))
         # reap finished children and kill children that exceeded the timeout
         finished = []
         timed_out = []
-        now = time.monotonic()
+        now = monotonic()
         for item in list(active):
             proc, jp, tp, job, start = item
             if proc.poll() is not None:
@@ -889,7 +913,7 @@ def _collect(proc, jp):
 
 
 def _save_failure(bases, job, res_kind, res, tp):
-    os.makedirs(OUT, exist_ok=True)
+    makedirs(OUT)
     n = 0
     while os.path.exists(os.path.join(OUT, "%s-%d.bin" % (res_kind, n))):
         n += 1
@@ -995,7 +1019,7 @@ def main():
     if args.replay:
         return replay(args.replay)
 
-    subprocess.run(["make", "-s", "-C", ROOT], check=True)
+    run(["make", "-s", "-C", ROOT], check=True)
     lib = load()
     bases = load_bases()
 

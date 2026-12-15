@@ -5,6 +5,9 @@ Chain: parse the real block -> build the LLen/Offs/MLen FSE DTables (cpu_ref_ifs
 run the SingleStream sequence decoder (cpu_ref_dsq) on the seq-stream segment ->
 compare to the educational decoder's `SEQ` hook (flat ll ml off triples).
 """
+
+from __future__ import print_function, division
+
 import os
 import random
 import sys
@@ -38,7 +41,8 @@ def make_payload(n=541, seed=1):
         w = " ".join(random.choice(words) for _ in range(int(n) if n > 10000 else 12000))
         return w.encode()
     random.seed(seed)
-    return (b"hello world " * 20 + b"\n" + bytes(random.randrange(32, 127) for _ in range(n - 200)))[:n]
+    return (b"hello world " * 20 + b"\n" + bytes(bytearray(
+        random.randrange(32, 127) for _ in range(n - 200))))[:n]
 
 
 def main():
@@ -108,16 +112,19 @@ def main():
         tl, tm, to = truth[i]
         if ll != tl or ml != tm:
             mism += 1
-            print(f"  seq {i}: cfg=({ll},{ml},{off}) oracle=({tl},{tm},{to}) LLEN_MLEN_MISMATCH")
+            print("  seq {}: cfg=({},{},{}) oracle=({},{},{}) LLEN_MLEN_MISMATCH".format(
+                i, ll, ml, off, tl, tm, to))
         # Offs: DS emits the offset-history-encoded value; for a non-repeat coded offset (>3)
         # it equals the oracle's coded offset. Rep offsets (to<=3) need matching the folded value.
         if to > 3 and off != to:
             mism += 1
-            print(f"  seq {i}: off cfg={off} oracle(coded)={to} OFFS_MISMATCH")
+            print("  seq {}: off cfg={} oracle(coded)={} OFFS_MISMATCH".format(i, off, to))
 
     ok = mism == 0 and len(out_llen) == num_seqs
-    print(f"{'PASS' if ok else 'FAIL'}: cfg seqs={len(out_llen)} oracle={num_seqs} mismatches={mism}")
-    print(f"  LLen={out_llen} MLen={out_mlen} Offs={out_offs} (final offs {fo1:#x},{fo2:#x},{fo3:#x} totalMLen={total_mlen})")
+    print("{}: cfg seqs={} oracle={} mismatches={}".format(
+        "PASS" if ok else "FAIL", len(out_llen), num_seqs, mism))
+    print("  LLen={} MLen={} Offs={} (final offs {:#x},{:#x},{:#x} totalMLen={})".format(
+        out_llen, out_mlen, out_offs, fo1, fo2, fo3, total_mlen))
     print("compared %d sequences" % (num_seqs if ok else 0))
     return 0 if ok and num_seqs > 0 else 1
 

@@ -19,15 +19,16 @@ Usage:  sbz pytest            (== python3 -m pytest tests)
 """
 
 import os
-import pathlib
 import re
 import subprocess
 import sys
 
 import pytest
 
-ROOT = pathlib.Path(__file__).resolve().parent.parent
-TESTS = ROOT / "tests"
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+TESTS = os.path.join(ROOT, "tests")
+sys.path.insert(0, TESTS)
+from py23 import run
 
 # Scripts that take more than 60 s, measured once on the login node's L40S
 # (shared GPU); listed so `sbz pytest -m "not slow"` can skip them.
@@ -76,9 +77,8 @@ class Spec:
         for kv in self.envs:
             k, v = kv.split("=", 1)
             env[k] = v
-        cmd = [sys.executable, str(TESTS / (self.script + ".py"))] + list(self.argv)
-        p = subprocess.run(cmd, env=env, capture_output=True, text=True,
-                           timeout=self.timeout)
+        cmd = [sys.executable, os.path.join(TESTS, self.script + ".py")] + list(self.argv)
+        p = run(cmd, env=env, capture=True, text=True, timeout=self.timeout)
         if p.returncode != 0:
             raise AssertionError(
                 "%s failed rc=%d\n--- STDOUT ---\n%s\n--- STDERR ---\n%s"
@@ -88,7 +88,7 @@ class Spec:
 
 def sbz_test_scripts():
     """The `run_t tests/*.py` lines of cmd_test in tools/sbz.sh."""
-    text = (ROOT / "tools" / "sbz.sh").read_text()
+    text = open(os.path.join(ROOT, "tools", "sbz.sh")).read()
     names = re.findall(r"^\s*run_t tests/([A-Za-z0-9_]+)\.py", text, re.M)
     if not names:
         raise RuntimeError("sbz.sh: no run_t tests/ lines found")
@@ -97,7 +97,7 @@ def sbz_test_scripts():
 
 def kernel_scripts():
     """(script, kernel, envs) tuples from the SCRIPTS table of the kernel runner."""
-    text = (TESTS / "run_kernel_scripts.sh").read_text()
+    text = open(os.path.join(TESTS, "run_kernel_scripts.sh")).read()
     m = re.search(r'SCRIPTS="\n(.*?)\n"', text, re.S)
     if not m:
         raise RuntimeError("run_kernel_scripts.sh: no SCRIPTS table found")
@@ -116,7 +116,7 @@ def kernel_scripts():
 
 def is_retired(script):
     try:
-        head = (TESTS / (script + ".py")).read_text().splitlines()[:5]
+        head = open(os.path.join(TESTS, script + ".py")).read().splitlines()[:5]
     except OSError:
         return False
     return any(l.startswith('"""RETIRED (T01):') for l in head)
@@ -127,8 +127,8 @@ def cubin_path(kernel):
     sys.path.insert(0, str(TESTS))
     import kparams
     rel = kparams.info(kernel)["cubin"]
-    kdir = os.environ.get("SLABITZ_KERNEL_DIR", str(ROOT / "build"))
-    return str(pathlib.Path(kdir) / rel)
+    kdir = os.environ.get("SLABITZ_KERNEL_DIR", os.path.join(ROOT, "build"))
+    return os.path.join(kdir, rel)
 
 
 def build_specs():

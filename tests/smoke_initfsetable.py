@@ -1,7 +1,7 @@
 """RETIRED (T01): checks only that 64 elements were written; compare_initfsetable.py
 launches the same kernel and compares every table element with kernels/cpu_ref_ifs.py.
 
-First-launch smoke test for kernels/InitFseTable.slang — pure CUDA (Driver API).
+First-launch smoke test for kernels/InitFseTable.slang -- pure CUDA (Driver API).
 
 No torch / no cudart: device memory is allocated with ``cuMemAlloc`` and copied with
 ``cuMemcpy{DtoH,HtoD}``. This validates the Slang->CUDA integration contract that any
@@ -21,6 +21,8 @@ Usage::
 
 Build the cubin first with tools/build_all.py (-> build/ifs/ifs.cubin, the default).
 """
+
+from __future__ import print_function, division
 
 import ctypes as ct
 import struct
@@ -42,7 +44,7 @@ class _Buf(ct.Structure):
 def _i32(src):
     """Raw little-endian int32 bytes -> ctypes c_int32 list."""
     n = len(src) // 4
-    return list(struct.unpack(f"{n}i", src))
+    return list(struct.unpack("{}i".format(n), src))
 
 
 def main():
@@ -62,7 +64,7 @@ def main():
     dargs = loader.DeviceMemory(drv, 16 * 4)         # int32[16]
     out = loader.DeviceMemory(drv, 4096 * 4)         # uint32/int32[4096]
 
-    probs.from_host(struct.pack("64i", *([0] * 63), 64))
+    probs.from_host(struct.pack("64i", *([0] * 63 + [64])))
     fse = [0] * 1024
     fse[256] = fse_info                     # tableIndex = tableStartIndex(0)+groupId(0)
     infos.from_host(struct.pack("1024i", *fse))
@@ -90,7 +92,7 @@ def main():
 
     head = _i32(out.to_host(64 * 4))
     written = sum(1 for v in head if v != -12345678)
-    print(f"elements[0:64] written: {written}/64")
+    print("elements[0:64] written: {}/64".format(written))
     print("first 16:", head[:16])
     if written == 0:
         print("SMOKE FAIL: kernel wrote nothing")

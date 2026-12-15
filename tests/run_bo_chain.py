@@ -8,6 +8,9 @@ ABI) and compares the per-block dest offsets to kernels/cpu_ref_bo.py.
 Usage:
     PYTHONPATH=$PWD python3 tests/run_bo_chain.py build/bo/bo.cubin
 """
+
+from __future__ import print_function, division
+
 import ctypes as ct
 import struct
 import os
@@ -28,7 +31,7 @@ class Buf(ct.Structure):
 
 def dm(drv, lst, nbytes=4):
     m = loader.DeviceMemory(drv, len(lst) * nbytes)
-    m.from_host(struct.pack(f"{len(lst)}{'Q' if nbytes == 8 else 'i'}", *lst))
+    m.from_host(struct.pack("{}{}".format(len(lst), "Q" if nbytes == 8 else "i"), *lst))
     return m
 
 
@@ -48,8 +51,8 @@ def run_gpu(drv, fn, block_size_prefix, per_frame_block_count_all, frame_refs,
     kparams.check_args("ComputeDestBlockOffsets", args)
     fn(grid=(ngroups, 1, 1), block=(128, 1, 1), args=args)
     drv.synchronize()
-    dests = list(struct.unpack(f"{work_item_count}I", oM.to_host(work_item_count * 4)))
-    st = struct.unpack(f"{frame_count}I", sM.to_host(frame_count * 4))
+    dests = list(struct.unpack("{}I".format(work_item_count), oM.to_host(work_item_count * 4)))
+    st = struct.unpack("{}I".format(frame_count), sM.to_host(frame_count * 4))
     return dests, {i: s for i, s in enumerate(st) if s}
 
 
@@ -100,8 +103,9 @@ def check(drv, fn, name, sizes, frame_refs):
     cpu, cst = ref_frame_bounds_status(prefix, per_frame, frame_refs, work_item_count, frame_count)
     mism = [(j, gpu[j], cpu[j]) for j in range(work_item_count) if gpu[j] != cpu[j]]
     good = not mism and gst == cst and (name == "fit") == (not cst)
-    print(f"{'PASS' if good else 'FAIL'}: ComputeDestBlockOffsets {name} ({work_item_count} blocks, "
-          f"{len(mism)} mismatch, status gpu {gst} cpu {cst})")
+    print("{}: ComputeDestBlockOffsets {} ({} blocks, "
+          "{} mismatch, status gpu {} cpu {})".format("PASS" if good else "FAIL", name,
+                                                      work_item_count, len(mism), gst, cst))
     if mism:
         print("   mismatches:", mism)
         print("   gpu:", gpu)

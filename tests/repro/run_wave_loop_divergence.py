@@ -11,6 +11,9 @@ Usage:
     run_wave_loop_divergence.py [cubin]
 The cubin is built by tools/build_cuda.py from wave_loop_divergence.slang.
 """
+
+from __future__ import print_function, division
+
 import os
 import struct
 import subprocess
@@ -19,6 +22,8 @@ import ctypes as ct
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.join(ROOT, "tests"))
+from py23 import run  # noqa: E402
 from slabitz import loader
 
 _CUBIN = sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(__file__), "wave_loop_divergence.cubin")
@@ -40,7 +45,7 @@ def _uniform_run(drv, fn, n, wbytes):
     nm = loader.DeviceMemory(drv, 4)
     nm.from_host(struct.pack("I", n))
     out = loader.DeviceMemory(drv, 4)
-    out.from_host(bytes(4))
+    out.from_host(b"\x00" * 4)
     args = [Buf(w.ptr, (len(wbytes) + 3) // 4), Buf(nm.ptr, 1), Buf(out.ptr, 1)]
     fn(grid=(1, 1, 1), block=(32, 1, 1), args=args, shared=4)
     drv.synchronize()
@@ -50,7 +55,7 @@ def _uniform_run(drv, fn, n, wbytes):
 def _run_entry(entry, n, timeout=20):
     drv = loader.Driver(0)
     fn = drv.load(_cubin()).function(entry)
-    wbytes = bytes([2]) * n
+    wbytes = bytes(bytearray([2])) * n
     return _uniform_run(drv, fn, n, wbytes)
 
 
@@ -79,11 +84,11 @@ def main():
     print("  informational: %d/256 sums match (sum not asserted -- see module docstring)" % (256 - len(wrong)))
 
     # ---- original form must hang at n=126 (partial iteration) ----
-    rc = subprocess.run([sys.executable, "-c",
-                         "import sys;sys.path.insert(0,%r);"
-                         "import tests.repro.run_wave_loop_divergence as r;"
-                         "r._CUBIN=%r;r._run_entry('main_orig', 126)" % (os.getcwd(), _CUBIN)],
-                        capture_output=True, timeout=25)
+    rc = run([sys.executable, "-c",
+              "import sys;sys.path.insert(0,%r);"
+              "import tests.repro.run_wave_loop_divergence as r;"
+              "r._CUBIN=%r;r._run_entry('main_orig', 126)" % (os.getcwd(), _CUBIN)],
+             capture=True, timeout=25)
     hung = rc.returncode != 0
     print("original form @ n=126: %s" % ("HANGED (as expected)" if hung else "finished (unexpected!)"))
     return 0

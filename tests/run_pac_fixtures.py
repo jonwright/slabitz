@@ -17,6 +17,9 @@ any of the three kinds (the RLE empty-frames case has no sequences by design).
 
 Usage:  python3 tests/run_pac_fixtures.py [--stats]
 """
+
+from __future__ import print_function, division
+
 import ctypes as ct
 import hashlib
 import json
@@ -31,6 +34,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 sys.path.insert(0, HERE)
+from py23 import run  # noqa: E402
 LIB = os.path.join(ROOT, "build", "libslabitz.so")
 KDIR = os.environ.get("SLABITZ_KERNEL_DIR", os.path.join(ROOT, "build"))
 DATA = os.path.join(ROOT, "data", "pac")
@@ -156,8 +160,8 @@ def check_case(lib, case, chunk_bin, index, failures):
 # ---------------------------------------------------------------------- stats
 def parse_chunk_blocks(chunk, e):
     """Split a filter-32008 chunk into its block frames and the raw tail."""
-    total = int.from_bytes(chunk[0:8], "big")
-    block_bytes = int.from_bytes(chunk[8:12], "big")
+    total = struct.unpack(">Q", chunk[0:8])[0]
+    block_bytes = struct.unpack(">I", chunk[8:12])[0]
     S = total // e
     B = block_bytes // e
     nfull = S // B
@@ -167,7 +171,7 @@ def parse_chunk_blocks(chunk, e):
     pos = 12
     blocks = []
     for _ in range(nf):
-        cs = int.from_bytes(chunk[pos:pos + 4], "big")
+        cs = struct.unpack(">I", chunk[pos:pos + 4])[0]
         blocks.append(chunk[pos + 4:pos + 4 + cs])
         pos += 4 + cs
     return blocks
@@ -208,7 +212,7 @@ def case_match_kinds(case, chunk_bin, index, failures):
 
 
 def main():
-    subprocess.run(["make", "-s", "-C", ROOT], check=True)
+    run(["make", "-s", "-C", ROOT], check=True)
     lib = load()
     failures = []
     stats = "--stats" in sys.argv[1:]
