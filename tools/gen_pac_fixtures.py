@@ -25,15 +25,19 @@ match).  The detector frames are mostly zero, so off==1 and the two off==P
 kinds come from the mask fill: mask=0 yields the zero runs, mask=max-1 yields
 the constant-fill planes that pac merges.
 """
+from __future__ import print_function, division
+
+import collections
 import ctypes as ct
 import hashlib
 import json
 import os
-import subprocess
 import sys
-import tempfile
 
 import numpy as np
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tests"))
+from py23 import run as py23_run, makedirs  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -89,11 +93,11 @@ def pac_ident():
     commit = "?"
     if PAC_SRC:
         try:
-            commit = subprocess.run(["git", "-C", PAC_SRC, "rev-parse", "HEAD"],
-                                    capture_output=True, text=True, check=True).stdout.strip()
+            commit = py23_run(["git", "-C", PAC_SRC, "rev-parse", "HEAD"],
+                              capture=True, text=True, check=True).stdout.strip()
         except Exception:
-            commit = subprocess.run(["git", "-C", PAC_SRC, "describe", "--always", "--dirty"],
-                                    capture_output=True, text=True).stdout.strip() or "?"
+            commit = py23_run(["git", "-C", PAC_SRC, "describe", "--always", "--dirty"],
+                              capture=True, text=True).stdout.strip() or "?"
     return (version, commit)
 
 
@@ -104,8 +108,9 @@ def frame_from(case, fi, mask4m, datasets):
     dmax = int(np.iinfo(dt).max)
     if src is None:  # synthetic all-zero frame
         W = datasets["width"]
-        return np.zeros((rows, W), dtype=dt), {"source": "NONE", "frame": fi, "rows": [0, rows],
-                                               "width": W, "mask": None}
+        return np.zeros((rows, W), dtype=dt), \
+            collections.OrderedDict([("source", "NONE"), ("frame", fi), ("rows", [0, rows]),
+                                     ("width", W), ("mask", None)])
     ds = datasets[src]
     base = ds[frames[fi]]
     fr = np.clip(base[:rows].astype(np.uint64), 0, dmax).astype(dt)
@@ -113,9 +118,10 @@ def frame_from(case, fi, mask4m, datasets):
         m = int(dmax - 1) if mval == "max-1" else int(mval)
         fr[mask4m[:rows]] = m
     fr = np.ascontiguousarray(fr)
-    meta = {"source": src, "dataset": dsname, "frame": int(frames[fi]), "rows": [0, rows],
-            "width": int(base.shape[1]), "mask": None if mval is None else (
-                "max-1" if mval == "max-1" else int(mval))}
+    meta = collections.OrderedDict([
+        ("source", src), ("dataset", dsname), ("frame", int(frames[fi])),
+        ("rows", [0, rows]), ("width", int(base.shape[1])),
+        ("mask", None if mval is None else ("max-1" if mval == "max-1" else int(mval)))])
     return fr, meta
 
 
@@ -124,7 +130,7 @@ def main():
         raise SystemExit("gen_pac_fixtures: $PAC_LIB (%s) not set or not a file" % PAC_LIB)
     if not EX or not os.path.isdir(EX):
         raise SystemExit("gen_pac_fixtures: $SLABITZ_EXAMPLES (%s) not set or not a dir" % EX)
-    os.makedirs(OUT, exist_ok=True)
+    makedirs(OUT)
 
     import h5py  # noqa
     import hdf5plugin  # noqa  (reads the bitshuffle datasets)
@@ -166,23 +172,26 @@ def main():
             if m <= 0:
                 raise SystemExit("gen_pac_fixtures: %s frame %d: pac_compress_chunk rc=%d"
                                  % (name, fi, m))
-            data = bytes(buf[:m].tobytes())
+            data = buf[:m].tobytes()
             chunks.append(data)
-            meta.update({"elem_size": e, "codec": codec,
-                         "decoded_bytes": int(fb),
-                         "sha256": hashlib.sha256(fr.tobytes()).hexdigest()})
+            meta.update(collections.OrderedDict([
+                ("elem_size", e), ("codec", codec),
+                ("decoded_bytes", int(fb)),
+                ("sha256", hashlib.sha256(fr.tobytes()).hexdigest())]))
             metas.append(meta)
 
         index = []
         off = 0
         for ch in chunks:
-            index.append({"offset": off, "length": len(ch)})
+            index.append(collections.OrderedDict([("offset", off), ("length", len(ch))]))
             off += len(ch)
         chunk_bin = b"".join(chunks)
         total_size += len(chunk_bin)
 
-        j = {"case": name, "codec": codec, "elem_size": e, "block_bytes": int(block_bytes),
-             "frames": metas, "pac_version": ver, "pac_commit": commit}
+        j = collections.OrderedDict([
+            ("case", name), ("codec", codec), ("elem_size", e),
+            ("block_bytes", int(block_bytes)), ("frames", metas),
+            ("pac_version", ver), ("pac_commit", commit)])
         base = os.path.join(OUT, name)
         with open(base + ".chunk.bin", "wb") as fh:
             fh.write(chunk_bin)

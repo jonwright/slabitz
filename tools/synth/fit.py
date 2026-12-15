@@ -17,14 +17,19 @@
 The result is ``params/<key>.json`` (scalars, small, reviewable) and
 ``params/<key>.npz`` (the maps and the sample).
 """
+from __future__ import print_function, division
 
 import json
 import os
+import sys
 
 import numpy as np
 
 from . import keys as K
 from . import metrics, twin
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "tests"))
+from py23 import makedirs, default_rng  # noqa: E402
 
 NFRAMES = 12
 K_CANDIDATES = [None, 60.0, 20.0, 8.0, 4.0, 2.0, 1.0, 0.5, 0.25]
@@ -145,7 +150,7 @@ def fit(key, params_dir=K.PARAMS_DIR, nfit=NFRAMES, log=print):
     log("%s: %d frames %s %s, masked %.4f" % (key, len(fr), shape, dtype, 1 - nlive / live.size))
 
     # clip: the 99.99th percentile of live values (at least 2)
-    rng = np.random.default_rng(12345)
+    rng = default_rng(12345)
     samp = np.concatenate([f[live][rng.integers(0, nlive, 400000)] for f in fr]).astype(np.float64)
     clip = max(2.0, float(np.percentile(samp, 99.99)))
     # block means of the clipped frames
@@ -251,7 +256,7 @@ def fit(key, params_dir=K.PARAMS_DIR, nfit=NFRAMES, log=print):
         log("  lam %-8g..%-8g px %-9d k=%s (JSD %.4f)" % (edges[j], edges[j + 1], n, params["k_vals"][j], best[j][0]))
     log("  B=%d clip=%.0f hot/frame real %.1f natural %.1f added %.1f" % (
         B, clip, nhot / len(fr), natural, params["hot_per_frame"]))
-    os.makedirs(params_dir, exist_ok=True)
+    makedirs(params_dir)
     with open(os.path.join(params_dir, key + ".json"), "w") as fh:
         json.dump(params, fh, indent=1, sort_keys=True)
         fh.write("\n")

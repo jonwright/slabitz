@@ -18,11 +18,12 @@ nvCOMP input is device-resident on the card; timing is the median of N
 repetitions of codec.encode() only (input already uploaded before the loop),
 with the codec internal stream synchronised by the encode/decode wrappers.
 """
+from __future__ import print_function, division
+
 import argparse
 import ctypes as ct
 import os
 import sys
-import time
 
 import h5py
 import hdf5plugin  # noqa: F401
@@ -30,6 +31,9 @@ import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "tools"))
+sys.path.insert(0, os.path.join(ROOT, "tests"))
+# pac_ref, py23
+from py23 import as_bytes, perf_counter  # noqa: E402
 
 # nvCOMP may be importable only with PYTHONPATH=shared/nvcomp; add it if absent
 _PY = os.environ.get("PYTHONPATH", "")
@@ -108,7 +112,7 @@ class PrimaryCtx:
     def dtoh(self, ptr, nbytes):
         buf = (ct.c_uint8 * nbytes)()
         assert self.cu.cuMemcpyDtoH_v2(buf, ptr, nbytes) == 0
-        return bytes(buf)
+        return as_bytes(buf)
 
 
 def load_sbz():
@@ -133,7 +137,7 @@ def read_buf(lib, ec, name):
     assert lib.sbz_ectx_read_buffer(ec, name.encode(), None, ct.byref(n)) == 0
     buf = (ct.c_uint8 * max(n.value, 1))()
     assert lib.sbz_ectx_read_buffer(ec, name.encode(), buf, ct.byref(n)) == 0
-    return bytes(buf[: n.value])
+    return as_bytes(buf)[: n.value]
 
 
 def transpose_pacref(frame_u8, elem_size, block_bytes):
@@ -152,7 +156,7 @@ def transpose_pacref(frame_u8, elem_size, block_bytes):
         if tail > 0:
             out.extend(frame_u8[done + nb: done + b])
         done += b
-    return bytes(out)
+    return bytes(bytearray(out))
 
 
 def transpose_lib(frame_u8, elem_size, block_bytes, nframes, drv, lib, ec):
@@ -208,11 +212,11 @@ def bench_codec(drv, trans_bytes, chunk_size, algorithm, reps=20, warmup=3):
             drv.dtoh(scratch, int(np.prod(ci["shape"])) * np.dtype(ci["typestr"]).itemsize)
         times = []
         for _ in range(reps):
-            t0 = time.perf_counter()
+            t0 = perf_counter()
             enc = codec.encode(src_batch, compression_config=cfg)
             ci = enc[0].__cuda_array_interface__
             drv.dtoh(scratch, int(np.prod(ci["shape"])) * np.dtype(ci["typestr"]).itemsize)
-            times.append(time.perf_counter() - t0)
+            times.append(perf_counter() - t0)
         med = float(np.median(times))
         total_comp = sum(encode_size(e) for e in enc)
         return med, total_comp, len(trans_bytes), nchunks
@@ -242,7 +246,7 @@ def roundtrip_ok(drv, codec_alg, trans_bytes, chunk_size):
             ci = getattr(d, "__cuda_array_interface__", None)
             n = int(np.prod(ci["shape"])) * np.dtype(ci["typestr"]).itemsize
             got.extend(drv.dtoh(ci["data"][0], n))
-        return bytes(got[: len(trans_bytes)]) == trans_bytes
+        return bytes(bytearray(got[: len(trans_bytes)])) == trans_bytes
     finally:
         drv.free(d_in)
 

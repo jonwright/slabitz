@@ -9,6 +9,7 @@
   subset                   the committed subset -> tests/data/synth/
   determinism              generate twice, compare sha256 of every file
 """
+from __future__ import print_function, division
 
 import argparse
 import hashlib
@@ -19,6 +20,9 @@ import sys
 import numpy as np
 
 from . import encode, fit as fit_mod, keys as K, metrics, twin
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "tests"))
+from py23 import makedirs  # noqa: E402
 
 TWIN_FRAMES = 16
 SEED = 4213
@@ -47,7 +51,7 @@ def cmd_fit(args):
 def write_twin(key, outdir, nframes=TWIN_FRAMES, seed=SEED):
     params, arrays = twin.load_params(key, K.PARAMS_DIR)
     fr = twin.frames(params, arrays, nframes, seed, mask_kind="native")
-    os.makedirs(outdir, exist_ok=True)
+    makedirs(outdir)
     files = {}
     raw = os.path.join(outdir, "raw.npy")
     np.save(raw, fr)
@@ -252,7 +256,7 @@ def _crop_window(idx, size=CROP, want=0.12):
 def cmd_subset(args):
     from . import ext, worst
     out = args.dir or os.path.join(K.WT, "tests", "data", "synth")
-    os.makedirs(out, exist_ok=True)
+    makedirs(out)
     for f in os.listdir(out):
         os.remove(os.path.join(out, f))
     man = {}
@@ -282,7 +286,7 @@ def cmd_subset(args):
             continue
         name = "worst_%s.zst" % c.name
         open(os.path.join(out, name), "wb").write(c.zst)
-        raw = bytes(c.raw)
+        raw = c.raw
         man[name] = {"raw_sha256": hashlib.sha256(raw).hexdigest(), "bytes": len(raw),
                      "expected_reject": bool(c.meta.get("expected_reject"))}
     for c in worst_:                               # the small HDF5 shape cases

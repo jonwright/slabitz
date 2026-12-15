@@ -18,21 +18,23 @@ Usage:
   pixi run build-fatbins                                   # default archs into build/kernels
   python3 tools/build_fatbins.py --archs none --out build/kernels_ptx   # PTX only
 """
+from __future__ import print_function, division
+
 import argparse
-import concurrent.futures
+import multiprocessing
 import os
-import pathlib
 import shutil
-import subprocess
 import sys
 import time
 
-HERE = pathlib.Path(__file__).resolve().parent
-ROOT = HERE.parent
-sys.path.insert(0, str(HERE))
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+sys.path.insert(0, HERE)
+sys.path.insert(0, os.path.join(ROOT, "tests"))
 from build_all import KERNEL_MAP  # noqa: E402
+from py23 import run as py23_run, makedirs  # noqa: E402
 
-SLANGINC = str(ROOT / "third_party" / "slang" / "include")
+SLANGINC = os.path.join(ROOT, "third_party", "slang", "include")
 SHIM = "slang_cuda_prevolta.h"   # pre-Volta wave semantics (no-op on sm_70+)
 ARCHS = "50,52,60,61,70,75,80,86,89,90"
 
@@ -49,15 +51,15 @@ def compile_one(job):
         # no-op from sm_70, so one .cu serves every architecture).
         cmd = [nvcc, "-arch=" + arch, "-cubin", "-I", str(HERE), "-I", SLANGINC,
                "-include", SHIM, cu, "-o", dst]
-    subprocess.run(cmd, check=True)
+    py23_run(cmd, check=True)
     return dst
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("--out", default=str(ROOT / "build" / "kernels"),
+    ap.add_argument("--out", default=os.path.join(ROOT, "build", "kernels"),
                     help="output directory (build/kernels/<sub>/<stem>.fatbin)")
-    ap.add_argument("--build", default=str(ROOT / "build"),
+    ap.add_argument("--build", default=os.path.join(ROOT, "build"),
                     help="dir holding build/<sub>/<ker>.cu (tools/build_all.py) and build/sm_35")
     ap.add_argument("--archs", default=ARCHS,
                     help="comma-separated SASS archs, or 'none' for a PTX-only set")
@@ -65,20 +67,21 @@ def main(argv=None):
                     help="compute capability of the forward-compat PTX image (default 90)")
     ap.add_argument("--nvcc", default=os.environ.get("NVCC", "nvcc"))
     ap.add_argument("--fatbinary", default=os.environ.get("FATBINARY", "fatbinary"))
-    ap.add_argument("--jobs", default=os.cpu_count(), type=int)
+    ap.add_argument("--jobs", default=multiprocessing.cpu_count(), type=int)
     ap.add_argument("--no-sm35", action="store_true")
     a = ap.parse_args(argv)
 
-    build = pathlib.Path(a.build)
-    out = pathlib.Path(a.out)
-    out.mkdir(parents=True, exist_ok=True)
+    build = a.build
+    out = a.out
+    makedirs(out)
     # the kernel set's build ID (tools/gen_kernel_table.py); the sm_35 cubins
     # must come from the same kernel sources
-    kid = (build / "sbz_kernels.id")
-    if not kid.exists():
+    kid = os.path.join(build, "sbz_kernels.id")
+    if not os.path.exists(kid):
         raise SystemExit("missing %s (run tools/build_all.py first)" % kid)
-    kid35 = build / "sm_35" / "sbz_kernels.id"
-    if not a.no_sm35 and (not kid35.exists() or kid35.read_bytes() != kid.read_bytes()):
+    kid35 = os.path.join(build, "sm_35", "sbz_kernels.id")
+    if not a.no_sm35 and (not os.path.exists(kid35) or
+                          open(kid35, "rb").read() != open(kid, "rb").read()):
         raise SystemExit("%s is missing or differs from %s: the sm_35 cubins are from other "
                          "kernel sources; rerun `pixi run -e kepler build-sm35`" % (kid35, kid))
     if a.archs.lower() == "none":
@@ -86,21 +89,21 @@ def main(argv=None):
     else:
         sass_archs = [x.strip() for x in a.archs.split(",") if x.strip()]
 
-    tmp = build / "_fatbin_tmp"
-    tmp.mkdir(parents=True, exist_ok=True)
+    tmp = os.path.join(build, "_fatbin_tmp")
+    makedirs(tmp)
     t0 = time.time()
     jobs = []                      # tuple for compile_one
     per_kernel = []                # (stem, [ (sm, kind, file), ... ]) in image order
 
     for ker, sub, cubin in KERNEL_MAP:
-        cu = build / sub / ("%s.cu" % ker)
-        if not cu.exists():
+        cu = os.path.join(build, sub, "%s.cu" % ker)
+        if not os.path.exists(cu):
             raise SystemExit("missing %s (run tools/build_all.py first)" % cu)
         stem = cubin[:-len(".cubin")]
         imgs = []
         # fatbinary's image3 `sm=` is the bare compute capability (35, 50, ...).
-        sm35_cubin = build / "sm_35" / sub / cubin
-        if sm35_cubin.exists():
+        sm35_cubin = os.path.join(build, "sm_35", sub, cubin)
+        if os.path.exists(sm35_cubin):
             imgs.append(("35", "elf", sm35_cubin))
         elif not a.no_sm35:
             raise SystemExit(
@@ -108,37 +111,39 @@ def main(argv=None):
                 "cubins, or pass --no-sm35 to skip them" % sm35_cubin)
         for arch in sass_archs:
             s = "sm_%s" % arch
-            img = tmp / ("%s_%s.sass" % (sub, s))
+            img = os.path.join(tmp, "%s_%s.sass" % (sub, s))
             jobs.append((ker, sub, s, str(cu), str(img), a.nvcc))
             imgs.append((arch, "elf", img))
         ptx_arch = "compute_%s" % a.ptx
-        ptx = tmp / ("%s_compute_%s.ptx" % (sub, a.ptx))
+        ptx = os.path.join(tmp, "%s_compute_%s.ptx" % (sub, a.ptx))
         jobs.append((ker, sub, ptx_arch, str(cu), str(ptx), a.nvcc))
         imgs.append((a.ptx, "ptx", ptx))
         per_kernel.append((sub, stem, imgs))
 
     total_size = 0
     built = 0
+    pool = multiprocessing.pool.ThreadPool(a.jobs)
     try:
         print("compiling %d images for %d kernels with %d worker(s)" %
-              (len(jobs), len(KERNEL_MAP), a.jobs), flush=True)
-        with concurrent.futures.ProcessPoolExecutor(max_workers=a.jobs) as ex:
-            for _ in ex.map(compile_one, jobs):
-                pass
+              (len(jobs), len(KERNEL_MAP), a.jobs))
+        sys.stdout.flush()
+        pool.map(compile_one, jobs)
         for sub, stem, imgs in per_kernel:
-            d = out / sub
-            d.mkdir(parents=True, exist_ok=True)
-            fat = d / ("%s.fatbin" % stem)
+            d = os.path.join(out, sub)
+            makedirs(d)
+            fat = os.path.join(d, "%s.fatbin" % stem)
             cmd = [a.fatbinary, "--create=" + str(fat), "-64"] + \
                   ["--image3=kind=%s,sm=%s,file=%s" % (kind, sm, f)
                    for sm, kind, f in imgs]
-            subprocess.run(cmd, check=True)
-            total_size += fat.stat().st_size
+            py23_run(cmd, check=True)
+            total_size += os.path.getsize(fat)
             built += 1
-            print("* %s (%.1f KB, %d images)" % (fat, fat.stat().st_size / 1e3, len(imgs)),
-                  flush=True)
-        (out / "sbz_kernels.id").write_bytes(kid.read_bytes())
+            print("* %s (%.1f KB, %d images)" % (fat, os.path.getsize(fat) / 1e3, len(imgs)))
+            sys.stdout.flush()
+        open(os.path.join(out, "sbz_kernels.id"), "wb").write(open(kid, "rb").read())
     finally:
+        pool.close()
+        pool.join()
         shutil.rmtree(tmp, ignore_errors=True)
     wall = time.time() - t0
     print("done: %d fatbins in %.1f s, %.1f MB" % (built, wall, total_size / 1e6))

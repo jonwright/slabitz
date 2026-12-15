@@ -10,15 +10,20 @@ chosen code, zero-sequence blocks, a block of exactly 131072 bytes).
 ``build`` writes each case into a directory; ``check`` measures the property
 the case claims and returns a table.
 """
+from __future__ import print_function, division
 
 import json
 import os
 import struct
 import subprocess
+import sys
 
 import numpy as np
 
 from . import metrics, zstdlib as Z
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "tests"))
+from py23 import as_bytes, default_rng, makedirs, run, temp_dir  # noqa: E402
 
 BLOCK = 131072                      # zstd's largest block
 
@@ -34,8 +39,8 @@ def unshuffle(stream, itemsize):
     """The element array whose bitshuffle is `stream`."""
     st = np.asarray(stream, dtype=np.uint8)
     planes = st.reshape(8 * itemsize, -1)
-    bits = np.unpackbits(planes, axis=1, bitorder="little")        # (8*is, n)
-    by = np.packbits(bits.T, axis=1, bitorder="little")            # (n, is)
+    bits = metrics._unpackbits_le(planes)        # (8*is, n)
+    by = metrics._packbits_le(bits.T)            # (n, is)
     return np.ascontiguousarray(by).view("<u%d" % itemsize).reshape(-1)
 
 
@@ -73,12 +78,12 @@ def zstd(data, level=3, extra=(), fcs=True):
     cmd = ["/bin/zstd", "-%d" % level, "-q", "-c", "--no-check", "--single-thread"]
     if fcs:
         cmd.append("--stream-size=%d" % len(data))
-    r = subprocess.run(cmd + list(extra), input=bytes(data), capture_output=True, check=True)
+    r = run(cmd + list(extra), input=as_bytes(data), capture=True, check=True)
     return r.stdout
 
 
 def zstd_decode(z):
-    return subprocess.run(["/bin/zstd", "-d", "-q", "-c"], input=z, capture_output=True, check=True).stdout
+    return run(["/bin/zstd", "-d", "-q", "-c"], input=z, capture=True, check=True).stdout
 
 
 # ------------------------------------------------- hand-built Huffman literals
@@ -103,12 +108,12 @@ def _huf_tree(weights):
     assert len(ws) <= 128
     if len(ws) % 2:
         ws.append(0)
-    body = bytes((ws[i] << 4) | ws[i + 1] for i in range(0, len(ws), 2))
-    return bytes([127 + (maxs)]) + body
+    body = bytes(bytearray((ws[i] << 4) | ws[i + 1] for i in range(0, len(ws), 2)))
+    return bytes(bytearray([127 + (maxs)])) + body
 
 
 def _huf_stream(data, codes):
-    d = np.frombuffer(bytes(data), dtype=np.uint8).astype(np.int64)[::-1]
+    d = np.frombuffer(data, dtype=np.uint8).astype(np.int64)[::-1]
     code = np.array([codes[s][0] if s in codes else 0 for s in range(256)], dtype=np.int64)[d]
     ln = np.array([codes[s][1] if s in codes else 0 for s in range(256)], dtype=np.int64)[d]
     pos = np.concatenate([[0], np.cumsum(ln)])
@@ -118,14 +123,17 @@ def _huf_stream(data, codes):
         m = ln > j
         bits[pos[:-1][m] + j] = (code[m] >> j) & 1
     bits[total] = 1
-    return np.packbits(bits, bitorder="little").tobytes()
+    pad = (-len(bits)) % 8
+    if pad:
+        bits = np.concatenate([bits, np.zeros(pad, dtype=bits.dtype)])
+    return np.packbits(bits.reshape(-1, 8)[:, ::-1].reshape(-1)).tobytes()
 
 
 def huffman_literals(data, lens, tree=True, last=False, streams=4):
     """A compressed block: Huffman literals with the given code lengths and no
     sequences.  tree False makes it a treeless block (reuses the last table)."""
     codes, weights, tl = _huf_codes(lens)
-    data = bytes(data)
+    data = as_bytes(data)
     n = len(data)
     if streams == 4:
         seg = (n + 3) // 4
@@ -184,7 +192,7 @@ def _short_offsets(rng, n=BLOCK):
         out += rng.integers(0, 256, 3, dtype=np.uint8).tobytes()
         out += (unit * (300 // p + 2))[:300]
         p = p % 31 + 1
-    return np.frombuffer(bytes(out[:n]), dtype=np.uint8).copy()
+    return np.frombuffer(out[:n], dtype=np.uint8).copy()
 
 
 def _far_offsets(rng):
@@ -206,7 +214,7 @@ def _fse_max(rng, n=BLOCK):
         off = max(1, min(off, maxoff))
         start = len(out) - off
         out += out[start:start + ml]
-    return np.frombuffer(bytes(out[:n]), dtype=np.uint8).copy()
+    return np.frombuffer(out[:n], dtype=np.uint8).copy()
 
 
 def _alternating(itemsize, nelem, rng):
@@ -219,7 +227,7 @@ def _alternating(itemsize, nelem, rng):
 
 def build_cases(rng_seed=7):
     """Return the list of Case objects (data in memory; ``write`` stores them)."""
-    R = lambda i: np.random.default_rng([rng_seed, i])
+    R = lambda i: default_rng([rng_seed, i])
     cases = []
 
     # incompressible
@@ -295,7 +303,7 @@ def build_cases(rng_seed=7):
                       meta={"prop": "fse_max"}))
 
     # an expected reject: a frame without Frame_Content_Size
-    spots = (np.random.default_rng([rng_seed, 50]).random(65536) < 0.02).astype(np.uint8)
+    spots = (default_rng([rng_seed, 50]).random(65536) < 0.02).astype(np.uint8)
     cases.append(Case("no_fcs_stream", "streaming frame without Frame_Content_Size (decoder must reject until T09/T10)",
                       raw=spots.tobytes(), zst=zstd(spots.tobytes(), fcs=False),
                       meta={"prop": "no_fcs", "expected_reject": True}))
@@ -304,11 +312,11 @@ def build_cases(rng_seed=7):
     r = R(32)
     l1 = geometric_lens(6)
     d1, d2, d3 = sample(l1, 5000, r), sample(l1, 7000, r), sample(l1, 300, r)
-    d0 = bytes(r.integers(0, 256, 3000, dtype=np.uint8))
+    d0 = r.integers(0, 256, 3000, dtype=np.uint8).tobytes()
     blocks = (Z.literals_block(d0) + Z.rle_literals_block(7, 4000) + huffman_literals(d1, l1) +
               huffman_literals(d2, l1, tree=False) + huffman_literals(d3, l1, tree=False, streams=1) +
               Z.raw_block(b"tail") + Z.rle_block(9, 100, last=True))
-    raw = d0 + bytes([7]) * 4000 + d1.tobytes() + d2.tobytes() + d3.tobytes() + b"tail" + bytes([9]) * 100
+    raw = d0 + bytes(bytearray([7])) * 4000 + d1.tobytes() + d2.tobytes() + d3.tobytes() + b"tail" + bytes(bytearray([9])) * 100
     cases.append(Case("zero_seq_blocks", "compressed blocks with no sequences: raw, RLE, Huffman, treeless literals",
                       raw=raw, zst=Z.frame_header(len(raw), window_log=17) + blocks, meta={"prop": "zero_seq"}))
 
@@ -334,7 +342,7 @@ def build_cases(rng_seed=7):
                           h5=[(enc, tails)], meta={"prop": "block_tails", "block_bytes": bb}))
 
     # a block of exactly 131072 bytes
-    lits = bytes(R(33).integers(0, 256, 131068, dtype=np.uint8))
+    lits = R(33).integers(0, 256, 131068, dtype=np.uint8).tobytes()
     blk = Z.literals_block(lits, last=True)
     assert len(blk) == 3 + 131072
     cases.append(Case("exact_128k_block", "compressed block of exactly 131072 bytes (decoder must accept; encoder must avoid)",
@@ -358,7 +366,7 @@ def write(cases, outdir, with_large=True):
     names = []
     for c in cases:
         d = os.path.join(outdir, c.name)
-        os.makedirs(d, exist_ok=True)
+        makedirs(d)
         files = {}
         if c.raw is not None:
             p = os.path.join(d, "raw.bin")
@@ -397,7 +405,7 @@ def check(cases):
         prop = c.meta.get("prop")
         meas, ok = "", True
         if c.zst is not None and c.raw is not None:
-            dec_ok = zstd_decode(c.zst) == bytes(c.raw)
+            dec_ok = zstd_decode(c.zst) == as_bytes(c.raw)
             if not dec_ok:
                 rows.append((c.name, c.claim, "zstd -d output differs from raw", False))
                 continue
@@ -482,7 +490,7 @@ def _check_h5(c, prop):
     import tempfile
     enc, arrays = c.h5[0]
     arrays = arrays if isinstance(arrays, dict) else {"data": arrays}
-    with tempfile.TemporaryDirectory() as td:
+    with temp_dir() as td:
         p = os.path.join(td, "c.h5")
         encode.write_h5(arrays if len(arrays) > 1 or prop != "large" else arrays["data"], p, enc)
         n = 0

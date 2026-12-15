@@ -10,25 +10,27 @@ Derives the manylinux_<major>_<minor>_<arch> tag from the ELF dynamic symbol
 versions in libslabitz.so (floored at 2.17, matching bslz4_to_sparse), using
 only the Python standard library and readelf.
 """
+from __future__ import print_function, division
 
 import argparse
 import base64
-import csv
 import hashlib
 import io
 import os
 import re
-import subprocess
 import sys
 import zipfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+sys.path.insert(0, os.path.join(ROOT, "tests"))
+from py23 import check_output as py23_check_output, makedirs  # noqa: E402
 _ALLOWED_NEEDED = ("libc.so", "libm.so", "libdl.so", "libpthread.so", "librt.so", "ld-linux", "ld64.so")
 
 
 def read_version():
     hdr = os.path.join(ROOT, "include", "slabitz.h")
-    with open(hdr, "r", encoding="utf-8") as f:
+    with io.open(hdr, "r", encoding="utf-8") as f:
         txt = f.read()
     m = re.search(r'^#define\s+SBZ_VERSION_STRING\s+"([^"]+)"', txt, re.M)
     if not m:
@@ -36,7 +38,7 @@ def read_version():
     c_ver = m.group(1)
 
     init_py = os.path.join(ROOT, "slabitz", "__init__.py")
-    with open(init_py, "r", encoding="utf-8") as f:
+    with io.open(init_py, "r", encoding="utf-8") as f:
         ptxt = f.read()
     pm = re.search(r'^__version__\s*=\s*"([^"]+)"', ptxt, re.M)
     if not pm:
@@ -52,7 +54,7 @@ def read_version():
 
 def read_header_kernel_id():
     gen = os.path.join(ROOT, "src", "sbz_kernels_gen.h")
-    with open(gen, "r", encoding="utf-8") as f:
+    with io.open(gen, "r", encoding="utf-8") as f:
         txt = f.read()
     m = re.search(r'^#define\s+SBZ_KERNELS_ID\s+"([^"]+)"', txt, re.M)
     if not m:
@@ -63,7 +65,7 @@ def read_header_kernel_id():
 def check_lib(lib_path, arch):
     if not os.path.isfile(lib_path):
         raise RuntimeError("missing %s (run sbz build first)" % lib_path)
-    dyn = subprocess.check_output(["readelf", "-d", "-W", lib_path], text=True)
+    dyn = py23_check_output(["readelf", "-d", "-W", lib_path], text=True)
     for line in dyn.splitlines():
         if re.search(r"\b(RPATH|RUNPATH)\b", line, re.I):
             raise RuntimeError("%s has RPATH/RUNPATH: %s" % (lib_path, line.strip()))
@@ -72,7 +74,7 @@ def check_lib(lib_path, arch):
     if bad:
         raise RuntimeError("%s links unexpected libraries: %s" % (lib_path, bad))
 
-    syms = subprocess.check_output(["readelf", "--dyn-syms", "-W", lib_path], text=True)
+    syms = py23_check_output(["readelf", "--dyn-syms", "-W", lib_path], text=True)
     vers = [tuple(int(x) for x in v.split(".")) for v in re.findall(r"GLIBC_(\d+(?:\.\d+)+)", syms)]
     floor = max(vers) if vers else (2, 17)
     floor = max(floor[:2], (2, 17))
@@ -85,7 +87,7 @@ def collect_fatbins(kdir, want_id):
     id_file = os.path.join(kdir, "sbz_kernels.id")
     if not os.path.isfile(id_file):
         raise RuntimeError("missing %s (run sbz build-sm35 && sbz build-fatbins)" % id_file)
-    with open(id_file, "r", encoding="utf-8") as f:
+    with io.open(id_file, "r", encoding="utf-8") as f:
         got_id = f.read().strip()
     if got_id != want_id:
         raise RuntimeError(
@@ -125,7 +127,7 @@ def write_entry(zf, arcname, data, mode=0o644):
 
 def build_metadata(ver, plat_tag):
     readme_path = os.path.join(ROOT, "README.md")
-    with open(readme_path, "r", encoding="utf-8") as f:
+    with io.open(readme_path, "r", encoding="utf-8") as f:
         readme = f.read()
     headers = [
         "Metadata-Version: 2.1",
@@ -162,7 +164,7 @@ def build_wheel(out_dir, lib_path, arch, py_tag, plat_tag):
         plat_tag = derived_plat
     fatbins = collect_fatbins(kdir, want_id)
 
-    os.makedirs(out_dir, exist_ok=True)
+    makedirs(out_dir)
     whl_name = "slabitz-%s-%s-none-%s.whl" % (ver, py_tag, plat_tag)
     whl_path = os.path.join(out_dir, whl_name)
     dist_info = "slabitz-%s.dist-info" % ver
@@ -203,12 +205,12 @@ def build_wheel(out_dir, lib_path, arch, py_tag, plat_tag):
             with open(os.path.join(ROOT, lic_name), "rb") as f:
                 records.append(write_entry(zf, dist_info + "/licenses/" + lic_name, f.read()))
 
-        rec_buf = io.StringIO()
-        writer = csv.writer(rec_buf, lineterminator="\n")
-        for row in records:
-            writer.writerow(row)
-        writer.writerow([dist_info + "/RECORD", "", ""])
-        write_entry(zf, dist_info + "/RECORD", rec_buf.getvalue().encode("utf-8"))
+        # RECORD rows never need csv quoting (paths/hashes/sizes have no commas,
+        # quotes or newlines), so write them out directly: byte-identical to
+        # csv.writer(lineterminator="\n") but works on Python 2.7 too.
+        rec_lines = [",".join(row) for row in records] + [dist_info + "/RECORD,,"]
+        write_entry(zf, dist_info + "/RECORD",
+                    ("\n".join(rec_lines) + "\n").encode("utf-8"))
 
     size_mb = os.path.getsize(whl_path) / (1024.0 * 1024.0)
     print("wrote %s (%.2f MB, %d fatbins, kernels id %s)" % (whl_path, size_mb, len(fatbins) - 1, want_id))

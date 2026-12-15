@@ -13,10 +13,14 @@ another brightness, in another block size.  Models:
 
 import json
 import os
+import sys
 
 import numpy as np
 
 from . import encode, keys as K, twin
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "tests"))
+from py23 import makedirs  # noqa: E402
 
 MODEL_KEY = {"spots": "silicon", "rings": "ceo2", "mx": "thaumatin", "fibre": "kevlar"}
 DT = {"u8": "u1", "u16": "<u2", "u32": "<u4", "u64": "<u8", "i32": "<i4"}
@@ -66,7 +70,7 @@ def write(spec, outdir, seed=SEED):
     from .cli import sha256_file
     fr, params = frames_for(spec, seed)
     d = os.path.join(outdir, spec["name"])
-    os.makedirs(d, exist_ok=True)
+    makedirs(d)
     files = {}
     p = os.path.join(d, "raw.npy")
     np.save(p, fr)

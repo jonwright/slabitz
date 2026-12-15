@@ -3,13 +3,19 @@
 
 Reproduces src/pac.c and src/pac_parse.inl from ../pac-zstd byte for byte.
 """
+from __future__ import print_function, division
+
 import argparse
 import ctypes as ct
 import math
 import os
+import struct
 import sys
 
 import numpy as np
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tests"))
+from py23 import default_rng  # noqa: E402
 
 PAC_LZ4 = 1
 PAC_ZSTD = 2
@@ -17,6 +23,22 @@ PAC_MULT = 8
 ZSTD_BLOCKSIZE_MAX = 131072
 PAC_LZ4_BLOCK = 57344
 PAC_ZSTD_BLOCK = 253952
+
+
+def _unpackbits_le(mat):
+    """np.unpackbits(mat, axis=1, bitorder='little') on numpy 1.16 (no bitorder)."""
+    b = np.unpackbits(mat, axis=1).reshape(mat.shape[0], mat.shape[1], 8)
+    return b[:, :, ::-1].reshape(mat.shape[0], mat.shape[1] * 8)
+
+
+def _packbits_le(bits):
+    """np.packbits(bits, axis=1, bitorder='little') on numpy 1.16 (no bitorder)."""
+    pad = (-bits.shape[1]) % 8
+    if pad:
+        bits = np.concatenate([bits, np.zeros((bits.shape[0], pad), dtype=bits.dtype)],
+                              axis=1)
+    g = bits.reshape(bits.shape[0], -1, 8)
+    return np.packbits(g[:, :, ::-1].reshape(bits.shape[0], -1), axis=1)
 
 
 def pac_transpose_block(block_u8, elem_size, narrow=True):
@@ -36,8 +58,8 @@ def pac_transpose_block(block_u8, elem_size, narrow=True):
         keep = 8 if (v >> 32) else (4 if (v >> 16) else (2 if (v >> 8) else 1))
 
     mat = arr.reshape(n_elems, elem_size)[:, :keep]
-    bits = np.unpackbits(mat, axis=1, bitorder="little")  # (n_elems, 8*keep)
-    packed = np.packbits(bits.T, axis=1, bitorder="little").reshape(-1)
+    bits = _unpackbits_le(mat)  # (n_elems, 8*keep)
+    packed = _packbits_le(bits.T).reshape(-1)
     if keep < elem_size:
         out = np.empty(nb, dtype=np.uint8)
         nz = n_elems * keep
@@ -275,7 +297,7 @@ def pac_emit_lz4(seqs, s_bytes, n):
     if lit >= 15:
         _lz4_write_len(out, lit - 15)
     out.extend(s_bytes[anchor : anchor + lit])
-    return bytes(out)
+    return bytes(bytearray(out))
 
 
 def pac_compress_chunk_lz4(src_arr, elem_size, block_size, narrow=True):
@@ -283,8 +305,8 @@ def pac_compress_chunk_lz4(src_arr, elem_size, block_size, narrow=True):
     src_u8 = np.ascontiguousarray(src_arr).view(np.uint8).reshape(-1)
     size = src_u8.size
     out = bytearray()
-    out.extend(int(size).to_bytes(8, "big"))
-    out.extend(int(block_size).to_bytes(4, "big"))
+    out.extend(struct.pack(">Q", int(size)))
+    out.extend(struct.pack(">I", int(block_size)))
 
     done = 0
     while done < size:
@@ -296,12 +318,12 @@ def pac_compress_chunk_lz4(src_arr, elem_size, block_size, narrow=True):
             plane = nb // (8 * elem_size)
             seqs, _ = pac_build(t_u8, nb, plane, zero_from, PAC_LZ4, start_from=0)
             lz4_blk = pac_emit_lz4(seqs, t_u8.tobytes(), nb)
-            out.extend(len(lz4_blk).to_bytes(4, "big"))
+            out.extend(struct.pack(">I", len(lz4_blk)))
             out.extend(lz4_blk)
         if left > 0:
             out.extend(src_u8[done + nb : done + b].tobytes())
         done += b
-    return bytes(out)
+    return bytes(bytearray(out))
 
 
 def _load_pac(pac_path):
@@ -366,7 +388,7 @@ def selftest(pac_path):
         print("note: SLABITZ_EXAMPLES not set/complete; skipping 12-case matrix")
 
     # Random u8..u64 with tails, edge cases, and multiple block sizes
-    rng = np.random.default_rng(20261129)
+    rng = default_rng(20261129)
     for dt in (np.uint8, np.uint16, np.uint32, np.uint64):
         e = np.dtype(dt).itemsize
         for blk in (8192, PAC_LZ4_BLOCK, 253952):

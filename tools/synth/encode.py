@@ -1,10 +1,14 @@
 """Write frames as filter-32008 HDF5 (one frame per chunk, like the real files)."""
 
 import os
+import sys
 
 import numpy as np
 
 from . import metrics
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "tests"))
+from py23 import makedirs  # noqa: E402
 
 
 def write_h5(frames, out_path, enc_name, dataset="data"):
@@ -13,7 +17,7 @@ def write_h5(frames, out_path, enc_name, dataset="data"):
     import h5py
     _, bb, cname, lvl = metrics.ENCODERS[enc_name]
     arrays = frames if isinstance(frames, dict) else {dataset: frames}
-    os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+    makedirs(os.path.dirname(os.path.abspath(out_path)))
     with h5py.File(out_path, "w") as f:
         for name, a in arrays.items():
             arr = np.ascontiguousarray(a)

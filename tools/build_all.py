@@ -21,16 +21,19 @@ Usage:
   python3 tools/build_all.py                                   # per-kernel cubins (sm_89)
   CUDA_ARCH=sm_70 python3 tools/build_all.py                   # pick an arch
 """
+from __future__ import print_function, division
 
 import argparse
 import os
-import pathlib
 import subprocess
 import sys
 
-HERE = pathlib.Path(__file__).resolve().parent
-ROOT = HERE.parent
-KERNELS = HERE.parent / "kernels"
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+KERNELS = os.path.join(ROOT, "kernels")
+
+sys.path.insert(0, os.path.join(ROOT, "tests"))
+from py23 import run as py23_run, makedirs  # noqa: E402
 # kernel -> (build subdir, cubin name). All kernels are Slang. These match the paths the test harnesses
 # already take on argv (build/exec/exec.cubin etc.), so nothing else has to move.
 KERNEL_MAP = [
@@ -68,54 +71,55 @@ KERNEL_MAP = [
 
 
 def run(cmd, **kw):
-    print("  +", " ".join(str(c) for c in cmd), flush=True)
-    subprocess.run([str(c) for c in cmd], check=True, **kw)
+    print("  +", " ".join(str(c) for c in cmd))
+    sys.stdout.flush()
+    py23_run([str(c) for c in cmd], check=True, **kw)
 
 
 def find_slangc(arg):
-    for c in (arg, os.environ.get("SLANGC"), ROOT / "third_party/slang/bin/slangc"):
-        if c and (pathlib.Path(c).exists() or c == "slangc"):
+    for c in (arg, os.environ.get("SLANGC"), os.path.join(ROOT, "third_party", "slang", "bin", "slangc")):
+        if c and (os.path.exists(str(c)) or c == "slangc"):
             return c
     raise SystemExit("no slangc: set SLANGC or run tools/fetch_slangc.sh")
 
 
 def transform(out):
     print("* transform DS tree -> %s/ds" % out)
-    run([sys.executable, HERE / "transform_ds_for_slang.py", "--out", str(out / "ds")])
+    run([sys.executable, os.path.join(HERE, "transform_ds_for_slang.py"), "--out", os.path.join(out, "ds")])
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("--out", default=os.environ.get("BUILD_DIR", ROOT / "build"))
+    ap.add_argument("--out", default=os.environ.get("BUILD_DIR", os.path.join(ROOT, "build")))
     ap.add_argument("--arch", default=os.environ.get("CUDA_ARCH", "sm_89"))
     ap.add_argument("--slang-profile", default="sm_6_0")
     ap.add_argument("--slangc", default=os.environ.get("SLANGC"))
     ap.add_argument("--nvcc", default=os.environ.get("NVCC", "nvcc"))
     a = ap.parse_args(argv)
 
-    out = pathlib.Path(a.out)
-    out.mkdir(parents=True, exist_ok=True)
+    out = a.out
+    makedirs(out)
     slangc = find_slangc(a.slangc)
     print("slangc:", slangc)
 
     transform(out)
     for ker, sub, cubin_name in KERNEL_MAP:
-        d = out / sub
-        d.mkdir(parents=True, exist_ok=True)
+        d = os.path.join(out, sub)
+        makedirs(d)
         print("* %s" % ker)
-        src = KERNELS / ("%s.slang" % ker)
-        cu = d / ("%s.cu" % ker)
+        src = os.path.join(KERNELS, "%s.slang" % ker)
+        cu = os.path.join(d, "%s.cu" % ker)
         run([slangc, str(src), "-target", "cu", "-profile", a.slang_profile,
-             "-I", str(HERE), "-I", str(out / "ds"), "-entry", "main", "-o", str(cu),
-             "-reflection-json", str(d / ("%s.json" % ker))])
+             "-I", str(HERE), "-I", str(os.path.join(out, "ds")), "-entry", "main", "-o", str(cu),
+             "-reflection-json", str(os.path.join(d, "%s.json" % ker))])
         # tools/slang_cuda_prevolta.h: pre-Volta wave-mask semantics (no-op on sm_70+),
         # so the same build works for any CUDA_ARCH.
         run([a.nvcc, "-arch=" + a.arch, "-cubin", "-I", str(HERE),
-             "-I", str(ROOT / "third_party" / "slang" / "include"),
-             "-include", "slang_cuda_prevolta.h", str(cu), "-o", str(d / cubin_name)])
+             "-I", str(os.path.join(ROOT, "third_party", "slang", "include")),
+             "-include", "slang_cuda_prevolta.h", str(cu), "-o", str(os.path.join(d, cubin_name))])
 
     # C launch table (param names/kinds/element sizes + numthreads) for src/sbz_chain.c
-    run([sys.executable, HERE / "gen_kernel_table.py", "--build", str(out)])
+    run([sys.executable, os.path.join(HERE, "gen_kernel_table.py"), "--build", str(out)])
     print("done: kernels in %s" % out)
     return 0
 

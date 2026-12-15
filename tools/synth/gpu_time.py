@@ -9,15 +9,16 @@ sync.  The median of `--reps` calls, in milliseconds per frame, is printed as
 `TIME <file> <ms_per_frame> <compressed bytes per frame>`.  The first call is
 checked byte for byte against what h5py reads.
 """
+from __future__ import print_function, division
+
 import argparse
 import ctypes as ct
 import os
-import statistics
 import sys
-import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(ROOT, "tests"))
+from py23 import median, perf_counter  # noqa: E402
 KDIR = os.environ.get("SLABITZ_KERNEL_DIR", os.path.join(ROOT, "build"))
 
 
@@ -31,7 +32,7 @@ def time_file(path, nframes, reps):
         lz4 = bool(opts and opts[4] == 2)
         n = min(nframes, ds.shape[0])
         es = ds.dtype.itemsize
-        raw = [bytes(ds.id.read_direct_chunk((i,) + (0,) * (ds.ndim - 1))[1]) for i in range(n)]
+        raw = [ds.id.read_direct_chunk((i,) + (0,) * (ds.ndim - 1))[1].tobytes() for i in range(n)]
         want = ds[0:n].tobytes()
     if lz4:
         from run_bslz4_chain import load, read_buf, Span
@@ -54,20 +55,20 @@ def time_file(path, nframes, reps):
     times = []
     try:
         for r in range(reps + 1):
-            t0 = time.perf_counter()
+            t0 = perf_counter()
             rc = fn(dc, src, len(src), spans, n, es)
-            dt = time.perf_counter() - t0
+            dt = perf_counter() - t0
             if rc != 0:
                 raise SystemExit("decode rc %d" % rc)
             if r == 0:
-                got = bytes(read_buf(lib, dc, "BshufOutput")[:len(want)])
+                got = read_buf(lib, dc, "BshufOutput")[:len(want)]
                 if got != want:
                     raise SystemExit("%s: GPU output differs from h5py" % path)
             else:
                 times.append(dt)
     finally:
         lib.sbz_dctx_destroy(dc)
-    return statistics.median(times) / n * 1e3, len(src) / n
+    return median(times) / n * 1e3, len(src) / n
 
 
 def main():
@@ -78,7 +79,8 @@ def main():
     a = ap.parse_args()
     for p in a.files:
         ms, cb = time_file(p, a.frames, a.reps)
-        print("TIME %s %.4f %.0f" % (p, ms, cb), flush=True)
+        print("TIME %s %.4f %.0f" % (p, ms, cb))
+        sys.stdout.flush()
 
 
 if __name__ == "__main__":

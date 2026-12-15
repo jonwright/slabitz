@@ -19,19 +19,24 @@ target. Also prints a summary to stdout. Exits 0 on success.
 Usage:
   python3 tools/survey_targets.py
 """
+from __future__ import print_function, division
 
-import pathlib
+import io
+import os
 import re
 import shutil
 import subprocess
 import sys
 
-HERE = pathlib.Path(__file__).resolve().parent
-ROOT = HERE.parent
-REPORTS = ROOT / "docs" / "dev" / "reports"
-KERNELS = ROOT / "kernels"
-SLANGC = ROOT / "third_party" / "slang" / "bin" / "slangc"
-TMPWORK = ROOT / "build" / "survey_work"
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tests"))
+from py23 import run as py23_run, makedirs  # noqa: E402
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+REPORTS = os.path.join(ROOT, "docs", "dev", "reports")
+KERNELS = os.path.join(ROOT, "kernels")
+SLANGC = os.path.join(ROOT, "third_party", "slang", "bin", "slangc")
+TMPWORK = os.path.join(ROOT, "build", "survey_work")
 
 # Matches build_all.py KERNEL_MAP (same order as src/sbz_kernels_gen.h).
 ENTRIES = [
@@ -73,37 +78,37 @@ USING_RE = re.compile(r"note: see using of '([^']+)'")
 
 def git_head():
     try:
-        out = subprocess.run(
+        out = py23_run(
             ["git", "-C", str(ROOT), "rev-parse", "HEAD"],
-            capture_output=True, text=True, check=True).stdout.strip()
+            capture=True, text=True, check=True).stdout.strip()
         return out
     except subprocess.CalledProcessError:
         return "<unknown>"
 
 
 def slangc_version():
-    out = subprocess.run([str(SLANGC), "-v"], capture_output=True, text=True)
+    out = py23_run([str(SLANGC), "-v"], capture=True, text=True)
     return out.stdout.strip() or out.stderr.strip() or "<unknown>"
 
 
 def transform_ds(tmp):
     """Build the transformed DirectStorage tree at tmp/ds. Read-only inputs."""
-    subprocess.run(
-        [sys.executable, str(HERE / "transform_ds_for_slang.py"),
-         "--out", str(tmp / "ds")],
-        check=True, capture_output=True)
+    py23_run(
+        [sys.executable, str(os.path.join(HERE, "transform_ds_for_slang.py")),
+         "--out", str(os.path.join(tmp, "ds"))],
+        check=True, capture=True)
 
 
 def compile_entry(tmp, entry, target):
     """Return (status, features). status is 'ok' or the first error line."""
-    src = KERNELS / ("%s.slang" % entry)
-    out = tmp / ("%s_%s.out" % (entry, target))
+    src = os.path.join(KERNELS, "%s.slang" % entry)
+    out = os.path.join(tmp, "%s_%s.out" % (entry, target))
     cmd = [str(SLANGC), str(src), "-target", target,
            "-profile", PROFILE,
-           "-I", str(HERE), "-I", str(tmp / "ds"),
+           "-I", str(HERE), "-I", str(os.path.join(tmp, "ds")),
            "-entry", "main", "-stage", "compute",
            "-o", str(out)]
-    p = subprocess.run(cmd, capture_output=True, text=True)
+    p = py23_run(cmd, capture=True, text=True)
     combined = p.stdout + p.stderr
     m = ERROR_RE.search(combined)
     first = m.group(0).strip() if m else None
@@ -116,16 +121,16 @@ def compile_entry(tmp, entry, target):
 
 
 def main():
-    if not SLANGC.exists():
+    if not os.path.exists(SLANGC):
         print("error: %s not found (run sbz setup)" % SLANGC)
         return 2
 
     version = slangc_version()
     commit = git_head()
 
-    if TMPWORK.exists():
+    if os.path.exists(TMPWORK):
         shutil.rmtree(TMPWORK)
-    TMPWORK.mkdir(parents=True)
+    makedirs(TMPWORK)
 
     try:
         transform_ds(TMPWORK)
@@ -144,8 +149,8 @@ def main():
             ok = sum(1 for r in rows if r[tgt] == "ok")
             results[tgt] = (ok, len(ENTRIES))
 
-        REPORTS.mkdir(parents=True, exist_ok=True)
-        out_path = REPORTS / "T22_targets.md"
+        makedirs(REPORTS)
+        out_path = os.path.join(REPORTS, "T22_targets.md")
         lines = []
         lines.append("# T22 Slang target survey (compile only)")
         lines.append("")
@@ -173,7 +178,7 @@ def main():
             tot.append("%d/%d" % (o, n))
         lines.append(" | ".join(tot) + " |")
         lines.append("")
-        out_path.write_text("\n".join(lines) + "\n")
+        io.open(out_path, "w", encoding="utf-8").write("\n".join(lines) + "\n")
 
         print("survey: %d entries x %d targets" % (len(ENTRIES), len(TARGETS)))
         for tgt in TARGETS:

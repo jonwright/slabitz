@@ -9,10 +9,16 @@ test, and diff the two outputs. Only needs Python 3 (ctypes), like check_bshuf.p
   python3 tools/dump_parse.py --lib build/libslabitz.so --kernels build/sm_35 \\
       --chunk data/z-l9-text.chunk.bin [--frames 1] [--n 16]
 """
+from __future__ import print_function, division
+
 import argparse
 import ctypes as ct
+import os
 import struct
 import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tests"))
+from py23 import as_bytes  # noqa: E402
 
 COUNTERS = ("FseHufW FseLLen FseOffs FseMLen DecompressLiteralsGroups HUF_WgtStreams "
             "Seq_Streams_DecodedItems HUF_Streams_DecodedBytes Seq_Streams HUF_Streams HufLit "
@@ -85,7 +91,7 @@ def main():
             continue
         raw = (ct.c_uint8 * size.value)()
         lib.sbz_dctx_read_buffer(dc, name.encode(), raw, ct.byref(size))
-        words = struct.unpack("<%dI" % (size.value // 4), bytes(raw)[:size.value // 4 * 4])
+        words = struct.unpack("<%dI" % (size.value // 4), as_bytes(raw)[:size.value // 4 * 4])
         print("%-28s %s" % (name, " ".join("%x" % w for w in words[:a.n])))
     lib.sbz_dctx_destroy(dc)
 
