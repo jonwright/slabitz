@@ -25,6 +25,7 @@ from __future__ import print_function, division
 
 import ctypes as ct
 import os
+import numbers
 import sys
 import threading
 import time
@@ -97,7 +98,7 @@ def async_mode(pinned, nctx=2):
             b = ct.create_string_buffer(src, len(src))
             bufs.append(ct.addressof(b))
             bufs.append(b)  # keep alive
-    ptrs = [b for b in bufs if isinstance(b, int)]
+    ptrs = [b for b in bufs if isinstance(b, numbers.Integral)]
 
     tgo = [0.0]
     twait = [0.0]

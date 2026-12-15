@@ -14,7 +14,8 @@ Each finding is printed as `path:line: CODE message`; the exit status is 1
 if there is any. Codes:
 
   SYNTAX   Python 3 only syntax (f-string, nonlocal, keyword-only args, ...)
-  LIB      Python 3 only library call, keyword or module (subprocess.run, ...)
+  LIB      Python 3 only library call, keyword or module (subprocess.run, ...),
+           or a test that Python 2 answers differently (isinstance(x, int))
   BUILTIN  Python 3 only builtin (FileNotFoundError, ...) or Python 2 only
            name (xrange, unicode, ...) not defined in the file
   FUTURE   print() without `from __future__ import print_function`, or `/`
@@ -307,6 +308,12 @@ class Checker(ast.NodeVisitor):
                     self.add(node, 'SYNTAX', 'keyword argument after **kwargs')
         if func == 'print' and self.print_line is None:
             self.print_line = node
+        if func == 'isinstance' and len(node.args) == 2:
+            t = node.args[1]
+            names = [dotted(e) for e in (t.elts if isinstance(t, ast.Tuple) else [t])]
+            if 'int' in names and 'long' not in names:
+                self.add(node, 'LIB', 'isinstance(x, int) misses long on Python 2 (big '
+                         'pointers, sizes): use numbers.Integral')
         if func == 'super' and not node.args:
             self.add(node, 'LIB', 'super() without arguments; use super(Class, self)')
         if func == 'bytes' and len(node.args) == 1 and not node.keywords:

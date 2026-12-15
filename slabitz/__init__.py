@@ -22,6 +22,7 @@ from __future__ import absolute_import, division, print_function
 import collections
 import ctypes
 import functools
+import numbers
 import os
 import struct
 
@@ -95,7 +96,7 @@ def version():
 
 def encode_bound(elem_size, block_bytes, nframes, frame_bytes):
     """Return worst-case compressed output buffer size in bytes for `nframes`."""
-    if not isinstance(elem_size, (int, np.integer)):
+    if not isinstance(elem_size, (numbers.Integral, np.integer)):
         elem_size = np.dtype(elem_size).itemsize
     elem_i = int(elem_size)
     blk_i = int(block_bytes)
@@ -504,7 +505,7 @@ class Decoder(object):
             stream_obj = getattr(cu._tls, "stream", None)
             stream_h = cu._stream_handle(stream_obj)
         else:
-            stream_obj = None if isinstance(stream, (int, np.integer, ctypes.c_void_p)) else stream
+            stream_obj = None if isinstance(stream, (numbers.Integral, np.integer, ctypes.c_void_p)) else stream
             stream_h = cu._stream_handle(stream)
         c_stream = ctypes.c_void_p(stream_h) if stream_h else None
 
@@ -650,7 +651,7 @@ class Decoder(object):
         stream_h = cu._stream_handle(stream)
         c_stream = ctypes.c_void_p(stream_h) if stream_h else None
 
-        if isinstance(src, (int, np.integer)):
+        if isinstance(src, (numbers.Integral, np.integer)):
             src_ptr = int(src)
             _check_dev_ordinal(cu, self._dev, src_ptr, "src")
             if elem_size is None or frame_bytes is None:
@@ -675,7 +676,7 @@ class Decoder(object):
             if src_bytes < nframes_i * fb_i:
                 raise ValueError("src (%d bytes) smaller than %d frames * %d bytes" % (src_bytes, nframes_i, fb_i))
 
-        if isinstance(dst, (int, np.integer)):
+        if isinstance(dst, (numbers.Integral, np.integer)):
             dst_ptr = int(dst)
             _check_dev_ordinal(cu, self._dev, dst_ptr, "dst")
             if dst_capacity is None or int(dst_capacity) <= 0:
@@ -693,7 +694,7 @@ class Decoder(object):
 
         if chunk_offs is None:
             offs_ptr = 0
-        elif isinstance(chunk_offs, (int, np.integer)):
+        elif isinstance(chunk_offs, (numbers.Integral, np.integer)):
             offs_ptr = int(chunk_offs)
             _check_dev_ordinal(cu, self._dev, offs_ptr, "chunk_offs")
         else:
