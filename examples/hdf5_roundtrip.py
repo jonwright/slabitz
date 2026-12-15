@@ -77,7 +77,7 @@ def roundtrip_codec(dec, frames, codec, codec_name, block_bytes):
 
             # 4. Read raw chunks back and decode on GPU (high-level decode)
             ds = f["data"]
-            raw_chunks = [ds.id.read_direct_chunk((i, 0, 0))[1].tobytes() for i in range(nframes)]
+            raw_chunks = [ds.id.read_direct_chunk((i, 0, 0))[1] for i in range(nframes)]
 
         out, err = dec.decode(raw_chunks, codec, dtype, frame_shape)
         dec.wait()

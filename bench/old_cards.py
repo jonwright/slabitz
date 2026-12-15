@@ -137,7 +137,7 @@ def gpu_rate(path, batch, total):
         ds = find_chunked(f)
         e = ds.dtype.itemsize
         load, decode, read_buf, _, entry, Span = chain_for(ds)
-        raw = [ds.id.read_direct_chunk((i, 0, 0))[1].tobytes() for i in range(total)]
+        raw = [ds.id.read_direct_chunk((i, 0, 0))[1] for i in range(total)]
         want0 = ds[0:batch].tobytes()
     lib = load()
     err = ct.create_string_buffer(512)

@@ -42,6 +42,7 @@ BAD = [
     ('n = int.from_bytes(b"ab", "little")\n', 'LIB', 'LIB'),
     ('import numpy\nb = bytes(numpy.zeros(4))\n', 'LIB', 'LIB'),
     ('b = bytes([1, 2])\n', 'LIB', 'LIB'),
+    ('import random\nx = random.Random(1).choices([1, 2], k=1)\n', 'LIB', 'LIB'),
     ('class A(object):\n    def f(self):\n        super().f()\n', 'LIB', 'LIB'),
     ('try:\n    pass\nexcept FileNotFoundError:\n    pass\n', 'BUILTIN', 'BUILTIN'),
     ('for i in xrange(3):\n    pass\n', 'BUILTIN', 'BUILTIN'),

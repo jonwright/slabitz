@@ -56,7 +56,7 @@ BATCH = 16
 with h5py.File(path, "r") as f:
     ds = find_chunked(f)
     e = ds.dtype.itemsize
-    raw = [ds.id.read_direct_chunk((i, 0, 0))[1].tobytes() for i in range(BATCH)]
+    raw = [ds.id.read_direct_chunk((i, 0, 0))[1] for i in range(BATCH)]
 src = b"".join(raw)
 offs = [0]
 for r in raw:

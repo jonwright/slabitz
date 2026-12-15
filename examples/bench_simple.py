@@ -66,7 +66,7 @@ def cpu_encode_hdf5(frames, codec_name, block_bytes):
 
         with h5py.File(tmp.name, "r") as f:
             ds = f["d"]
-            chunks = [ds.id.read_direct_chunk((i, 0, 0))[1].tobytes() for i in range(frames.shape[0])]
+            chunks = [ds.id.read_direct_chunk((i, 0, 0))[1] for i in range(frames.shape[0])]
             t0 = perf_counter()
             decoded = ds[:]
             t_dec = perf_counter() - t0

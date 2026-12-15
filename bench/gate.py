@@ -357,7 +357,7 @@ def h5_input(parts, nframes):
         for i in range(nframes):
             k = i % nch
             off = (k * ds.chunks[0],) + (0,) * (ds.ndim - 1)
-            chunks.append(ds.id.read_direct_chunk(off)[1].tobytes())
+            chunks.append(ds.id.read_direct_chunk(off)[1])
             want.append(np.ascontiguousarray(ds[k * ds.chunks[0]:(k + 1) * ds.chunks[0]]))
         return chunks, ds.dtype.itemsize, want
 

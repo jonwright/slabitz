@@ -72,7 +72,7 @@ def encode_stock(fr, block_bytes, cname, clevel):
     with h5py.File("mem.h5", "w", driver="core", backing_store=False) as f:
         ds = f.create_dataset("d", data=fr, chunks=fr.shape, **hdf5plugin.Bitshuffle(**kw))
         _, raw = ds.id.read_direct_chunk((0,) * fr.ndim)
-        return raw.tobytes()
+        return raw  # bytes (str on 2.7): no conversion needed
 
 
 def encode_stock_zstd(fr, block_bytes):

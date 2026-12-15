@@ -79,6 +79,8 @@ PY3_METHODS = {
     'removesuffix': 'str.removesuffix is Python 3.9',
     'format_map': 'str.format_map is Python 3',
     'isidentifier': 'str.isidentifier is Python 3',
+    'choices': 'random.choices is Python 3.6; bisect over the cumulative weights '
+               'on one random() draw (same stream)',
 }
 
 # keyword arguments that Python 2.7 does not accept
