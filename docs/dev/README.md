@@ -15,6 +15,7 @@ in `docs/archive/dev/`, with a summary (and for wontfix, the reason) in
 
 | # | Task | Executor | Depends on | Status |
 |---|---|---|---|---|
+| T29 | [Every Python file runs on Python 2.7 and 3](T29_py2_py3_subset.md): `tools/lint_py.py`, `sbz lint`, CI `lint.yml`, `tests/py23.py` | Claude + worker | - | in progress |
 | T19b | Encoder performance gate: encode cells added to `bench/gate.py` and its L40S baseline (not a separate `encode_gate.py`); also the gate's noise in the LZ4 sync cells (minor item 4) | Claude | T19 | todo (task file to write) |
 | T28 | Encoder API (was minor item 5, `CF-07`): narrow mode as an API parameter instead of `SLABITZ_ENC_NARROW`, `encode_scratch_bytes(...)` in C and Python, `stream=` on `Decoder.encode()` | Claude | T19b (gate covers the encoder before its code moves) | todo (task file to write) |
 | T23 | Test harness speed & relative kernel symlinks (see minor items 1-2) | worker | - | todo (task file to write) |
@@ -90,7 +91,9 @@ All completed task files and reports live in `docs/archive/dev/` and
    one in the report; write unresolved design questions to `QUESTIONS.txt`.
 5. **Kernel changes.** Run `tools/build_all.py`, commit the regenerated
    `src/sbz_kernels_gen.h`, and rebuild `build/sm_35` and `build/kernels`.
-6. **Report.** Write `docs/dev/reports/TNN.md` with commits, exact acceptance
+6. **Python.** Every Python file runs on Python 2.7 and 3 (`AGENTS.md`):
+   `sbz lint` passes before each commit.
+7. **Report.** Write `docs/dev/reports/TNN.md` with commits, exact acceptance
    commands and numbers, decisions, deviations, and open issues. A check that
    did not run is "not run", never "pass".
 

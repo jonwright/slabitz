@@ -93,6 +93,20 @@ diffing one stage against `kernels/cpu_ref_*.py`).
   sm_89 cubins are byte-identical). `WaveIsFirstLane` reads the mask directly,
   so `tools/slang_compat.h` replaces it. A new wave intrinsic that reads the
   mask without a `*_sync` call needs the same treatment.
+- Python 2.7 and 3: every Python file in the repository (`slabitz/`, `tests/`,
+  `bench/`, `tools/`, `examples/`, `kernels/cpu_ref_*.py`) runs unchanged on
+  both, in ASCII. No f-strings, `nonlocal`, keyword-only arguments, annotations,
+  `print(flush=)`, `subprocess.run`/`timeout=`, `time.perf_counter`, `pathlib`,
+  `statistics`, `int.from_bytes`, `bytes(array)`; `print` and `/` need their
+  `__future__` imports. Tests, bench and tools take the helpers in
+  `tests/py23.py` (`run` with a timeout, `perf_counter`, `median`, `from_le`,
+  `as_bytes`, ...; its docstring lists the idioms). `sbz lint` (both
+  interpreters; CI runs it as `.github/workflows/lint.yml`) must pass before
+  every commit. Python 3 only code only in an exceptional case, marked
+  `# py3-only: <reason>` on the line (or `# py3-only-file: <reason>`), and said
+  in the report. `SBZ_PYTHON="singularity exec --nv
+  $SLABITZ_DEV_ROOT/shared/py27/snakepit-legacy.sif python2.7" sbz test` runs the
+  suite under 2.7 (T29).
 - Worker (DeepSeek via opencode) output is re-verified before commit; say in
   the commit message when a change was worker-drafted.
 - Work goes by task files in `docs/dev/` (see its README): one branch per

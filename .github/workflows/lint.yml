@@ -1,0 +1,32 @@
+name: lint
+
+# Every Python file runs on Python 2.7 and 3 (AGENTS.md, T29). tools/lint_py.py
+# flags Python 3 only syntax and library calls; under Python 2.7 it also
+# compiles every file. Same check as `sbz lint`. No GPU here.
+
+on:
+  pull_request:
+  push:
+  workflow_dispatch:
+
+jobs:
+  python3:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: lint_py under Python 3
+        run: python tools/lint_py.py
+      - name: lint_py self-test and the py23 helpers
+        run: |
+          python -m pip install --quiet pytest
+          python -m pytest -q tests/test_lint_py.py
+
+  python27:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: lint_py under Python 2.7 (compiles every file)
+        run: docker run --rm -v "$PWD:/w" -w /w python:2.7 python tools/lint_py.py

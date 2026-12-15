@@ -11,8 +11,14 @@
 #   sbz test                     the main regression tests (each under timeout)
 #   sbz test-kernels             every per-kernel script (tests/run_kernel_scripts.sh)
 #   sbz pytest | gate            (added by tasks T02, T03)
+#   sbz lint [FILE ...]          the py2/py3 subset (tools/lint_py.py) under Python 3 and 2.7
+#                                (2.7 from $SLABITZ_PY27_SIF, default $SLABITZ_DEV_ROOT/shared/py27/)
 #   sbz where [--kernels DIR]    root, worktree, source key, kernel dirs, data paths
 #   sbz key                      the source key (hash of the kernel sources)
+#
+# SBZ_PYTHON (default python3) runs `sbz test` and `sbz pytest` under another
+# interpreter, e.g. the Python 2.7 image:
+#   SBZ_PYTHON="singularity exec --nv $SLABITZ_DEV_ROOT/shared/py27/snakepit-legacy.sif python2.7" sbz test
 #
 # Root mode: SLABITZ_DEV_ROOT is set and the shared environment is active
 # (. $SLABITZ_DEV_ROOT/env.sh). Kernel sets are cached in
@@ -241,7 +247,21 @@ cmd_build_fatbins() {
 
 run_t() {  # run_t <script> [args]: one test under timeout, named in the output
     echo "== $*"
-    timeout "${SBZ_TEST_TIMEOUT:-900}" python3 "$@"
+    timeout "${SBZ_TEST_TIMEOUT:-900}" ${SBZ_PYTHON:-python3} "$@"
+}
+
+cmd_lint() {  # T29: the py2/py3 subset (AGENTS.md); a 2.7 check that cannot run is a failure
+    local rc=0 sif="${SLABITZ_PY27_SIF:-${ROOT:+$ROOT/shared/py27/snakepit-legacy.sif}}"
+    python3 tools/lint_py.py "$@" || rc=1
+    if [ -n "$sif" ] && [ -f "$sif" ]; then
+        singularity exec "$sif" python2.7 tools/lint_py.py "$@" || rc=1
+    elif command -v python2.7 >/dev/null 2>&1; then
+        python2.7 tools/lint_py.py "$@" || rc=1
+    else
+        echo "sbz lint: no Python 2.7 (set SLABITZ_PY27_SIF): the 2.7 check did not run" >&2
+        rc=1
+    fi
+    return $rc
 }
 
 cmd_test() {
@@ -307,11 +327,12 @@ case "$sub" in
     build-fatbins) cmd_build_fatbins ;;
     test) cmd_test "$@" ;;
     test-kernels) cmd_build; bash tests/run_kernel_scripts.sh ;;  # T01; not part of `test` (slower)
-    pytest) require_env; cmd_build; timeout "${SBZ_TEST_TIMEOUT:-3600}" python3 -m pytest tests "$@" ;;
+    pytest) require_env; cmd_build; timeout "${SBZ_TEST_TIMEOUT:-3600}" ${SBZ_PYTHON:-python3} -m pytest tests "$@" ;;
+    lint) cmd_lint "$@" ;;
     wheel) cmd_build "$@"; cmd_build_fatbins; python3 "$REPO/tools/build_wheel.py" ;;
     gate) optional gate bench/gate.py "$@" ;;
     where) cmd_where "$@" ;;
     key) require_env; key ;;
-    ""|-h|--help) sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//' ;;
+    ""|-h|--help) sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//' ;;
     *) die "unknown subcommand '$sub' (try sbz --help)" ;;
 esac
