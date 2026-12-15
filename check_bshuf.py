@@ -13,12 +13,19 @@ Usage:
   (the bundled layout is: slabitz_crunch/{libslabitz.so, kernels/, data/},
    so `python3 check_bshuf.py` with no arguments uses ./libslabitz.so etc.)
 """
+from __future__ import print_function, division
+
 import argparse
 import ctypes as ct
 import glob
 import os
 import sys
 import time
+
+try:
+    from time import monotonic
+except ImportError:  # Python 2
+    from time import time as monotonic
 
 
 def query_device():
@@ -123,9 +130,9 @@ def main():
             continue
         for _ in range(max(0, a.warmup - 1)):
             call()
-        t0 = time.monotonic()
+        t0 = monotonic()
         rc = call()
-        dt = time.monotonic() - t0
+        dt = monotonic() - t0
         if rc != 0:
             print("FAIL %-16s timed rc=%d" % (name, rc))
             bad += 1
