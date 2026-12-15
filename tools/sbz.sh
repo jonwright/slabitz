@@ -251,7 +251,13 @@ run_t() {  # run_t <script> [args]: one test under timeout, named in the output
 }
 
 cmd_lint() {  # T29: the py2/py3 subset (AGENTS.md); a 2.7 check that cannot run is a failure
-    local rc=0 sif="${SLABITZ_PY27_SIF:-${ROOT:+$ROOT/shared/py27/snakepit-legacy.sif}}"
+    # the test image (tools/py27.def) if it is built, else the plain legacy image:
+    # the lint needs only the standard library
+    local rc=0 sif="${SLABITZ_PY27_SIF:-}"
+    if [ -z "$sif" ] && [ -n "${ROOT:-}" ]; then
+        sif="$ROOT/shared/py27/slabitz-py27.sif"
+        [ -f "$sif" ] || sif="$ROOT/shared/py27/snakepit-legacy.sif"
+    fi
     python3 tools/lint_py.py "$@" || rc=1
     if [ -n "$sif" ] && [ -f "$sif" ]; then
         singularity exec "$sif" python2.7 tools/lint_py.py "$@" || rc=1

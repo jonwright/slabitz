@@ -1,6 +1,6 @@
 # T29: Every Python file runs on Python 2.7 and 3
 
-Status: in progress
+Status: done (report `docs/dev/reports/T29.md`); the 2.7 test suite is T29b
 Executor: Claude (lint, helpers, kernel-key scripts, CI, review) + worker (the
 conversion of the other files)
 Depends on: -
@@ -25,7 +25,10 @@ checked the rule, so it decayed.
    without their `__future__` import, non-ASCII bytes; under Python 2.7 it also
    compiles every file. Exceptions: a version test or an `ImportError`
    fallback; `# py3-only: <reason>` on a line or `# py3-only-file: <reason>` in
-   the first five lines (exceptional, and said in the report).
+   the first five lines (exceptional, and said in the report). Two rules came
+   from the 2.7 run on the GPU: `isinstance(x, int)` without `long` (device
+   pointers are `long` on 2.7: use `numbers.Integral`), and an import through a
+   directory with no `__init__.py` (Python 2 has no namespace packages).
 2. `tests/py23.py`: `run`/`check_output` with a timeout (Python 2's subprocess
    has none, and every GPU test runs under one), `TimeoutExpired`,
    `perf_counter`, `monotonic`, `makedirs`, `temp_dir`, `which`, `median`,
@@ -36,9 +39,11 @@ checked the rule, so it decayed.
    allowed forms, on both interpreters; the helpers work on both; the whole tree
    is clean.
 4. `sbz lint` (both interpreters; a missing 2.7 is a failure), `SBZ_PYTHON` for
-   `sbz test`/`sbz pytest` under another interpreter; the 2.7 image in
-   `$SLABITZ_DEV_ROOT/shared/py27/snakepit-legacy.sif` (Python 2.7.17, numpy
-   1.16.6, h5py 2.10.0, hdf5plugin, pytest 4.6.11).
+   `sbz test`/`sbz test-kernels`/`sbz pytest` under another interpreter. The
+   lint uses `$SLABITZ_DEV_ROOT/shared/py27/slabitz-py27.sif` (`tools/py27.def`:
+   Python 2.7.17, numpy 1.16.6, h5py 2.10.0, hdf5plugin 2.3.2, pytest 4.6.11,
+   user site off) when it is built, else `snakepit-legacy.sif` (the standard
+   library is all the lint needs).
 5. `.github/workflows/lint.yml`: the lint under Python 3.12 plus the self-test,
    and the lint under `python:2.7` (docker), on every push and pull request.
 6. `AGENTS.md` rule and `docs/dev/README.md` step: `sbz lint` before each commit.
@@ -101,7 +106,7 @@ $SLABITZ_DEV_ROOT/shared/py27/snakepit-legacy.sif python2.7"`.
 
 1. `sbz lint`: "0 findings" under both, exit 0.
 2. `python3 -m pytest -q tests/test_lint_py.py` and `$PY27 -m pytest -q -p
-   no:cacheprovider tests/test_lint_py.py`: all pass (7 tests).
+   no:cacheprovider tests/test_lint_py.py`: all pass (8 tests).
 3. Transform output unchanged: `main/`'s and the branch's
    `tools/transform_ds_for_slang.py --out` into two directories under
    `tmp/t29-py2-compat/`; `diff -r` prints nothing (Python 3, and the branch's
@@ -113,12 +118,14 @@ $SLABITZ_DEV_ROOT/shared/py27/snakepit-legacy.sif python2.7"`.
 5. Python 3, on an L40S (`gpu-run`): `CUDA_ARCH=sm_89 sbz test` all passed (21
    scripts), `sbz test-kernels` 30 PASS / 0 FAIL / 2 RETIRED, `sbz pytest` passed
    (count) and skipped (count).
-6. Python 2.7, the same three on an L40S with `SBZ_PYTHON="$PY27"`: each script
-   passes, or the report names the script, the error, and why it is the image
-   and not the code (e.g. h5py 2.10); such a script counts as "not run".
+6. Python 2.7, the same three on an L40S with `SBZ_PYTHON="$PY27"`: recorded
+   per script with the cause of each failure (the image's packages, or the
+   code). Decided 2026-12-15: making the whole suite pass under 2.7 is T29b;
+   here the package passes (acceptance 8, `quickstart.py`).
 7. `sbatch bench/gate.sbatch --compare` (bench code changed): gate pass.
 8. Examples (`quickstart.py`, `hdf5_roundtrip.py`, `bench_simple.py`) pass
-   under both.
+   under Python 3; `quickstart.py` passes under 2.7 (the other two need
+   hdf5plugin-zstd: T29b).
 
 ## Reviewer checks
 

@@ -15,7 +15,8 @@ in `docs/archive/dev/`, with a summary (and for wontfix, the reason) in
 
 | # | Task | Executor | Depends on | Status |
 |---|---|---|---|---|
-| T29 | [Every Python file runs on Python 2.7 and 3](T29_py2_py3_subset.md): `tools/lint_py.py`, `sbz lint`, CI `lint.yml`, `tests/py23.py` | Claude + worker | - | in progress |
+| T29 | [Every Python file runs on Python 2.7 and 3](T29_py2_py3_subset.md): `tools/lint_py.py`, `sbz lint`, CI `lint.yml`, `tests/py23.py` | Claude + worker | - | in review |
+| T29b | [The test suite runs on Python 2.7](T29b_py27_suite.md): `h5compat`, `bshuf_compat`, `NOT RUN` under 2.7 only | worker + Claude | T29, image `slabitz-py27.sif` | open |
 | T19b | Encoder performance gate: encode cells added to `bench/gate.py` and its L40S baseline (not a separate `encode_gate.py`); also the gate's noise in the LZ4 sync cells (minor item 4) | Claude | T19 | todo (task file to write) |
 | T28 | Encoder API (was minor item 5, `CF-07`): narrow mode as an API parameter instead of `SLABITZ_ENC_NARROW`, `encode_scratch_bytes(...)` in C and Python, `stream=` on `Decoder.encode()` | Claude | T19b (gate covers the encoder before its code moves) | todo (task file to write) |
 | T23 | Test harness speed & relative kernel symlinks (see minor items 1-2) | worker | - | todo (task file to write) |
