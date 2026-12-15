@@ -13,9 +13,15 @@ package on 2.7 (`examples/quickstart.py` passes). It did not run the GPU test su
 under 2.7. The 2.7 run on an L40S at `f7ebdba` (before T29's last fixes; logs in
 `$SLABITZ_DEV_ROOT/tmp/t29-py27/py27/`) gave `sbz test` 2 of 21 scripts passing,
 `sbz test-kernels` 2 PASS / 28 FAIL, and `sbz pytest` 57 failed / 18 passed. T29
-fixed some causes: `kernels/` and `tools/` became packages, pointers on 2.7 are `long`
-(`numbers.Integral`), and a byte read as an int in `run_frame_bounds.py`. T29's
-report has the rerun at its tip. The causes that remain fall into these classes:
+then fixed these causes:
+
+- `kernels/` and `tools/` became packages.
+- Pointers on 2.7 are `long` (`numbers.Integral`).
+- `slabitz.zstd_frame` read its frame descriptor as a str.
+- `run_frame_bounds.py` read a byte as a str.
+
+T29's report has the rerun at its tip. The causes that remain fall into these
+classes:
 
 1. **hdf5plugin 2.3.2**, the last release for Python 2, has no bitshuffle-zstd:
    `hdf5plugin.Bitshuffle` has no `cname`, and reading a zstd dataset fails with
@@ -30,7 +36,15 @@ report has the rerun at its tip. The causes that remain fall into these classes:
    `get_chunk_info` (`run_synth_decode`).
 4. **bytes versus int and str**, script by script. The lint cannot see these
    (examples: `tools/synth/zstdlib.py`, the `val |= b[i] << ...` loops in
-   `kernels/cpu_ref_*.py` when `b` is `bytes`).
+   `kernels/cpu_ref_*.py` when `b` is `bytes`). Also `io.open(..., "w")` text
+   files written with `str` (`write() argument 1 must be unicode`:
+   `run_host_walk`, `run_chain_stage01`): write `u"..."` or open in binary.
+5. **h5py 2.10's `read_direct_chunk` on Python 2** returns the `repr` text of an
+   `array('B', [...])` rather than the chunk. A 32-byte chunk comes back as a
+   130-character str starting `"array('B', [0, 1, 2"` (checked with the image's
+   own h5py, user site off). This is an h5py bug, and the h5py releases that fix
+   it are Python 3 only. 17 files in `tests/`, `bench/` and `tools/`, and both
+   examples, read raw chunks this way.
 
 ## Decided
 
@@ -47,6 +61,13 @@ report has the rerun at its tip. The causes that remain fall into these classes:
     bitshuffle-zstd.
   - `chunk_coords(ds)`: every chunk's offset, from `get_chunk_info` where it
     exists, else from the chunk grid (`ds.shape`, `ds.chunks`).
+  - `read_chunk(dsid, offsets)`: `read_direct_chunk(...)[1]` as bytes. On
+    Python 2, when the result is a str that starts with `"array('B', ["`, it
+    parses the integer list back into bytes. A test reads the same chunks of a
+    real file under 2.7 and checks them against bytes stored by Python 3.
+    Every raw-chunk read in `tests/`, `bench/` and `tools/` goes through it.
+    The two examples do not import from `tests/`, so they carry a few-line
+    copy.
   - `NOT_RUN = 3`.
 - **"Not run" is for Python 2 only.** A case that needs hdf5plugin-zstd while
   `h5_zstd_ok()` is False is counted as not run. A script prints

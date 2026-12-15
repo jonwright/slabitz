@@ -150,7 +150,8 @@ def build(cc="gcc"):
     io.open(os.path.join(BUILD, "zstd_decompress.c"), "w", encoding="utf-8").write(text)
     io.open(os.path.join(BUILD, "zstd_decompress.h"), "w", encoding="utf-8").write(
         io.open(os.path.join(DS_EDU, "zstd_decompress.h"), encoding="utf-8").read())
-    io.open(os.path.join(BUILD, "main.c"), "w", encoding="utf-8").write(MAIN_C)
+    with open(os.path.join(BUILD, "main.c"), "wb") as f:
+        f.write(MAIN_C.encode("ascii"))  # MAIN_C is str on 2.7: io.open text wants unicode
     py23_run([cc, "-O1", "-DDISABLE_ZSTDGPU_REFERENCE_STORE", "-o", str(exe),
               str(os.path.join(BUILD, "main.c")), str(os.path.join(BUILD, "zstd_decompress.c"))], check=True)
     return exe
