@@ -16,7 +16,7 @@
 #   sbz where [--kernels DIR]    root, worktree, source key, kernel dirs, data paths
 #   sbz key                      the source key (hash of the kernel sources)
 #
-# SBZ_PYTHON (default python3) runs `sbz test` and `sbz pytest` under another
+# SBZ_PYTHON (default python3) runs `sbz test`, `test-kernels` and `pytest` under another
 # interpreter, e.g. the Python 2.7 image:
 #   SBZ_PYTHON="singularity exec --nv $SLABITZ_DEV_ROOT/shared/py27/snakepit-legacy.sif python2.7" sbz test
 #
