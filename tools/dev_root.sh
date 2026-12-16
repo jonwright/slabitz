@@ -217,6 +217,8 @@ unset _sbz_u
 export SLABITZ_ENV_ACTIVE=1
 export SLABITZ_EXAMPLES="$SLABITZ_DEV_ROOT/data/real"
 export SLABITZ_SYNTH="$SLABITZ_DEV_ROOT/data/synth/current"
+# every optional test input is here: a test that would report "not run" fails (tests/outcome.py)
+export SLABITZ_REQUIRE_DATA=1
 export PAC_LIB="$SLABITZ_DEV_ROOT/ext/pac-zstd/build/libpac.so"
 export SLABITZ_SLANG_DIR="$SLABITZ_DEV_ROOT/shared/slang"
 export SLABITZ_KEPLER_NVRTC="$SLABITZ_DEV_ROOT/env/.pixi/envs/kepler/lib/libnvrtc.so"

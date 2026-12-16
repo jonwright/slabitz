@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """Dump the Stage 0+1 (frame/block parse) results for one input, for diffing GPUs.
 
-Runs sbz_dctx_parse on the zstd frames of a bitshuffle-zstd chunk (data/*.chunk.bin,
+Runs sbz_dctx_parse on the zstd frames of a bitshuffle-zstd chunk (tests/data/crunch/*.chunk.bin,
 first --frames frames) and prints the counters and the parse buffers, even if the
 parse fails. Run it with the same input on a known-good GPU and on the card under
-test, and diff the two outputs. Only needs Python 3 (ctypes), like check_bshuf.py.
+test, and diff the two outputs. Only needs Python 3 (ctypes), like tests/check_bshuf.py.
 
   python3 tools/dump_parse.py --lib build/libslabitz.so --kernels build/sm_35 \\
-      --chunk data/z-l9-text.chunk.bin [--frames 1] [--n 16]
+      --chunk tests/data/crunch/z-l9-text.chunk.bin [--frames 1] [--n 16]
 """
 from __future__ import print_function, division
 

@@ -1,0 +1,46 @@
+# The regression suite: the one list of test scripts (T30).
+#
+# One script per line, then its arguments. Paths are relative to the repository root,
+# where every runner starts the script. Read through tests/suite.py by:
+#   tools/sbz.sh                    `sbz test` runs [test]
+#   tests/test_suite.py             `sbz pytest` runs [test] and [slow]
+#   tests/slurm/multi_gpu.sbatch    runs [test]
+#   tests/run_suite_kernel_dir.sh   runs [test] against one kernel directory, less the
+#                                   scripts listed in [not-kernel-dir]
+#
+# Every script ends through tests/outcome.py: it prints `compared <N> <unit>` and exits 0
+# (pass, N > 0), 1 (fail) or 3 (not run: an optional input is missing).
+
+[test]
+tests/run_kernel_id.py
+tests/run_host_walk.py
+tests/run_features.py
+tests/run_compat.py
+tests/run_frame_bounds.py
+tests/run_chain_stage01.py
+tests/run_chain_stage2.py
+tests/run_chain_frames.py
+tests/run_bshuf_chain.py
+tests/run_bslz4_chain.py
+tests/run_zstd_async.py
+tests/run_async_queue.py
+tests/run_bslz4_device.py
+tests/run_bshuf_device.py
+tests/run_api.py
+tests/run_unshuffle_slow.py
+tests/run_unshuffle_warp.py
+tests/run_synth_decode.py
+tests/run_pac_fixtures.py
+tests/run_encode_stages.py
+tests/run_lz4_encode.py
+tests/run_zstd_encode.py
+tests/run_gpu_corrupt.py --replay-all tests/data/corrupt_faults
+tests/check_bshuf.py
+
+[slow]
+# minutes each; `sbz pytest -m "not slow"` leaves them out
+tests/run_roundtrip.py
+tests/run_gpu_corrupt.py --require-zero
+
+[not-kernel-dir]
+# script, then why run_suite_kernel_dir.sh does not run it against a kernel directory

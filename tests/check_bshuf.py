@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
-"""crunch / portable-cards check for sbz_dctx_bshuf_decompress.
+"""crunch / portable-cards check for sbz_dctx_bshuf_decompress (in `sbz test` since T30).
 
 No numpy, hdf5plugin, cupy, pytest or zstandard: it only needs the built
-libslabitz.so, the per-kernel cubins, and the baked reference data written by
-tools/gen_crunch_data.py. It decodes each reference chunk on the GPU and compares
-BshufOutput byte-for-byte with the expected bytes, printing a per-case result and
-a GB/s rate, then reports the device compute capability so you can confirm you
-are on the target card.
+libslabitz.so, a kernel directory, and the baked reference data in
+tests/data/crunch (written by tools/gen_crunch_data.py). It decodes each reference
+chunk on the GPU and compares BshufOutput byte-for-byte with the expected bytes,
+printing a per-case result and a GB/s rate, then reports the device compute
+capability so you can confirm you are on the target card. Ends with
+`compared <N> bytes` (tests/outcome.py rule; exit 0 pass, 1 fail).
 
-Usage:
-  python3 check_bshuf.py --lib build/libslabitz.so --kernels kernels --data data
-  (the bundled layout is: slabitz_crunch/{libslabitz.so, kernels/, data/},
-   so `python3 check_bshuf.py` with no arguments uses ./libslabitz.so etc.)
+Usage (from the repository root; the defaults are these paths):
+  python3 tests/check_bshuf.py --lib build/libslabitz.so --kernels build \
+      --data tests/data/crunch
+  --kernels defaults to $SLABITZ_KERNEL_DIR when it is set (e.g. build/sm_35 on crunch).
 """
 from __future__ import print_function, division
 
@@ -55,12 +56,13 @@ class Span(ct.Structure):
 
 
 def main():
-    here = os.path.dirname(os.path.abspath(__file__))
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("--lib", default=os.path.join(here, "libslabitz.so"))
-    ap.add_argument("--kernels", default=os.path.join(here, "build"),
-                    help="dir holding the per-kernel cubins (build/<sub>/<cubin>)")
-    ap.add_argument("--data", default=os.path.join(here, "data"))
+    ap.add_argument("--lib", default=os.path.join(root, "build", "libslabitz.so"))
+    ap.add_argument("--kernels",
+                    default=os.environ.get("SLABITZ_KERNEL_DIR") or os.path.join(root, "build"),
+                    help="kernel directory (build/<sub>/<cubin>, or a portable set)")
+    ap.add_argument("--data", default=os.path.join(root, "tests", "data", "crunch"))
     ap.add_argument("--case", nargs="*", default=[], help="only these case names")
     ap.add_argument("--warmup", type=int, default=1, help="warm-up decode calls")
     a = ap.parse_args()
@@ -100,6 +102,7 @@ def main():
         return buf.raw[:n.value]
 
     bad = 0
+    compared = 0
     for name in names:
         chunk = open(os.path.join(a.data, name + ".chunk.bin"), "rb").read()
         want = open(os.path.join(a.data, name + ".expected.bin"), "rb").read()
@@ -128,6 +131,7 @@ def main():
             bad += 1
             lib.sbz_dctx_destroy(dc)
             continue
+        compared += len(want)
         for _ in range(max(0, a.warmup - 1)):
             call()
         t0 = monotonic()
@@ -141,8 +145,9 @@ def main():
                   % (name, elem, len(want), dt * 1e3, len(want) / max(dt, 1e-9) / 1e9))
         lib.sbz_dctx_destroy(dc)
 
+    print("compared %d bytes (%d cases)" % (compared, len(names)))
     print("%s: %d case(s) failed" % ("FAIL" if bad else "PASS", bad))
-    return 1 if bad else 0
+    return 1 if bad or not compared else 0
 
 
 if __name__ == "__main__":

@@ -167,8 +167,8 @@ diffing one stage against `kernels/cpu_ref_*.py`).
 crunch (TITAN Black sm_35, driver 340) mounts the workspace. Build here:
 `pixi run build && pixi run -e kepler build-sm35` (`build/sm_35/`, NVRTC
 11.8). On crunch, from the same workspace:
-`python3 check_bshuf.py --lib build/libslabitz.so --kernels build/sm_35 --data
-data`; the workspace pixi env runs there too, so any test works with
+`python3 tests/check_bshuf.py --kernels build/sm_35` (reference data in
+`tests/data/crunch`; `sbz test` runs it with the default kernels); the workspace pixi env runs there too, so any test works with
 `SLABITZ_KERNEL_DIR=$PWD/build/sm_35 .pixi/envs/default/bin/python3
 tests/<name>.py` (per-kernel tests take the cubin as argv). The portable
 set: `PYTHON=$PWD/.pixi/envs/default/bin/python3 bash

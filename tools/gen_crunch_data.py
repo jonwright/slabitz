@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Generate the crunch reference data: bitshuffle-zstd chunks + expected bytes.
 
-The crunch check script (check_bshuf.py) is deliberately dependency-free
+The crunch check script (tests/check_bshuf.py) is deliberately dependency-free
 (ctypes only), so the reference data has to be baked here, on a machine with
 hdf5plugin/bitshuffle/libzstd (tests/zstd_compat.py)/numpy. Each case is one bitshuffle-zstd chunk:
 its raw bytes, the expected untransposed bytes (the original array), and the
@@ -16,7 +16,7 @@ exercised across more than the single hdf5plugin default:
 
 `--report` decodes every case here (needs the GPU + built kernels + lib) and
 appends the per-case decode counters (block types, Huffman, sequences) to
-data/features.tsv, so the README can say exactly what each case exercises.
+tests/data/crunch/features.tsv, so the README can say exactly what each case exercises.
 
 Writes, per case, into --data:
   <name>.chunk.bin   the raw chunk bytes
@@ -24,7 +24,7 @@ Writes, per case, into --data:
   <name>.elem        the element size (one integer)
 
 Usage:
-  python3 tools/gen_crunch_data.py --data DIR [--report]
+  python3 tools/gen_crunch_data.py --data tests/data/crunch [--report]
 """
 from __future__ import print_function, division
 
@@ -141,7 +141,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--data", required=True)
     ap.add_argument("--report", action="store_true",
-                    help="decode each case here (GPU) and write data/features.tsv")
+                    help="decode each case here (GPU) and write <data>/features.tsv")
     a = ap.parse_args(argv)
     data = a.data
     makedirs(data)

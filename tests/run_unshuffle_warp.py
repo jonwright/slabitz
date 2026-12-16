@@ -25,7 +25,7 @@ sys.path.insert(0, ROOT)
 from slabitz import loader  # noqa: E402
 import kparams  # tests/kparams.py
 
-CUBIN = sys.argv[1] if len(sys.argv) > 1 else os.path.join(ROOT, "build/unshufw/unshufw.cubin")
+CUBIN = sys.argv[1] if len(sys.argv) > 1 else kparams.kernel_file("BitUnshuffleWarp")
 
 
 class Buf(ct.Structure):

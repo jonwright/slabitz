@@ -32,7 +32,7 @@ __all__ = ["NOT_RUN", "ZSTD_REASON", "bitshuffle_filter", "h5_zstd_ok", "not_run
            "bshuf_zstd_chunks", "fixture_dir", "recording", "read_dataset", "chunk_slices",
            "decoded_chunk_part", "finish"]
 
-NOT_RUN = 3          # exit code: nothing compared, some cases not run (Python 2 only)
+from outcome import NOT_RUN  # exit 3: nothing compared, some cases not run (tests/outcome.py)
 ZSTD_REASON = "hdf5plugin-zstd: this hdf5plugin has no bitshuffle-zstd"
 
 
@@ -409,25 +409,9 @@ def _write_fixture(key, a, raws, coords, chunks, nelems, clevel):
 
 
 
-def finish(compared, failed, not_run=0, reason=ZSTD_REASON, what="compared"):
-    """End a test script: print the counts and exit 0 (pass), 1 (fail) or NOT_RUN.
-
-    NOT_RUN only when nothing was compared, nothing failed, some cases were not run, and
-    not_run_allowed(). A script that compared nothing and skipped nothing fails."""
-    print("%s: %d" % (what, compared))
-    if not_run:
-        print("not run: %d (%s)" % (not_run, reason))
-    if failed:
-        print("FAIL: %d case(s) failed" % failed)
-        sys.exit(1)
-    if not_run and not not_run_allowed():
-        print("FAIL: %d case(s) not run under Python 3" % not_run)
-        sys.exit(1)
-    if compared == 0:
-        if not_run:
-            print("NOT RUN")
-            sys.exit(NOT_RUN)
-        print("FAIL: nothing compared")
-        sys.exit(1)
-    print("PASS")
-    sys.exit(0)
+def finish(compared, failed, not_run=0, reason=ZSTD_REASON, unit="bytes"):
+    """outcome.finish for cases not run for want of hdf5plugin-zstd: allowed on Python 2
+    (whatever SLABITZ_REQUIRE_DATA says: it is about data, not the interpreter), a failure
+    on Python 3."""
+    from outcome import finish as _finish
+    _finish(compared, failed, not_run, reason, unit, required=not not_run_allowed())
