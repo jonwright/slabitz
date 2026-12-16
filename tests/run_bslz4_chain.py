@@ -680,10 +680,11 @@ def main():
     run(["make", "-s", "-C", ROOT], check=True)
 
     def run_case(args, label):
-        """Run one case in a subprocess; return (compared_delta, bad_delta)."""
+        """Run one case in a subprocess; return (compared_delta, bad_delta): a case that
+        passed counts as compared, one that failed or timed out as bad."""
         try:
             r = run([sys.executable, __file__] + args, timeout=TIMEOUT)
-            return 1, (1 if r.returncode != 0 else 0)
+            return (0, 1) if r.returncode != 0 else (1, 0)
         except TimeoutExpired:
             print("FAIL %s: timeout (%ds) -- GPU hang?" % (label, TIMEOUT))
             return 0, 1
