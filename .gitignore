@@ -21,7 +21,7 @@ fatbin/
 *.egg-info/
 dist/
 
-# Benchmark outputs (numbers change; regenerate with bench/run_all.py)
+# Benchmark outputs (numbers change; regenerate with bench/gate.py)
 bench/results.csv
 bench/setup.json
 bench/run.log

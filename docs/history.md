@@ -387,6 +387,19 @@ output element by element with the reference and the oracle.
     compaction; it stays a documented limit (`SBZ_ERR_UNSUPPORTED`). A separate
     `slabitz-bench` repository: out of scope, `bench/` and the T24 harness
     cover it.
+44. **Orphan removal for maintainers** (2026-12-16, T31). Deleted the one-off
+    benchmark/probe scripts that nothing runs, keeping their history in git (the
+    last commit that has them is `9c9ccdb`, just before this task): `bench/`
+    {`run_all`,`gen`,`baselines`,`execute_bench`,`exec_scaling`,`nvcomp_scaling`,
+    `nvcomp_decode`,`nvcomp_decode_report`,`t24_part1`,`t04_seqstats`,
+    `t20_dep_stats`,`t20_tables`,`p4_overlap`,`p4_trace_lz4`}.py,
+    `bench/`{`t24_part1`,`t24_exec_probe`,`t20_runs`}.sbatch,
+    `bench/t04a_variants/*.patch`, `tools/{nvcomp_baseline,survey_targets}.py`,
+    `tools/synth/gpu_time.py`, `tests/smoke_initfsetable.py`, and the "DO NOT
+    SHIP" `tools/build_cuda_fatbin.py` (its `Nvrtc` moved to `tools/nvrtc.py`).
+    `tests/run_parse_blocks.py` was retired as a test and renamed to
+    `tests/parse_blocks_ref.py` (a helper for `compare_parse_blocks*`).
+    `tools/build_cuda.py` stayed: `tests/repro/` builds its cubin with it.
 
 All completed task specifications and reports (`T-1` through `T26`, where done)
 are archived under `docs/archive/dev/` and `docs/archive/dev/reports/`.

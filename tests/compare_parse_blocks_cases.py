@@ -22,7 +22,7 @@ sys.path.insert(0, os.path.join(ROOT, "tests"))
 
 from slabitz import zstd_frame, loader
 from kernels import cpu_ref_pcb
-import run_parse_blocks as rpb
+import parse_blocks_ref as rpb
 
 CUBIN = sys.argv[1] if len(sys.argv) > 1 else os.path.join(ROOT, "build/pcb/pcb.cubin")
 

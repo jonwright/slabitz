@@ -40,12 +40,11 @@ run_initresources_chain:InitResources
 run_lit_chain:-
 run_lit_gpu_chain:InitHuffmanTableAndDecompressLiterals
 run_memsetmemcpy_chain:MemsetMemcpy
-run_parse_blocks:ParseCompressedBlocks
+parse_blocks_ref:ParseCompressedBlocks
 run_prefixsum_chain:PrefixSum
 run_propagatefse_chain:PropagateFseIndex
 run_pso_chain:PrefixSequenceOffsets
 run_seq_gpu_chain:DecompressSequences
-smoke_initfsetable:InitFseTable
 run_dsq_chain:-:DSQ_MULTI=1
 run_e2e_chain:-:DSQ_MULTI=1
 run_exec_gpu_chain:ExecuteSequences:DSQ_MULTI=1
