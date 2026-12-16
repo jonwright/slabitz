@@ -5,6 +5,9 @@ Demonstrates writing GPU-compressed bitshuffle chunks directly into an HDF5
 dataset with `write_direct_chunk`, reading them back on CPU via `hdf5plugin`,
 and reading raw chunks back to decode on GPU via both `decode()` and
 `decode_device()`.
+
+Runs on Python 2.7 too. There hdf5plugin 2.3.2 has no bitshuffle-zstd, so only the LZ4
+part runs.
 """
 from __future__ import print_function, division
 
@@ -23,6 +26,41 @@ if _ROOT not in sys.path:
 
 import slabitz  # noqa: E402
 from slabitz import _backend_drv as drv  # noqa: E402
+
+
+def bitshuffle_filter(nelems, cname):
+    """hdf5plugin.Bitshuffle keyword arguments, or None where this hdf5plugin cannot do
+    `cname` (2.3.2, the last release for Python 2, has LZ4 only)."""
+    try:
+        return dict(hdf5plugin.Bitshuffle(nelems=nelems, cname=cname))
+    except TypeError:
+        return dict(hdf5plugin.Bitshuffle(nelems=nelems, lz4=True)) if cname == "lz4" else None
+
+
+def read_raw_chunk(ds, offset):
+    """ds.id.read_direct_chunk(offset)[1]: the stored chunk bytes. h5py 2.10 on Python 2
+    returns the repr text of an array there instead (an h5py bug, fixed only in its Python 3
+    releases), so on Python 2 this calls H5Dread_chunk in h5py's own libhdf5 through ctypes,
+    under h5py's lock (as bslz4_to_sparse 0.0.23 does)."""
+    if sys.version_info[0] >= 3:
+        return ds.id.read_direct_chunk(offset)[1]
+    import ctypes
+    from h5py import h5d
+    from h5py._objects import phil
+    lib = ctypes.CDLL(h5d.__file__)        # its symbol search includes libhdf5
+    u64p = ctypes.POINTER(ctypes.c_uint64)
+    lib.H5Dget_chunk_storage_size.argtypes = [ctypes.c_int64, u64p, u64p]
+    lib.H5Dread_chunk.argtypes = [ctypes.c_int64, ctypes.c_int64, u64p,
+                                  ctypes.POINTER(ctypes.c_uint32), ctypes.c_char_p]
+    off = (ctypes.c_uint64 * len(offset))(*offset)
+    size, mask = ctypes.c_uint64(), ctypes.c_uint32()
+    with phil:
+        if lib.H5Dget_chunk_storage_size(ds.id.id, off, ctypes.byref(size)) < 0 or not size.value:
+            raise ValueError("no chunk at {}".format(offset))
+        buf = ctypes.create_string_buffer(size.value)
+        if lib.H5Dread_chunk(ds.id.id, 0, off, ctypes.byref(mask), buf) < 0:  # 0: H5P_DEFAULT
+            raise IOError("H5Dread_chunk failed at {}".format(offset))
+    return buf.raw
 
 
 def make_frames(nframes=4, shape=(512, 512), dtype=np.uint16, seed=123):
@@ -64,7 +102,7 @@ def roundtrip_codec(dec, frames, codec, codec_name, block_bytes):
                 shape=frames.shape,
                 dtype=dtype,
                 chunks=(1,) + frame_shape,
-                **hdf5plugin.Bitshuffle(nelems=nelems_per_block, cname=codec_name)
+                **bitshuffle_filter(nelems_per_block, codec_name)
             )
             for i, chunk in enumerate(chunks):
                 ds.id.write_direct_chunk((i, 0, 0), chunk)
@@ -77,7 +115,7 @@ def roundtrip_codec(dec, frames, codec, codec_name, block_bytes):
 
             # 4. Read raw chunks back and decode on GPU (high-level decode)
             ds = f["data"]
-            raw_chunks = [ds.id.read_direct_chunk((i, 0, 0))[1] for i in range(nframes)]
+            raw_chunks = [read_raw_chunk(ds, (i, 0, 0)) for i in range(nframes)]
 
         out, err = dec.decode(raw_chunks, codec, dtype, frame_shape)
         dec.wait()
@@ -127,8 +165,12 @@ def main():
 
     total_compared = 0
     with slabitz.Decoder(device=0) as dec:
-        total_compared += roundtrip_codec(dec, frames, slabitz.LZ4, "lz4", 57344)
-        total_compared += roundtrip_codec(dec, frames, slabitz.ZSTD, "zstd", 253952)
+        for codec, name, block_bytes in ((slabitz.LZ4, "lz4", 57344), (slabitz.ZSTD, "zstd", 253952)):
+            if bitshuffle_filter(block_bytes // frames.dtype.itemsize, name) is None:
+                print("{:4s}: not run (hdf5plugin {} has no bitshuffle-{})".format(
+                    name.upper(), hdf5plugin.version, name))
+                continue
+            total_compared += roundtrip_codec(dec, frames, codec, name, block_bytes)
 
     assert total_compared > 0
     print("PASS: total verified {} bytes".format(total_compared))
