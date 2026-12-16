@@ -284,7 +284,7 @@ run_each() {  # run_each <script> [args]: run_t, record the result, never stop t
     PYTHONUNBUFFERED=1 run_t "$@" < /dev/null 2>&1 | tee "$log"
     rc=${PIPESTATUS[0]}
     set -e
-    n="$(grep -E '^compared [0-9]+( |$)' "$log" | tail -1 | awk '{print $2}')"
+    n="$(grep -E '^compared [0-9]+( |$)' "$log" | tail -1 | awk '{print $2}' || true)"
     case $rc in
         0)  if [ -n "$n" ] && [ "$n" -gt 0 ]; then
                 T_PASSED+=("$name")

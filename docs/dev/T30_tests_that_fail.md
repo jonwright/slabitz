@@ -140,8 +140,9 @@ and every GPU command under `gpu-run` with a `timeout`:
    `--require-zero`.
 3. `sbz test-kernels`: 30 PASS (2 RETIRED).
 4. Python 2.7: `SBZ_PYTHON="singularity exec --nv
-   $SLABITZ_DEV_ROOT/shared/py27/snakepit-legacy.sif python2.7" sbz test`
-   gives the same pass count (T29b rules).
+   $SLABITZ_DEV_ROOT/shared/py27/slabitz-py27.sif python2.7" sbz test`, with
+   `SLABITZ_LIBZSTD` and `SLABITZ_LIBLZ4` as in AGENTS.md, gives the same pass
+   count (T29b rules).
 5. Wall times of `sbz test` and `sbz pytest` before (`main`) and after, from
    the same Slurm node:
    - `run_chain_stage01`, `run_chain_stage2` and `run_frame_bounds` at least 3x
