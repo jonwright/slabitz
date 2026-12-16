@@ -57,23 +57,46 @@ classes:
   (`$SLABITZ_DEV_ROOT/env/.pixi/envs/default/lib/libzstd.so.1`,
   `liblz4.so.1`).
 - **`tests/h5compat.py` (Claude, first):**
-  - `bitshuffle_filter(nelems, cname)` returns the hdf5plugin keyword arguments.
-    With `cname="lz4"` on an hdf5plugin without `cname`, it returns the old
-    LZ4 form.
+  - `bitshuffle_filter(nelems, cname, clevel)` returns the hdf5plugin keyword
+    arguments. With `cname="lz4"` on an hdf5plugin without `cname`, it returns
+    the old LZ4 form.
   - `h5_zstd_ok()`: False when the installed hdf5plugin cannot write or read
     bitshuffle-zstd.
   - `chunk_coords(ds)`: every chunk's offset, from `get_chunk_info` where it
     exists, else from the chunk grid (`ds.shape`, `ds.chunks`).
   - `read_chunk(dsid, offsets)`: `read_direct_chunk(...)[1]` as bytes. On
-    Python 2, when the result is a str that starts with `"array('B', ["`, it
-    parses the integer list back into bytes. A test reads the same chunks of a
-    real file under 2.7 and checks them against bytes stored by Python 3.
-    Every raw-chunk read in `tests/`, `bench/` and `tools/` goes through it.
-    The two examples do not import from `tests/`, so they carry a few-line
-    copy.
-  - `NOT_RUN = 3`.
-- **"Not run" is for Python 2 only.** A case that needs hdf5plugin-zstd while
-  `h5_zstd_ok()` is False is counted as not run. A script prints
+    Python 2 it calls `H5Dread_chunk` in h5py's own libhdf5 through ctypes,
+    under h5py's lock, as bslz4_to_sparse 0.0.23's `read_direct_chunk` does
+    (decided 2026-12-16; it replaced a parser of the repr text). A test reads
+    the chunks of a committed file under 2.7 and checks them against hashes
+    Python 3 recorded. Every raw-chunk read in `tests/`, `bench/` and `tools/`
+    goes through it. The two examples do not import from `tests/`, so they
+    carry a short copy.
+  - `NOT_RUN = 3` and `finish()`.
+- **zstd inputs on Python 2: a Python 3 fixture (decided 2026-12-16).**
+  hdf5plugin 2.3.2 cannot write bitshuffle-zstd. Every place a test writes a
+  bitshuffle-zstd dataset goes through one `h5compat` helper that returns the
+  raw chunks and the uncompressed bytes. Under Python 3 it writes with
+  hdf5plugin as today; with `SLABITZ_PY27_FIXTURES=<dir>` set it also stores
+  both, by a key the test gives (script and case name), in an HDF5 file in that
+  directory. Under Python 2 without hdf5plugin-zstd it reads them back from
+  there (`read_chunk` and a plain dataset read: no zstd filter needed). Python
+  2's `default_rng` fallback gives other numbers than Python 3's, so a test
+  uses the returned bytes as its reference, never its own array. A Python 3
+  step writes the fixtures: `tests/make_py27_fixtures.py` (default directory
+  `build/py27_fixtures/`); `sbz test`, `sbz pytest` and `sbz test-kernels`
+  under a Python 2 `SBZ_PYTHON` run it first. A missing fixture is a failure,
+  never a skip (bslz4_to_sparse learned this: `ed45c0e`).
+- **zstd reference decoding on Python 2:** `h5compat.decode_chunk(chunk,
+  dtype)` decodes one bitshuffle-LZ4 or -zstd chunk on the CPU:
+  `bslz4_to_sparse.decompress` (0.0.23 decodes zstd on Python 2) where it
+  imports, else `tests/zstd_compat.py`/`tests/lz4_compat.py` and
+  `bshuf_compat`. It replaces hdf5plugin as the reference wherever a test
+  decodes a chunk it did not write through the fixture helper (the encoders'
+  output, `run_pac_fixtures`, the real data files), on Python 2 only.
+  `tests/test_py23_compat.py` checks it against hdf5plugin under Python 3.
+- **"Not run" is for Python 2 only,** for what the fixture and `decode_chunk`
+  cannot cover. Such a case is counted as not run. A script prints
   `not run: <n> (<reason>)` next to its compared count. If it compared nothing
   and some cases were not run, it exits `NOT_RUN`, and only when
   `sys.version_info[0] == 2`. Under Python 3, a missing zstd filter stays a
@@ -107,19 +130,20 @@ through `gpu-run`.
 
 1. `sbz lint`: 0 findings under both interpreters.
 2. `python3 -m pytest -q tests/test_py23_compat.py tests/test_lint_py.py` and the
-   same under `$PY27`: all pass. The `bshuf_compat` comparison prints a nonzero
-   compared byte count.
+   same under `$PY27`: all pass. The `bshuf_compat`, `read_chunk` and
+   `decode_chunk` checks print nonzero compared byte counts.
 3. Python 3, `CUDA_ARCH=sm_89`:
    - `sbz test`: 21 passed.
    - `sbz test-kernels`: 30 PASS, 0 FAIL, 2 RETIRED.
    - `sbz pytest`: the passed and skipped counts of T29's report.
    - The three examples pass.
 4. Python 2.7 (`SBZ_PYTHON="$PY27"`):
-   - `sbz test`: 0 failed. Each `not run` names hdf5plugin-zstd as its reason.
+   - `sbz test`: 0 failed. The zstd cases run from the fixture; any `not run`
+     is listed in the report with its reason.
    - `sbz test-kernels`: 30 PASS.
    - `sbz pytest`: 0 failed. Each skip names its image limit.
    - `quickstart.py` passes; `hdf5_roundtrip.py` and `bench_simple.py` pass
-     their LZ4 part.
+     their LZ4 part (the examples do not use the fixture).
 5. A table in the report: compared counts per script under 3 and under 2.7, and
    not-run counts. Every script that runs under 2.7 compares a nonzero count.
 6. If `bench/` changed: `sbatch bench/gate.sbatch --compare` passes.
@@ -130,8 +154,12 @@ through `gpu-run`.
   under 3).
 - Break `bshuf_compat`'s tail handling: `tests/test_py23_compat.py` fails under
   Python 3.
-- Run a 2.7 script whose cases all need zstd: exit code 3, and `sbz test` reports
-  `NOT RUN` and goes on.
+- Under 2.7, with `SLABITZ_PY27_FIXTURES` pointing at an empty directory: every
+  zstd case fails (a missing fixture is a failure), and `sbz test` goes on to
+  the next script.
+- Under 2.7, a script that exits 3: `sbz test` reports `NOT RUN` and goes on.
+- Under Python 3, `decode_chunk` without bslz4_to_sparse and with it (where
+  installed) gives hdf5plugin's bytes (`tests/test_py23_compat.py`).
 
 ## Report
 
