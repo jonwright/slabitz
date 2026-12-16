@@ -36,25 +36,15 @@ from py23 import run, as_bytes  # noqa: E402
 from h5compat import (read_chunk, zstd_fallback, decode_chunk, decoded_chunk_part,  # noqa: E402
                       chunk_coords, chunk_slices, read_dataset)
 from outcome import finish, data_missing  # noqa: E402
+from sbzlib import load, read_buf, Span, make_dctx  # noqa: E402
+from paths import synth as paths_synth  # noqa: E402
 DATA = os.path.join(HERE, "data", "synth")
 LIB = os.path.join(ROOT, "build", "libslabitz.so")
 KDIR = os.environ.get("SLABITZ_KERNEL_DIR", os.path.join(ROOT, "build"))
-SYNTH = os.environ.get("SLABITZ_SYNTH", "")
+SYNTH = paths_synth()
 
 # A case whose manifest says expected_reject must be rejected with an SBZ_ERR
 # code (known limits: frames without Frame_Content_Size, T09/T10).
-
-
-class Span(ct.Structure):
-    _fields_ = [("offs", ct.c_uint64), ("size", ct.c_uint64)]
-
-
-def new_ctx(lib):
-    err = ct.create_string_buffer(512)
-    dc = lib.sbz_dctx_create_cuda(0, KDIR.encode(), err, len(err))
-    if not dc:
-        raise SystemExit("FAIL: cannot create the decoder context: %s" % err.value.decode())
-    return dc
 
 
 class Ctx:
@@ -66,34 +56,13 @@ class Ctx:
 
     def get(self):
         if self.dc is None:
-            self.dc = new_ctx(self.lib)
+            self.dc = make_dctx(self.lib, exc=SystemExit)
         return self.dc
 
     def reset(self):
         if self.dc is not None:
             self.lib.sbz_dctx_destroy(self.dc)
             self.dc = None
-
-
-def load():
-    lib = ct.CDLL(LIB)
-    lib.sbz_dctx_create_cuda.restype = ct.c_void_p
-    lib.sbz_dctx_create_cuda.argtypes = [ct.c_int, ct.c_char_p, ct.c_char_p, ct.c_size_t]
-    lib.sbz_dctx_destroy.argtypes = [ct.c_void_p]
-    lib.sbz_dctx_decompress.argtypes = [ct.c_void_p, ct.c_char_p, ct.c_size_t]
-    for name in ("sbz_dctx_bshuf_decompress", "sbz_dctx_bslz4_decompress"):
-        getattr(lib, name).argtypes = [ct.c_void_p, ct.c_char_p, ct.c_size_t, ct.POINTER(Span),
-                                       ct.c_uint32, ct.c_uint32]
-    lib.sbz_dctx_read_buffer.argtypes = [ct.c_void_p, ct.c_char_p, ct.c_void_p, ct.POINTER(ct.c_size_t)]
-    return lib
-
-
-def read_buf(lib, dc, name, n_want):
-    n = ct.c_size_t(0)
-    assert lib.sbz_dctx_read_buffer(dc, name.encode(), None, ct.byref(n)) == 0
-    b = ct.create_string_buffer(max(n.value, 1))
-    assert lib.sbz_dctx_read_buffer(dc, name.encode(), b, ct.byref(n)) == 0
-    return b.raw[:min(n.value, n_want)]
 
 
 def codec_of(ds):
@@ -228,12 +197,12 @@ def reject_main(path):
     reports whether the CUDA context survived the rejection."""
     lib = load()
     z = open(path, "rb").read()
-    dc = new_ctx(lib)
+    dc = make_dctx(lib, exc=SystemExit)
     rc = lib.sbz_dctx_decompress(dc, z, len(z))
     lib.sbz_dctx_destroy(dc)
     state = "usable"
     try:
-        lib.sbz_dctx_destroy(new_ctx(lib))
+        lib.sbz_dctx_destroy(make_dctx(lib, exc=SystemExit))
     except SystemExit as e:
         state = "FAULTED (%s)" % str(e).split(": ")[-1]
     print("rc %d, CUDA context after the rejection: %s" % (rc, state))
@@ -250,7 +219,7 @@ def main():
     if SYNTH and os.path.isdir(SYNTH):
         total += full(lib, failures)
     else:
-        not_run += data_missing("synthetic data", os.environ.get("SLABITZ_SYNTH") or None)
+        not_run += data_missing("synthetic data", paths_synth())
     CTX.reset()
     print("\ncompared bytes: %d" % total)
     if total == 0 and not failures:

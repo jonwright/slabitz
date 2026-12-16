@@ -31,6 +31,8 @@ import kparams  # noqa: E402
 import pac_ref  # noqa: E402
 from h5compat import read_dataset  # noqa: E402
 from outcome import finish, data_missing  # noqa: E402
+from sbzlib import load  # noqa: E402
+from paths import examples as paths_examples, pac_lib as paths_pac_lib  # noqa: E402
 
 LIB = os.path.join(ROOT, "build", "libslabitz.so")
 KDIR = os.environ.get("SLABITZ_KERNEL_DIR", os.path.join(ROOT, "build"))
@@ -60,31 +62,8 @@ class Buf(ct.Structure):
     _fields_ = [("data", ct.c_uint64), ("count", ct.c_uint64)]
 
 
-def load_lib():
-    lib = ct.CDLL(LIB)
-    lib.sbz_ectx_create_cuda.restype = ct.c_void_p
-    lib.sbz_ectx_create_cuda.argtypes = [ct.c_int, ct.c_char_p, ct.c_char_p, ct.c_size_t]
-    lib.sbz_ectx_destroy.argtypes = [ct.c_void_p]
-    lib.sbz_ectx_error.restype = ct.c_char_p
-    lib.sbz_ectx_error.argtypes = [ct.c_void_p]
-    lib.sbz_ectx_transpose_and_parse.argtypes = [
-        ct.c_void_p, ct.c_void_p, ct.c_uint32, ct.c_uint64,
-        ct.c_uint32, ct.c_uint32, ct.c_int, ct.c_int,
-    ]
-    lib.sbz_ectx_transpose_and_parse_device.argtypes = [
-        ct.c_void_p, ct.c_uint64, ct.c_uint32, ct.c_uint64,
-        ct.c_uint32, ct.c_uint32, ct.c_int, ct.c_int,
-    ]
-    lib.sbz_ectx_read_buffer.argtypes = [
-        ct.c_void_p, ct.c_char_p, ct.c_void_p, ct.POINTER(ct.c_size_t),
-    ]
-    lib.sbz_ectx_block_count.restype = ct.c_uint32
-    lib.sbz_ectx_block_count.argtypes = [ct.c_void_p]
-    lib.sbz_ectx_seq_stride.restype = ct.c_uint32
-    lib.sbz_ectx_seq_stride.argtypes = [ct.c_void_p]
-    return lib
-
-
+# read_buf here differs from sbzlib.read_buf: it reads an ENCODE context
+# (sbz_ectx_read_buffer), not a decode context, so it stays local.
 def read_buf(lib, ec, name):
     n = ct.c_size_t(0)
     rc = lib.sbz_ectx_read_buffer(ec, name.encode(), None, ct.byref(n))
@@ -284,7 +263,7 @@ def test_transpose(lib, ec, drv, fn_slow, fast=False):
 def load_matrix_cases():
     """(cases, not_run_delta). The matrix dataset cases, or ([], 1) when SLABITZ_EXAMPLES
     is missing (reported through outcome.data_missing)."""
-    ex = os.environ.get("SLABITZ_EXAMPLES", "")
+    ex = paths_examples()
     needed = ["silicon_u16_zstd2_256k.h5", "ceo2_u32_zstd2_256k.h5", "thaumatin_9_1_000001.h5", "mask.h5"]
     if not ex or not all(os.path.isfile(os.path.join(ex, fn)) for fn in needed):
         print("matrix: not run (SLABITZ_EXAMPLES unset or incomplete)")
@@ -435,8 +414,8 @@ def test_parse(lib, ec, fast=False):
 
 
 def run_bench(lib, ec, drv):
-    ex = os.environ.get("SLABITZ_EXAMPLES", "")
-    pac_path = os.environ.get("PAC_LIB", os.path.join(os.path.dirname(ROOT), "pac-zstd", "build", "libpac.so"))
+    ex = paths_examples()
+    pac_path = paths_pac_lib()
     pac = pac_ref._load_pac(pac_path)
     import h5py
     import hdf5plugin  # noqa: F401
@@ -534,7 +513,7 @@ def main():
     a = ap.parse_args()
 
     err = ct.create_string_buffer(512)
-    lib = load_lib()
+    lib = load()
     drv = PrimaryCuda()  # first: sbz_ectx_create_cuda uses its context
     ec = lib.sbz_ectx_create_cuda(0, KDIR.encode(), err, len(err))
     if not ec:

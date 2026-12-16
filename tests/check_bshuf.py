@@ -28,6 +28,8 @@ try:
 except ImportError:  # Python 2
     from time import time as monotonic
 
+from sbzlib import load as sbz_load, Span, read_buf  # noqa: E402
+
 
 def query_device():
     """Print the first CUDA device and its compute capability (via libcuda)."""
@@ -51,10 +53,6 @@ def query_device():
         sys.exit(1)
 
 
-class Span(ct.Structure):
-    _fields_ = [("offs", ct.c_uint64), ("size", ct.c_uint64)]
-
-
 def main():
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
@@ -73,16 +71,7 @@ def main():
         if not os.path.exists(so):
             print("ERROR: %s not found" % so)
             return 1
-    lib = ct.CDLL(a.lib)
-    lib.sbz_dctx_create_cuda.restype = ct.c_void_p
-    lib.sbz_dctx_create_cuda.argtypes = [ct.c_int, ct.c_char_p, ct.c_char_p, ct.c_size_t]
-    lib.sbz_dctx_destroy.argtypes = [ct.c_void_p]
-    lib.sbz_dctx_error.restype = ct.c_char_p
-    lib.sbz_dctx_error.argtypes = [ct.c_void_p]
-    lib.sbz_dctx_bshuf_decompress.argtypes = [ct.c_void_p, ct.c_char_p, ct.c_size_t,
-                                             ct.POINTER(Span), ct.c_uint32, ct.c_uint32]
-    lib.sbz_dctx_read_buffer.argtypes = [ct.c_void_p, ct.c_char_p, ct.c_void_p,
-                                        ct.POINTER(ct.c_size_t)]
+    lib = sbz_load(a.lib)
 
     names = sorted(os.path.basename(p)[: -len(".chunk.bin")]
                    for p in glob.glob(os.path.join(a.data, "*.chunk.bin")))
@@ -93,13 +82,6 @@ def main():
         return 1
 
     err = ct.create_string_buffer(512)
-
-    def readbuf(dc, name):
-        n = ct.c_size_t(0)
-        lib.sbz_dctx_read_buffer(dc, name.encode(), None, ct.byref(n))
-        buf = ct.create_string_buffer(max(n.value, 1))
-        lib.sbz_dctx_read_buffer(dc, name.encode(), buf, ct.byref(n))
-        return buf.raw[:n.value]
 
     bad = 0
     compared = 0
@@ -124,7 +106,7 @@ def main():
             bad += 1
             lib.sbz_dctx_destroy(dc)
             continue
-        got = readbuf(dc, "BshufOutput")
+        got = read_buf(lib, dc, "BshufOutput")
         if len(got) < len(want) or got[:len(want)] != want:
             i = next((k for k, (x, y) in enumerate(zip(got, want)) if x != y), len(want))
             print("FAIL %-16s mismatch at byte %d (%d vs %d bytes)" % (name, i, len(got), len(want)))

@@ -31,6 +31,8 @@ sys.path.insert(0, os.path.join(ROOT, "tests"))
 from py23 import perf_counter, run, as_bytes, default_rng  # noqa: E402
 from h5compat import read_chunk, zstd_fallback, decode_chunk, decoded_chunk_part  # noqa: E402
 from run_bshuf_chain import (LIB, KDIR, find_chunked)  # noqa: E402
+from sbzlib import load as load_lib, Chunk, Geom  # noqa: E402
+from paths import examples as paths_examples  # noqa: E402
 from outcome import finish, data_missing  # noqa: E402
 
 SBZ_OK = 0
@@ -41,49 +43,6 @@ SBZ_ERR_UNSUPPORTED = -7
 SBZ_ERR_BUSY = -8
 SBZ_CODEC_LZ4 = 1
 SBZ_CODEC_ZSTD = 2
-
-
-class Chunk(ct.Structure):
-    _fields_ = [("offs", ct.c_uint64), ("size", ct.c_uint64)]
-
-
-class Geom(ct.Structure):
-    _fields_ = [("elemSize", ct.c_uint32), ("chunkBytes", ct.c_uint64),
-                ("blockBytes", ct.c_uint32)]
-
-
-def load_lib():
-    lib = ct.CDLL(LIB)
-    lib.sbz_version.restype = ct.c_char_p
-    lib.sbz_ctx_create.argtypes = [ct.c_int, ct.c_char_p, ct.c_char_p, ct.c_size_t]
-    lib.sbz_ctx_create.restype = ct.c_void_p
-    lib.sbz_ctx_destroy.argtypes = [ct.c_void_p]
-    lib.sbz_ctx_error.argtypes = [ct.c_void_p]
-    lib.sbz_ctx_error.restype = ct.c_char_p
-    lib.sbz_ctx_wait.argtypes = [ct.c_void_p]
-    lib.sbz_ctx_query.argtypes = [ct.c_void_p]
-    lib.sbz_ctx_alloc_count.argtypes = [ct.c_void_p]
-    lib.sbz_ctx_alloc_count.restype = ct.c_uint64
-    lib.sbz_bshuf_output_bytes.argtypes = [ct.c_char_p, ct.POINTER(Chunk), ct.c_uint32,
-                                           ct.POINTER(ct.c_uint64)]
-    lib.sbz_zstd_frame_sizes.argtypes = [
-        ct.c_char_p, ct.c_size_t, ct.POINTER(Chunk), ct.c_uint32,
-        ct.POINTER(ct.c_uint64), ct.POINTER(ct.c_uint32), ct.POINTER(ct.c_uint64)]
-    lib.sbz_bshuf_decode_device.argtypes = [
-        ct.c_void_p, ct.c_int, ct.POINTER(Geom), ct.c_uint64, ct.POINTER(Chunk), ct.c_uint32,
-        ct.c_uint64, ct.c_uint64, ct.c_uint64, ct.c_uint64, ct.c_void_p]
-    lib.sbz_bshuf_decode.argtypes = [
-        ct.c_void_p, ct.c_int, ct.c_uint32, ct.c_char_p, ct.c_uint64, ct.POINTER(Chunk),
-        ct.c_uint32, ct.c_uint64, ct.c_uint64, ct.c_uint64, ct.c_uint64, ct.c_void_p]
-    lib.sbz_zstd_decode.argtypes = [
-        ct.c_void_p, ct.c_char_p, ct.c_size_t, ct.c_uint64, ct.POINTER(Chunk), ct.c_uint32,
-        ct.c_uint64, ct.c_uint64, ct.c_uint64, ct.c_void_p]
-    lib.sbz_bshuf_encode_bound.argtypes = [ct.c_uint32, ct.c_uint32, ct.c_uint32, ct.c_uint64]
-    lib.sbz_bshuf_encode_bound.restype = ct.c_uint64
-    lib.sbz_bshuf_encode_device.argtypes = [
-        ct.c_void_p, ct.c_int, ct.c_uint32, ct.c_uint32, ct.c_uint64, ct.c_uint32,
-        ct.c_uint64, ct.c_uint64, ct.c_uint64, ct.c_uint64, ct.c_void_p]
-    return lib
 
 
 def cuda():
@@ -286,7 +245,7 @@ def main():
     print("pac fixtures ({}/{}): PASS".format(len(manifest), len(manifest)))
 
     # 3. Real HDF5 files: 2 contexts, 2 decode streams in alternation, 1 upload stream + events
-    ex_dir = os.environ.get("SLABITZ_EXAMPLES", os.path.join(ROOT, "..", "examples"))
+    ex_dir = paths_examples()
     real_files = [
         ("silicon_u16_zstd2_256k.h5", SBZ_CODEC_ZSTD),
         ("ceo2_u32_zstd2_256k.h5", SBZ_CODEC_ZSTD),

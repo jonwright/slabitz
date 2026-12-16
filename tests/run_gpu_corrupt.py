@@ -77,8 +77,9 @@ import sys
 import random
 import time
 
-from py23 import run, makedirs, monotonic, from_le, to_le, as_bytes
-from outcome import finish
+from py23 import run, makedirs, monotonic, from_le, to_le, as_bytes  # noqa: E402
+from outcome import finish  # noqa: E402
+from sbzlib import load, read_buf, Span, make_dctx  # noqa: E402
 
 
 def _weighted(rng, population, weights):
@@ -154,47 +155,9 @@ class GpuFault(RuntimeError):
 
 
 # --------------------------------------------------------------------------
-# decoder plumbing
+# decoder plumbing (load/read_buf/make_dctx live in sbzlib.py, the one place
+# that loads libslabitz.so)
 # --------------------------------------------------------------------------
-class Span(ct.Structure):
-    _fields_ = [("offs", ct.c_uint64), ("size", ct.c_uint64)]
-
-
-def load():
-    lib = ct.CDLL(LIB)
-    lib.sbz_dctx_create_cuda.restype = ct.c_void_p
-    lib.sbz_dctx_create_cuda.argtypes = [ct.c_int, ct.c_char_p, ct.c_char_p, ct.c_size_t]
-    lib.sbz_dctx_destroy.argtypes = [ct.c_void_p]
-    lib.sbz_dctx_error.restype = ct.c_char_p
-    lib.sbz_dctx_error.argtypes = [ct.c_void_p]
-    lib.sbz_dctx_decompress.argtypes = [ct.c_void_p, ct.c_char_p, ct.c_size_t]
-    lib.sbz_dctx_decompress_frames.argtypes = [ct.c_void_p, ct.c_char_p, ct.c_size_t,
-                                               ct.POINTER(Span), ct.c_uint32]
-    lib.sbz_dctx_bshuf_decompress.argtypes = [ct.c_void_p, ct.c_char_p, ct.c_size_t,
-                                              ct.POINTER(Span), ct.c_uint32, ct.c_uint32]
-    lib.sbz_dctx_bslz4_decompress.argtypes = [ct.c_void_p, ct.c_char_p, ct.c_size_t,
-                                              ct.POINTER(Span), ct.c_uint32, ct.c_uint32]
-    lib.sbz_dctx_read_buffer.argtypes = [ct.c_void_p, ct.c_char_p, ct.c_void_p,
-                                         ct.POINTER(ct.c_size_t)]
-    lib.sbz_dctx_parse.argtypes = [ct.c_void_p, ct.c_char_p, ct.c_size_t]
-    return lib
-
-
-def read_buf(lib, dc, name):
-    n = ct.c_size_t(0)
-    assert lib.sbz_dctx_read_buffer(dc, name.encode(), None, ct.byref(n)) == 0
-    b = ct.create_string_buffer(max(n.value, 1))
-    assert lib.sbz_dctx_read_buffer(dc, name.encode(), b, ct.byref(n)) == 0, \
-        lib.sbz_dctx_error(dc)
-    return b.raw[:n.value]
-
-
-def make_dctx(lib):
-    err = ct.create_string_buffer(512)
-    dc = lib.sbz_dctx_create_cuda(0, KDIR.encode(), err, len(err))
-    if not dc:
-        raise GpuFault("sbz_dctx_create_cuda: %s" % err.value.decode())
-    return dc
 
 
 # --------------------------------------------------------------------------
@@ -469,7 +432,7 @@ def load_bases():
 
 def decode_ref(lib, base):
     """Decode the base once; return its genuine output, truncated to cs."""
-    dc = make_dctx(lib)
+    dc = make_dctx(lib, exc=GpuFault)
     try:
         ref = decode_one(lib, dc, base["kind"], base["src"], base["elem"])
     finally:
@@ -499,7 +462,7 @@ def parse_ok(lib, base):
         # a chunk's first record is a whole zstd frame (bshuf) or an LZ4 block;
         # parse against sbz_dctx_parse only makes sense for zstd, so just decode
         return True
-    dc = make_dctx(lib)
+    dc = make_dctx(lib, exc=GpuFault)
     try:
         rc = lib.sbz_dctx_parse(dc, src, len(src))
         return rc == 0
@@ -749,7 +712,7 @@ def run_worker(job, lib=None):
     kind = job["kind"]
     elem = job.get("elem", 0)
     if kind == "zstd-single":
-        dc = make_dctx(lib)
+        dc = make_dctx(lib, exc=GpuFault)
         try:
             rc = lib.sbz_dctx_decompress(dc, triple, len(triple))
             errmsg = lib.sbz_dctx_error(dc).decode() if rc else ""
@@ -762,7 +725,7 @@ def run_worker(job, lib=None):
     else:
         spans = [(s["offs"], s["size"]) for s in job["spans"]]
         arr = (Span * len(spans))(*[Span(o, s) for o, s in spans])
-    dc = make_dctx(lib)
+    dc = make_dctx(lib, exc=GpuFault)
     try:
         if kind == "zstd":
             rc = lib.sbz_dctx_decompress_frames(dc, triple, len(triple), arr, len(spans))

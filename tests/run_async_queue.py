@@ -29,9 +29,10 @@ from run_api import (load_lib, cuda, d_alloc, d_to_bytes, d_to_int32s, make_span
                      SBZ_ERR_LIMIT, SBZ_CODEC_LZ4, SBZ_CODEC_ZSTD)
 from run_bshuf_chain import KDIR  # noqa: E402
 from outcome import finish, data_missing  # noqa: E402
+from paths import examples as paths_examples  # noqa: E402
 
 SBZ_ERR_RETRY = -9
-EX = os.environ.get("SLABITZ_EXAMPLES", "")
+EX = paths_examples()
 SMALL = "--small" in sys.argv
 COMPARED = [0]
 FAILED = []

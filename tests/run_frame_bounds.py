@@ -40,7 +40,8 @@ import struct
 import sys
 
 from zstd_compat import zstd
-from py23 import to_le, from_le
+from py23 import to_le, from_le  # noqa: E402
+from sbzlib import load, FrameSpan, make_dctx  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LIB = os.path.join(ROOT, "build", "libslabitz.so")
@@ -49,35 +50,6 @@ PATCHFROM = os.path.join(ROOT, "tests", "data", "frame_bounds", "patchfrom_frame
 
 SBZ_ERR_BACKEND, SBZ_ERR_CORRUPT, SBZ_ERR_LIMIT, SBZ_ERR_UNSUPPORTED = -1, -5, -6, -7
 ZSTD_MAGIC = 0xFD2FB528
-
-
-class FrameSpan(ct.Structure):
-    _fields_ = [("offs", ct.c_uint64), ("size", ct.c_uint64)]
-
-
-def load():
-    lib = ct.CDLL(LIB)
-    lib.sbz_dctx_create_cuda.restype = ct.c_void_p
-    lib.sbz_dctx_create_cuda.argtypes = [ct.c_int, ct.c_char_p, ct.c_char_p, ct.c_size_t]
-    lib.sbz_dctx_destroy.argtypes = [ct.c_void_p]
-    lib.sbz_dctx_error.restype = ct.c_char_p
-    lib.sbz_dctx_error.argtypes = [ct.c_void_p]
-    lib.sbz_dctx_decompress.argtypes = [ct.c_void_p, ct.c_char_p, ct.c_size_t]
-    lib.sbz_dctx_decompress_frames.argtypes = [ct.c_void_p, ct.c_char_p, ct.c_size_t,
-                                               ct.POINTER(FrameSpan), ct.c_uint32]
-    lib.sbz_dctx_read_buffer.argtypes = [ct.c_void_p, ct.c_char_p, ct.c_void_p,
-                                         ct.POINTER(ct.c_size_t)]
-    u32p = ct.POINTER(ct.c_uint32)
-    lib.sbz_dctx_zstd_stats.argtypes = [ct.c_void_p, u32p, u32p, u32p, u32p]
-    return lib
-
-
-def make_dctx(lib):
-    err = ct.create_string_buffer(512)
-    dc = lib.sbz_dctx_create_cuda(0, KDIR.encode(), err, len(err))
-    if not dc:
-        raise SystemExit("sbz_dctx_create_cuda: %s" % err.value.decode())
-    return dc
 
 
 def read_output(lib, dc):
@@ -243,7 +215,7 @@ def main():
 
     for mode in ("exact", "queued"):
         for name, (bad, msg) in BAD.items():
-            dc = make_dctx(lib)
+            dc = make_dctx(lib, exc=SystemExit)
             try:
                 if mode == "queued":
                     g = good_call(lib, dc)  # primes the capacities: next call is queued
@@ -272,7 +244,7 @@ def main():
                 print("       " + p)
 
     # one context: every reject leaves it usable
-    dc = make_dctx(lib)
+    dc = make_dctx(lib, exc=SystemExit)
     try:
         g = good_call(lib, dc)
         bytes_cmp += len(A_DATA)

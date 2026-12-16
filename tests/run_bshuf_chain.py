@@ -29,43 +29,16 @@ import tempfile
 import time
 import math
 
-from py23 import run, TimeoutExpired, temp_dir, monotonic, as_bytes, default_rng
-from h5compat import read_chunk, bshuf_zstd_chunks, zstd_fallback, decode_chunk
+from py23 import run, TimeoutExpired, temp_dir, monotonic, as_bytes, default_rng  # noqa: E402
+from h5compat import read_chunk, bshuf_zstd_chunks, zstd_fallback, decode_chunk  # noqa: E402
+from sbzlib import load, read_buf, Span  # noqa: E402
+from paths import examples as paths_examples  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LIB = os.path.join(ROOT, "build", "libslabitz.so")
 KDIR = os.environ.get("SLABITZ_KERNEL_DIR", os.path.join(ROOT, "build"))  # e.g. build/sm_35
 TIMEOUT = 180
 SBZ_ERR_ARGS, SBZ_ERR_CORRUPT, SBZ_ERR_LIMIT = -3, -5, -6
-
-
-class Span(ct.Structure):
-    _fields_ = [("offs", ct.c_uint64), ("size", ct.c_uint64)]
-
-
-def load():
-    lib = ct.CDLL(LIB)
-    lib.sbz_dctx_create_cuda.restype = ct.c_void_p
-    lib.sbz_dctx_create_cuda.argtypes = [ct.c_int, ct.c_char_p, ct.c_char_p, ct.c_size_t]
-    lib.sbz_dctx_destroy.argtypes = [ct.c_void_p]
-    lib.sbz_dctx_error.restype = ct.c_char_p
-    lib.sbz_dctx_error.argtypes = [ct.c_void_p]
-    lib.sbz_dctx_bshuf_decompress.argtypes = [ct.c_void_p, ct.c_char_p, ct.c_size_t,
-                                             ct.POINTER(Span), ct.c_uint32, ct.c_uint32]
-    lib.sbz_dctx_zstd_fused_frames.argtypes = [ct.c_void_p, ct.POINTER(ct.c_uint32)]
-    lib.sbz_dctx_read_buffer.argtypes = [ct.c_void_p, ct.c_char_p, ct.c_void_p,
-                                        ct.POINTER(ct.c_size_t)]
-    lib.sbz_dctx_bshuf_decompress_async.argtypes = lib.sbz_dctx_bshuf_decompress.argtypes
-    lib.sbz_dctx_wait.argtypes = [ct.c_void_p]
-    return lib
-
-
-def read_buf(lib, dc, name):
-    n = ct.c_size_t(0)
-    assert lib.sbz_dctx_read_buffer(dc, name.encode(), None, ct.byref(n)) == 0
-    b = ct.create_string_buffer(max(n.value, 1))
-    assert lib.sbz_dctx_read_buffer(dc, name.encode(), b, ct.byref(n)) == 0
-    return b.raw[:n.value]
 
 
 def decode(lib, dc, raw_chunks, elem_size):
@@ -542,7 +515,7 @@ def main():
         except TimeoutExpired:
             print("FAIL nofcs %s: timeout (%ds) -- GPU hang?" % (case, TIMEOUT))
             bad += 1
-    examples = os.environ.get("SLABITZ_EXAMPLES") or os.path.join(ROOT, "workspace", "examples")
+    examples = paths_examples()
     paths = []
     for name in ("silicon_u16_zstd2_256k.h5", "ceo2_u32_zstd2_256k.h5"):
         path = os.path.join(examples, name)

@@ -89,35 +89,7 @@ def parse_expectation(expectation):
 # --------------------------------------------------------------------------
 # decoder plumbing
 # --------------------------------------------------------------------------
-class Span(ct.Structure):
-    _fields_ = [("offs", ct.c_uint64), ("size", ct.c_uint64)]
-
-
-def load():
-    lib = ct.CDLL(LIB)
-    lib.sbz_dctx_create_cuda.restype = ct.c_void_p
-    lib.sbz_dctx_create_cuda.argtypes = [ct.c_int, ct.c_char_p, ct.c_char_p,
-                                         ct.c_size_t]
-    lib.sbz_dctx_destroy.argtypes = [ct.c_void_p]
-    lib.sbz_dctx_error.restype = ct.c_char_p
-    lib.sbz_dctx_error.argtypes = [ct.c_void_p]
-    lib.sbz_dctx_decompress.argtypes = [ct.c_void_p, ct.c_char_p, ct.c_size_t]
-    lib.sbz_dctx_decompress_frames.argtypes = [ct.c_void_p, ct.c_char_p,
-                                               ct.c_size_t, ct.POINTER(Span),
-                                               ct.c_uint32]
-    lib.sbz_dctx_read_buffer.argtypes = [ct.c_void_p, ct.c_char_p, ct.c_void_p,
-                                         ct.POINTER(ct.c_size_t)]
-    return lib
-
-
-def read_buf(lib, dc, name):
-    n = ct.c_size_t(0)
-    assert lib.sbz_dctx_read_buffer(dc, name.encode(), None, ct.byref(n)) == 0
-    b = ct.create_string_buffer(max(n.value, 1))
-    assert lib.sbz_dctx_read_buffer(dc, name.encode(), b, ct.byref(n)) == 0, \
-        lib.sbz_dctx_error(dc)
-    return b.raw[:n.value]
-
+from sbzlib import load, read_buf, Span, make_dctx  # noqa: E402
 
 # The entry being decoded, for the message when the GPU faults. The library uses the device's
 # primary context, so an illegal memory access poisons it for the rest of the process: every
@@ -128,14 +100,6 @@ CURRENT = ["<none>"]
 
 class GpuFault(RuntimeError):
     pass
-
-
-def make_dctx(lib):
-    err = ct.create_string_buffer(512)
-    dc = lib.sbz_dctx_create_cuda(0, KDIR.encode(), err, len(err))
-    if not dc:
-        raise GpuFault("sbz_dctx_create_cuda: %s" % err.value.decode())
-    return dc
 
 
 def decompress(lib, dc, data):
@@ -708,7 +672,7 @@ def main():
         if args.skip_gpu:
             continue
 
-        dc = make_dctx(lib)
+        dc = make_dctx(lib, exc=GpuFault)
         try:
             if kind == "reject":
                 rc, _ = decompress(lib, dc, data)
@@ -794,7 +758,7 @@ def main():
     #      realistic use).  Any result that differs from the per-entry pass is
     #      an unexpected result naming the entry. ----
     if not args.skip_gpu:
-        dc = make_dctx(lib)
+        dc = make_dctx(lib, exc=GpuFault)
         try:
             for name, data, expectation in corpus:
                 CURRENT[0] = "%s (shared-context pass)" % name
@@ -839,7 +803,7 @@ def main():
         # ---- the sbz_dctx_decompress_frames path (one fresh context) ----
         if frame_spans:
             CURRENT[0] = "the decompress_frames batch"
-            dc = make_dctx(lib)
+            dc = make_dctx(lib, exc=GpuFault)
             try:
                 rc, got = decompress_frames(lib, dc,
                                             as_bytes(frame_bytes_concat),
