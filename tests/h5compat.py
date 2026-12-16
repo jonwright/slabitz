@@ -10,7 +10,8 @@ last releases for Python 2. Three things differ from the Python 3 stack:
 - h5py 2.10 has no DatasetID.get_num_chunks / get_chunk_info. chunk_coords() falls back
   to the chunk grid.
 - h5py 2.10's read_direct_chunk on Python 2 returns the repr text of an array('B', ...)
-  (an h5py bug, fixed only in Python 3 releases). read_chunk() parses it back to bytes.
+  (an h5py bug, fixed only in Python 3 releases). read_chunk() calls H5Dread_chunk through
+  ctypes there instead (the way bslz4_to_sparse 0.0.23 does).
 
 A case that needs bitshuffle-zstd in HDF5 while h5_zstd_ok() is False is "not run", and
 only on Python 2 (not_run_allowed()): a script prints `not run: <n> (<reason>)` and, if it
@@ -19,20 +20,15 @@ compared nothing, exits NOT_RUN. Under Python 3 a missing zstd filter stays a fa
 from __future__ import print_function, division
 
 import itertools
-import re
 import sys
 
-import numpy as np
 
 __all__ = ["NOT_RUN", "ZSTD_REASON", "bitshuffle_filter", "h5_zstd_ok", "not_run_allowed",
-           "chunk_coords", "read_chunk", "parse_array_repr", "finish"]
+           "chunk_coords", "read_chunk", "finish"]
 
 NOT_RUN = 3          # exit code: nothing compared, some cases not run (Python 2 only)
 ZSTD_REASON = "hdf5plugin-zstd: this hdf5plugin has no bitshuffle-zstd"
 
-_ARRAY_HEAD = "array('B', ["
-_ARRAY_EMPTY = "array('B')"
-_ARRAY_BODY = re.compile(r"[0-9]+(, [0-9]+)*\Z")
 
 
 def _hdf5plugin():
@@ -92,36 +88,64 @@ def _grid_coords(ds):
     return [tuple(int(v) for v in t) for t in itertools.product(*axes)]
 
 
-def parse_array_repr(text):
-    """bytes from the repr text of an array('B', [...]) (h5py 2.10's read_direct_chunk on
-    Python 2). Anything else raises ValueError."""
-    if text == _ARRAY_EMPTY:
-        return b""
-    if not (text.startswith(_ARRAY_HEAD) and text.endswith("])")):
-        raise ValueError("not an array('B') repr: %r" % (text[:40],))
-    body = text[len(_ARRAY_HEAD):-2]
-    if not _ARRAY_BODY.match(body):    # numpy 1.16's fromstring takes junk without an error
-        raise ValueError("array('B') repr with a value that is not an integer")
-    vals = np.fromstring(body, dtype=np.int64, sep=",")
-    if vals.size != body.count(",") + 1:
-        raise ValueError("array('B') repr: parsed %d of %d values" % (vals.size, body.count(",") + 1))
-    if vals.min() < 0 or vals.max() > 255:
-        raise ValueError("array('B') repr with a value outside 0..255")
-    return vals.astype(np.uint8).tobytes()
+_hdf5 = []  # ctypes handle on h5py's own libhdf5, loaded on first use (Python 2 only)
+
+
+def _hdf5_lib():
+    """The libhdf5 h5py is linked to (so dataset ids are shared), through ctypes.
+    From bslz4_to_sparse 0.0.23 (read_direct_chunk / _hdf5_lib)."""
+    if not _hdf5:
+        import ctypes
+        import glob
+        import os
+        import h5py
+        from h5py import h5d
+        here = os.path.dirname(h5py.__file__)
+        # dlsym on the h5d module's handle also searches the libraries it links to;
+        # a wheel also has its own copy in .libs (Linux) or .dylibs (macOS)
+        names = [h5d.__file__] + sorted(glob.glob(os.path.join(here, ".*libs", "libhdf5*")))
+        for name in names:
+            try:
+                lib = ctypes.CDLL(name)
+                lib.H5Dread_chunk
+            except (OSError, AttributeError):
+                continue
+            u64p = ctypes.POINTER(ctypes.c_uint64)
+            lib.H5Dget_chunk_storage_size.argtypes = [ctypes.c_int64, u64p, u64p]
+            lib.H5Dread_chunk.argtypes = [ctypes.c_int64, ctypes.c_int64, u64p,
+                                          ctypes.POINTER(ctypes.c_uint32), ctypes.c_char_p]
+            _hdf5.append((ctypes, lib))
+            break
+        else:
+            raise RuntimeError("read_chunk: no libhdf5 >= 1.10.2 (H5Dread_chunk) beside h5py %s"
+                               % h5py.version.version)
+    return _hdf5[0]
 
 
 def read_chunk(dsid, offsets):
     """The stored (filtered) bytes of the chunk at `offsets`: read_direct_chunk(...)[1] as
-    bytes, on any h5py. `dsid` is a DatasetID (ds.id) or a Dataset."""
+    bytes, on any h5py. `dsid` is a DatasetID (ds.id) or a Dataset.
+
+    On Python 2, h5py 2.10's read_direct_chunk returns the repr text of an array, so this
+    calls H5Dread_chunk in h5py's libhdf5 through ctypes, under h5py's lock (as
+    bslz4_to_sparse 0.0.23's read_direct_chunk does)."""
     if not hasattr(dsid, "read_direct_chunk"):     # a Dataset (a DatasetID has .id too: an int)
         dsid = dsid.id
-    raw = dsid.read_direct_chunk(tuple(offsets))[1]
-    if sys.version_info[0] == 2 and isinstance(raw, str) and \
-            (raw.startswith(_ARRAY_HEAD) or raw == _ARRAY_EMPTY):
-        return parse_array_repr(raw)
-    if isinstance(raw, bytes):
-        return raw
-    return bytes(bytearray(raw))
+    if sys.version_info[0] >= 3:   # the bug is Python 2's alone, and there a str is bytes,
+        raw = dsid.read_direct_chunk(tuple(offsets))[1]   # so no capability test shows it
+        return raw if isinstance(raw, bytes) else bytes(bytearray(raw))
+    from h5py._objects import phil  # h5py's lock around every HDF5 call: ctypes drops the GIL
+    ctypes, lib = _hdf5_lib()
+    off = (ctypes.c_uint64 * len(offsets))(*offsets)
+    nbytes = ctypes.c_uint64()
+    mask = ctypes.c_uint32()
+    with phil:
+        if lib.H5Dget_chunk_storage_size(dsid.id, off, ctypes.byref(nbytes)) < 0 or not nbytes.value:
+            raise ValueError("read_chunk: no chunk at %r" % (tuple(offsets),))
+        buf = ctypes.create_string_buffer(nbytes.value)
+        if lib.H5Dread_chunk(dsid.id, 0, off, ctypes.byref(mask), buf) < 0:  # 0: H5P_DEFAULT
+            raise IOError("read_chunk: H5Dread_chunk failed at %r" % (tuple(offsets),))
+    return buf.raw
 
 
 def finish(compared, failed, not_run=0, reason=ZSTD_REASON, what="compared"):

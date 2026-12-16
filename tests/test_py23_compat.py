@@ -7,7 +7,8 @@
 - The bshuf_compat backport against the bitshuffle package (where it imports: Python 3),
   else against its own inverse and the LZ4 round trip.
 - read_chunk / chunk_coords on a committed file, against the chunk bytes Python 3 read
-  (tests/data/h5compat/chunks.txt): on Python 2.7 this is the h5py 2.10 repr parser.
+  (tests/data/h5compat/chunks.txt): on Python 2.7 this is H5Dread_chunk through ctypes
+  (h5py 2.10's read_direct_chunk returns the repr text of an array there).
 """
 from __future__ import print_function, division
 
@@ -113,20 +114,6 @@ def test_bshuf_backport():
     assert cases > 0 and compared > 0
 
 
-def test_parse_array_repr():
-    from array import array
-    for vals in ([], [0], [0, 1, 2, 255], list(range(256)) * 3):
-        text = repr(array("B", vals))
-        assert h5compat.parse_array_repr(text) == bytes(bytearray(vals)), text[:40]
-    for bad in ("array('b', [1])", "array('B', [1, 256])", "array('B', [1, x])", "abc"):
-        try:
-            h5compat.parse_array_repr(bad)
-        except ValueError:
-            pass
-        else:
-            raise AssertionError("parsed %r" % bad)
-
-
 def _fixture_datasets():
     rng = np.random.RandomState(29)
     lz4 = (rng.poisson(3.0, size=(5, 40, 24)) + (rng.rand(5, 40, 24) < 0.01) * 4000).astype(np.uint16)
@@ -218,7 +205,6 @@ if __name__ == "__main__":
         write_fixture()
         sys.exit(0)
     test_bshuf_backport()
-    test_parse_array_repr()
     test_read_chunk_fixture()
     test_bitshuffle_filter()
     print("PASS")
