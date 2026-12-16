@@ -23,7 +23,8 @@ def _datasets():
             ("zeros", bytes(bytearray(1 << 20))), ("mixed", text[:9000] + rnd[:5000])]
 
 
-def test_lz4_compat():
+def check_lz4_compat():
+    """The checks; returns the bytes compared."""
     print("selected: %s" % lz4_compat.BACKEND)
     print("backport: liblz4 %s from %s" % (B.version, B.path))
     compared = 0
@@ -60,5 +61,9 @@ def test_lz4_compat():
     return compared
 
 
+def test_lz4_compat():
+    check_lz4_compat()     # pytest wants None back
+
+
 if __name__ == "__main__":
-    print("PASS: %d B compared" % test_lz4_compat())
+    print("PASS: %d B compared" % check_lz4_compat())
