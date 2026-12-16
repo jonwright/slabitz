@@ -173,11 +173,6 @@ def all_cells():
                 name = "%s/%s_%s_%s/%s" % (codec, data, dt, mask, mode)
                 cells.append((name, dict(kind="real", codec=codec, fam=fam, data=data,
                                          dtype=dt, mask=mask, mode=mode)))
-        for codec in sorted(ENC_CODECS):
-            for mode in ENC_MODES:
-                name = "%s/%s_%s_%s/%s" % (codec, data, dt, mask, mode)
-                cells.append((name, dict(kind="real", codec=codec, fam="enc", data=data,
-                                         dtype=dt, mask=mask, mode=mode)))
     for twin, fn in TWINS:
         fam = "lz4" if fn.startswith("lz4") else "zstd"
         name = "twin/%s_%s/sync" % (twin, fn[:-3])
@@ -191,6 +186,16 @@ def all_cells():
             fam = "lz4" if fn.startswith("lz4") else "zstd"
             name = "worst/%s_%s/sync" % (case, fn[:-3])
             cells.append((name, dict(kind="h5", fam=fam, path=("worst", case, fn), mode="sync")))
+    # The encode cells come after every decode cell (T19b): run between the decode cells
+    # they changed them (twin/silicon_zstd2_256k.mask0/sync ran 4.24 ms instead of 2.4 after
+    # the thaumatin u32 encode cells, in every such run); here the decode cells run as they
+    # did before encode cells existed. Their frames are read again, per group.
+    for data, dt, mask in real_groups():
+        for codec in sorted(ENC_CODECS):
+            for mode in ENC_MODES:
+                name = "%s/%s_%s_%s/%s" % (codec, data, dt, mask, mode)
+                cells.append((name, dict(kind="real", codec=codec, fam="enc", data=data,
+                                         dtype=dt, mask=mask, mode=mode)))
     for case in ENC_WORST:
         for codec in sorted(ENC_CODECS):
             name = "%s/worst_%s/sync" % (codec, case)
@@ -960,13 +965,18 @@ def run_matrix(args, cuda, only, passes=1):
     enc_runner = EncRunner(lib, cuda)
     pac_holder = [None]
     try:
-        groups = {}
+        groups, order = {}, []  # in run order (a dict does not keep it on Python 2.7)
         for name, spec in sel:  # build inputs grouped, so each real group is read once
-            key = ((spec["data"], spec["dtype"], spec["mask"]) if spec["kind"] == "real"
-                   else name)
+            key = ((spec["fam"] == "enc", spec["data"], spec["dtype"], spec["mask"])
+                   if spec["kind"] == "real" else name)
+            if key not in groups:
+                order.append(key)
             groups.setdefault(key, []).append((name, spec))
-        for key, members in groups.items():
+        for key in order:
+            members = groups[key]
             frames, inputs, dev = None, {}, []
+            if members[0][1]["fam"] == "enc":
+                runner.close()  # the encode cells run alone: no decode context beside them
             for name, spec in members:
                 try:
                     if spec["kind"] == "raw":
@@ -1033,6 +1043,7 @@ def run_matrix(args, cuda, only, passes=1):
                     else:
                         print("%-48s FAIL: %s" % (name, r["why"]))
                         sys.stdout.flush()
+            enc_runner.close()  # an encode group's contexts end with it (buffers up to 1 GB)
             for d in dev:
                 d.free()
             del frames, inputs, dev
