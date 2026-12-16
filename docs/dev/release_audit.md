@@ -181,8 +181,9 @@ D10. Stale remote branches: origin/plan-cleanup, origin/t29-py2-compat (merged),
   support case; the set moves under `tests/` and runs in `sbz test` everywhere.
 - D6: `docs/history.md` stays in the repository, out of the site navigation and the
   README.
-- D7: authors: Claude driving DeepSeek (decoder, host library, tests), significant
-  work by Gemini (the encoder, in Antigravity); the maintainer confirms the model name.
+- D7: authors: Claude driving DeepSeek (decoder, host library, tests); the encoder
+  by Gemini in Antigravity, "Neon" orchestrating and supervising "Hydrogen" (the
+  maintainer's recollection; the encoder commits are unsigned).
 - New: centre + zigzag (from neoshuf `neoshuf_*_block_zz`) as an option of every
   codec, before the release (T34): an API option with one centre per call; no file
   format yet.

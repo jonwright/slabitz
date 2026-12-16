@@ -204,9 +204,11 @@ Items 1-4 are from the 2026-12-03 review; items 5-14 are from the 2026-12-16 aud
       say that it covers 2026-11-18 to the release.
 13. **Authors (README and `docs/index.md`, once).** Jon Wright (direction,
     testing on hardware). Claude (Anthropic) drove the DeepSeek V4 worker
-    (served at ESRF) for the decoder, host library, tests and docs. Gemini (in
-    Google Antigravity) did significant work on the encoder. The maintainer
-    gives the exact model names. Drop "Bug reports may be looked at.": say
+    (served at ESRF) for the decoder, host library, tests and docs. The GPU
+    encoder (T17-T19) was written by Gemini in Google Antigravity: Gemini "Neon"
+    as orchestrator, supervising Gemini "Hydrogen". This is as the maintainer
+    recalls it (2026-12-16); those commits carry no co-author line, so say "to the
+    best of our knowledge". Drop "Bug reports may be looked at.": say
     where to report bugs (GitHub issues).
 14. **Remote branches:** list the merged remote branches (`git branch -r
     --merged origin/main`) and the old `t20-proto-*`, for the maintainer to
