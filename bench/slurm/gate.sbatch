@@ -1,7 +1,7 @@
 #!/bin/bash
 # Benchmark gate on an idle L40S (docs/dev/T03_bench_gate.md). Submit from the worktree:
-#   sbatch bench/gate.sbatch                      measure, write the baseline, then --noise
-#   sbatch bench/gate.sbatch --compare            any gate.py arguments instead; --compare
+#   sbatch bench/slurm/gate.sbatch                measure, write the baseline, then --noise
+#   sbatch bench/slurm/gate.sbatch --compare      any gate.py arguments instead; --compare
 #                                                 runs on any L40S (another node than the
 #                                                 baseline's: wall limit +20%, not +5%); add
 #     -w $(SLABITZ_GATE_GPU=l40s python3 bench/gate.py --baseline-node) for the baseline's node

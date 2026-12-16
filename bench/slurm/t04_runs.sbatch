@@ -4,7 +4,7 @@
 # pac-zstd versions (PAC_LIB) and SLABITZ_LZ4_FUSED, rounds interleaved so that slow drift on
 # the GPU hits every configuration alike. Submit from the worktree, on the baseline's node:
 #   sbatch -w $(SLABITZ_GATE_GPU=l40s python3 bench/gate.py --baseline-node) \
-#          bench/t04_runs.sbatch q1q2|q3q4|bisect [ROUNDS]
+#          bench/slurm/t04_runs.sbatch q1q2|q3q4|bisect [ROUNDS]
 # Needs: wt/t04-at-{439e2f2,b840caa,a0338bf} built (tools/build_all.py + make), pac-zstd 0.1
 # (76cb246) built at $T04_PAC01. Results: $SLABITZ_DEV_ROOT/results/t04/<job>/<tag>-r<n>.json
 #SBATCH --partition=low-gpu
@@ -75,7 +75,7 @@ bisect)
     # a = no aligned uint32 copy, b = no aligned uint4 copy, c = no offset-1 vector fill,
     # d = none of the three), against 439e2f2
     # T04a: BISECT_LIBS="439e2f2 main var-f var-g ..." with wt/t04-var-<x> built from
-    # bench/t04a_variants/var-<x>.patch (see docs/dev/reports/T04a.md)
+    # the T04a variants (see docs/dev/reports/T04a.md)
     for r in $(seq 1 "$ROUNDS"); do
         for k in ${BISECT_LIBS:-439e2f2 main var-a var-b var-c var-d}; do
             gate bis-$k "$r" SLABITZ_LIB="$(lib $k)" -- --only pac-zstd/ --only zstd3/ \

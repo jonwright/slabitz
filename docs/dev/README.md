@@ -108,7 +108,7 @@ All completed task files and reports live in `docs/archive/dev/` and
    acceptance and mutation check on an idle GPU (`gpu-run` / Slurm).
 2. **Full suite.** Run `CUDA_ARCH=sm_89 sbz test`, `sbz test-kernels`, and
    (if `kernels/`, `src/` or `tools/transform_ds_for_slang.py` changed)
-   `sbatch bench/gate.sbatch --compare`.
+   `sbatch bench/slurm/gate.sbatch --compare`.
 3. **After merging.** Update this table, add an entry to `docs/history.md`,
    update `AGENTS.md` if a status row changed, and archive completed task files
    to `docs/archive/dev/`.

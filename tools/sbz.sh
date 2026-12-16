@@ -303,7 +303,7 @@ run_each() {  # run_each <script> [args]: run_t, record the result, never stop t
 }
 
 cmd_lint() {  # T29: the py2/py3 subset (AGENTS.md); a 2.7 check that cannot run is a failure
-    # the test image (tools/py27.def) if it is built, else the plain legacy image:
+    # the test image (tools/esrf/py27.def) if it is built, else the plain legacy image:
     # the lint needs only the standard library
     local rc=0 sif="${SLABITZ_PY27_SIF:-}"
     if [ -z "$sif" ] && [ -n "${ROOT:-}" ]; then

@@ -142,7 +142,7 @@ diffing one stage against `kernels/cpu_ref_*.py`).
   (`sbz gate`), over the whole matrix (164 cells: 5 codecs x 3 datasets x
   u16/u32 x 2 masks x sync/async/device, plus synthetic twins and worst cases),
   never from the one case a change targets. `--compare` checks a run against
-  `bench/baselines/<gpu>.json`; `sbatch bench/gate.sbatch` writes the L40S
+  `bench/baselines/<gpu>.json`; `sbatch bench/slurm/gate.sbatch` writes the L40S
   baseline on an idle GPU. A compare may run on any L40S node. L40S nodes
   differ by up to 16% in many cells, so on a node other than the baseline's
   the wall limit is +20% (same node: +5% and 3 IQR); kernels are +20% and
@@ -151,7 +151,7 @@ diffing one stage against `kernels/cpu_ref_*.py`).
   960M) are checked for correctness only, with no timing baseline. Rules:
   - A PR touching `kernels/`, `src/` or `tools/transform_ds_for_slang.py`
     includes the `--compare` table in its report, from
-    `sbatch bench/gate.sbatch --compare` (any L40S; the baseline's node,
+    `sbatch bench/slurm/gate.sbatch --compare` (any L40S; the baseline's node,
     `-w $(SLABITZ_GATE_GPU=l40s python3 bench/gate.py --baseline-node)`,
     gives the tighter wall check).
   - A PR that makes cells faster refreshes the baseline

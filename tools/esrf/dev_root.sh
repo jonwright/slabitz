@@ -265,10 +265,10 @@ EOF
 #!/usr/bin/env bash
 # dev-root: administration of the shared root (see docs/dev/T-1_agent_root.md)
 [ -n "${SLABITZ_DEV_ROOT:-}" ] || { echo "dev-root: run  . <root>/env.sh  first" >&2; exit 2; }
-exec bash "$SLABITZ_DEV_ROOT/main/tools/dev_root.sh" "$@"
+exec bash "$SLABITZ_DEV_ROOT/main/tools/esrf/dev_root.sh" "$@"
 EOF
     chmod +x "$ROOT/bin/sbz" "$ROOT/bin/gpu-run" "$ROOT/bin/dev-root"
-    sed "s|@ROOT@|$ROOT|g" "$ROOT/main/tools/AGENT_START.md.in" > "$ROOT/AGENT_START.md"
+    sed "s|@ROOT@|$ROOT|g" "$ROOT/main/tools/esrf/AGENT_START.md.in" > "$ROOT/AGENT_START.md"
 }
 
 init_data() {
@@ -283,7 +283,7 @@ init_data() {
           ls | grep -v -E '^(MANIFEST.sha256|INVENTORY.md)$' |
               xargs -P 4 -I{} sha256sum -- {} | sort -k2 > MANIFEST.sha256 )
     fi
-    in_env "$ROOT/main" python3 tools/data_inventory.py "$d"
+    in_env "$ROOT/main" python3 tools/esrf/data_inventory.py "$d"
 }
 
 init_ext() {
