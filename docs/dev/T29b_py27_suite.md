@@ -52,7 +52,8 @@ classes:
 ## Decided
 
 - **Image:** `slabitz-py27.sif`: Python 2.7.17, numpy 1.16.6, h5py 2.10.0,
-  hdf5plugin 2.3.2, pytest 4.6.11, with the user site off. The run sets
+  hdf5plugin 2.3.2, pytest 4.6.11, bslz4_to_sparse 0.0.23 (its py2.py3 wheel; added
+  2026-12-16 for `decode_chunk`), with the user site off. The run sets
   `SLABITZ_LIBZSTD` and `SLABITZ_LIBLZ4` to the environment's libraries
   (`$SLABITZ_DEV_ROOT/env/.pixi/envs/default/lib/libzstd.so.1`,
   `liblz4.so.1`).
