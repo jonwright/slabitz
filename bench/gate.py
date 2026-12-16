@@ -1063,7 +1063,7 @@ def header(cuda, args):
         commit_dirty=bool(git("status", "--porcelain", "--untracked-files=no", root=LIB_ROOT)),
         harness_commit=git("rev-parse", "HEAD"), lib=os.path.realpath(LIB),
         kernels_id=kernels_id(), kernel_dir=os.path.realpath(KDIR),
-        host=socket.gethostname(), slurm_node=os.environ.get("SLURMD_NODENAME", ""),
+        host=socket.gethostname(), cpu=cpu_model(), slurm_node=os.environ.get("SLURMD_NODENAME", ""),
         slurm_job=os.environ.get("SLURM_JOB_ID", ""),
         date=datetime.datetime.now().isoformat(timespec="seconds"),
         frames_per_call=args.frames, warmup=WARMUP, warmup_max=WARMUP_MAX, reps=REPS, async_calls=ASYNC_CALLS,
@@ -1071,6 +1071,17 @@ def header(cuda, args):
         selftest=os.environ.get("SLABITZ_GATE_SELFTEST", ""),
         cuda_module_loading=os.environ.get("CUDA_MODULE_LOADING", ""),
     )
+
+
+def cpu_model():
+    """The host CPU's model name (/proc/cpuinfo; "" elsewhere)."""
+    try:
+        for line in open("/proc/cpuinfo"):
+            if line.startswith("model name"):
+                return line.split(":", 1)[1].strip()
+    except (IOError, OSError):
+        pass
+    return ""
 
 
 def pac_version():
@@ -1087,10 +1098,20 @@ def pac_version():
 
 # ------------------------------------------------------------------ compare
 
-def compare(base, now, allow_missing=False, out=sys.stdout, slow=None):
+def compare(base, now, allow_missing=False, out=sys.stdout, slow=None, any_cpu=False):
     """Prints the table; returns the list of failures (strings). Cells that failed only on
-    a time limit (wall or kernel) are also appended to `slow` (a list), for a re-run."""
+    a time limit (wall or kernel) are also appended to `slow` (a list), for a re-run.
+    A baseline from another CPU model is a failure unless any_cpu (T19b: the cells whose
+    host walk is most of the call, stock LZ4 with 8 kB blocks, ran x1.30-1.55 on EPYC 9454
+    nodes against an EPYC 9355 baseline, with the same GPU, PCIe link and kernel times)."""
     fails, faster, smaller = [], [], []
+    bcpu, ncpu = base.get("cpu"), now.get("cpu")
+    if bcpu and ncpu and bcpu != ncpu:
+        print("%s: baseline CPU %s, this run's CPU %s: host-bound cells are not comparable "
+              "(bench/slurm/gate.sbatch selects the baseline's CPU class)" % (
+                  "NOTE" if any_cpu else "FAIL", bcpu, ncpu), file=out)
+        if not any_cpu:
+            fails.append("cpu: baseline %s, now %s (--any-cpu to compare anyway)" % (bcpu, ncpu))
     bnode = base.get("slurm_node") or base.get("host")
     nnode = now.get("slurm_node") or now.get("host")
     cross = bnode != nnode
@@ -1206,6 +1227,9 @@ def main():
     ap.add_argument("--write-baseline", action="store_true")
     ap.add_argument("--noise", action="store_true", help="run twice, report run-to-run ratios")
     ap.add_argument("--allow-missing", action="store_true")
+    ap.add_argument("--any-cpu", action="store_true",
+                    help="compare with a baseline from another CPU model (not a pass/fail "
+                         "check: host-bound cells depend on the CPU)")
     ap.add_argument("--any-node", action="store_true",
                     help="accepted for old command lines; any L40S node may compare now")
     ap.add_argument("--baseline-node", action="store_true",
@@ -1246,7 +1270,7 @@ def main():
         base = json.load(open(bpath))
         print("baseline %s (commit %s), now %s (commit %s)" % (
             bpath, base["commit"][:10], a.now, now["commit"][:10]))
-        fails = compare(base, now, a.allow_missing)
+        fails = compare(base, now, a.allow_missing, any_cpu=a.any_cpu)
         return report_fails(fails)
 
     if a.write_baseline and (a.only or a.frames != FRAMES):
@@ -1318,7 +1342,7 @@ def main():
         print("\nbaseline %s (commit %s, %s), now commit %s" % (
             bpath, base["commit"][:10], base["date"], hdr["commit"][:10]))
         slow = []
-        fails = compare(base, now, a.allow_missing, slow=slow)
+        fails = compare(base, now, a.allow_missing, slow=slow, any_cpu=a.any_cpu)
         if slow and RERUN_SLOW:
             rc = rerun_slow(a, cuda, base, now, slow, path) or rc
         else:
@@ -1344,7 +1368,7 @@ def rerun_slow(a, cuda, base, now, slow, path):
         json.dump(now, f, indent=1)
     import io
     buf = io.StringIO()
-    fails = compare(base, second, a.allow_missing, out=buf)
+    fails = compare(base, second, a.allow_missing, out=buf, any_cpu=a.any_cpu)
     print("\nre-run cells (they replace their first result):")
     for line in buf.getvalue().splitlines():
         if line.startswith("cell ") or line.split(" ", 1)[0] in names:

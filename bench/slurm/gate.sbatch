@@ -2,13 +2,20 @@
 # Benchmark gate on an idle L40S (docs/archive/dev/T03_bench_gate.md). Submit from the worktree:
 #   sbatch bench/slurm/gate.sbatch                measure, write the baseline, then --noise
 #   sbatch bench/slurm/gate.sbatch --compare      any gate.py arguments instead; --compare
-#                                                 runs on any L40S (another node than the
+#                                                 runs on any hpc7 L40S (another node than the
 #                                                 baseline's: wall limit +20%, not +5%); add
 #     -w $(SLABITZ_GATE_GPU=l40s python3 bench/gate.py --baseline-node) for the baseline's node
 # The log goes to $SLABITZ_DEV_ROOT/results/gate-<job>.out (results/ when run outside the root
 # needs SLABITZ_DEV_ROOT set; sbatch reads the --output line before this script runs, so the
 # log path is relative to the submit directory: ../../results from wt/<task>).
+# One CPU class (T19b, reports/T19b.md Part C): the ESRF L40S nodes are the same GPU, PCIe
+# link (gen4 x16, 26.8 GB/s pinned) and kernel times, but frcrg-gpu5l40s-01 (feature hpc8) has
+# an EPYC 9355 and the ten others (hpc7) an EPYC 9454. Cells whose host walk is most of the
+# call (stock LZ4, 8 kB blocks) ran x1.30-1.55 on hpc7 against an hpc8 baseline; Slurm
+# already places the job's CPUs on the GPU's NUMA node, and numactl binding changed nothing.
+# The baseline is written on hpc7 (ten nodes); gate.py fails a compare across CPU models.
 #SBATCH --partition=low-gpu
+#SBATCH --constraint=hpc7
 #SBATCH --gres=gpu:nvidia_l40s:1
 #SBATCH --time=02:00:00
 #SBATCH --mem=48G
