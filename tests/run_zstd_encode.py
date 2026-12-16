@@ -38,13 +38,11 @@ import pac_ref  # noqa: E402
 LIB = os.path.join(ROOT, "build", "libslabitz.so")
 KDIR = os.environ.get("SLABITZ_KERNEL_DIR", os.path.join(ROOT, "build"))
 # libpac.so (paths.pac_lib: PAC_LIB, else $SLABITZ_DEV_ROOT/ext/pac-zstd/build);
-# its pac-zstd source root holds build/check_rfc and build-compat/verify_*.
+# its pac-zstd source root holds build/check_rfc and build-compat/verify_* (none
+# without libpac.so: those validators then do not exist and are not run).
 _pac_lib_path = paths_pac_lib()
-PAC_ROOT = (
-    os.path.dirname(os.path.dirname(os.path.abspath(_pac_lib_path)))
-    if _pac_lib_path
-    else os.path.join(os.path.dirname(ROOT), "pac-zstd")
-)
+PAC_ROOT = (os.path.dirname(os.path.dirname(os.path.abspath(_pac_lib_path)))
+            if _pac_lib_path else "$PAC_LIB")
 CHECK_RFC = os.path.join(PAC_ROOT, "build", "check_rfc")
 VERIFY_152 = os.path.join(PAC_ROOT, "build-compat", "verify_bshuf_zstd_1.5.2")
 VERIFY_GO = os.path.join(PAC_ROOT, "build-compat", "verify_go")
@@ -67,8 +65,7 @@ def pac_lib():
     p = paths_pac_lib()
     if p:
         return p, os.path.isfile(p)
-    default = os.path.join(os.path.dirname(ROOT), "pac-zstd", "build", "libpac.so")
-    return default, os.path.isfile(default)
+    return "$PAC_LIB", False
 
 
 def load_pac(pac_path):
