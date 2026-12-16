@@ -32,7 +32,8 @@ from py23 import perf_counter, run, as_bytes, default_rng  # noqa: E402
 from h5compat import read_chunk, zstd_fallback, decode_chunk, decoded_chunk_part  # noqa: E402
 from run_bshuf_chain import (LIB, KDIR, find_chunked)  # noqa: E402
 from sbzlib import load as load_lib, Chunk, Geom  # noqa: E402
-from paths import examples as paths_examples  # noqa: E402
+from sbzlib import cuda_driver as cuda  # noqa: E402
+from paths import example  # noqa: E402
 from outcome import finish, data_missing  # noqa: E402
 
 SBZ_OK = 0
@@ -43,37 +44,6 @@ SBZ_ERR_UNSUPPORTED = -7
 SBZ_ERR_BUSY = -8
 SBZ_CODEC_LZ4 = 1
 SBZ_CODEC_ZSTD = 2
-
-
-def cuda():
-    cu = ct.CDLL("libcuda.so.1")
-    assert cu.cuInit(0) == 0
-    dev = ct.c_int()
-    assert cu.cuDeviceGet(ct.byref(dev), 0) == 0
-    ctx = ct.c_void_p()
-    if hasattr(cu, "cuDevicePrimaryCtxRetain"):
-        rc = cu.cuDevicePrimaryCtxRetain(ct.byref(ctx), dev)
-    else:
-        rc = cu.cuCtxCreate_v2(ct.byref(ctx), 0, dev)
-    assert rc == 0 and cu.cuCtxSetCurrent(ctx) == 0
-    cu.cuMemAlloc_v2.argtypes = [ct.POINTER(ct.c_uint64), ct.c_size_t]
-    cu.cuMemFree_v2.argtypes = [ct.c_uint64]
-    cu.cuMemcpyHtoD_v2.argtypes = [ct.c_uint64, ct.c_void_p, ct.c_size_t]
-    cu.cuMemcpyHtoDAsync_v2.argtypes = [ct.c_uint64, ct.c_void_p, ct.c_size_t, ct.c_void_p]
-    cu.cuMemcpyDtoH_v2.argtypes = [ct.c_void_p, ct.c_uint64, ct.c_size_t]
-    cu.cuMemsetD8_v2.argtypes = [ct.c_uint64, ct.c_ubyte, ct.c_size_t]
-    cu.cuMemHostAlloc.argtypes = [ct.POINTER(ct.c_void_p), ct.c_size_t, ct.c_uint]
-    cu.cuMemFreeHost.argtypes = [ct.c_void_p]
-    cu.cuStreamCreate.argtypes = [ct.POINTER(ct.c_void_p), ct.c_uint]
-    cu.cuStreamDestroy_v2.argtypes = [ct.c_void_p]
-    cu.cuStreamSynchronize.argtypes = [ct.c_void_p]
-    cu.cuStreamWaitEvent.argtypes = [ct.c_void_p, ct.c_void_p, ct.c_uint]
-    cu.cuEventCreate.argtypes = [ct.POINTER(ct.c_void_p), ct.c_uint]
-    cu.cuEventDestroy_v2.argtypes = [ct.c_void_p]
-    cu.cuEventRecord.argtypes = [ct.c_void_p, ct.c_void_p]
-    cu.cuEventSynchronize.argtypes = [ct.c_void_p]
-    cu.cuEventElapsedTime.argtypes = [ct.POINTER(ct.c_float), ct.c_void_p, ct.c_void_p]
-    return cu
 
 
 def d_alloc(cu, nbytes):
@@ -245,7 +215,6 @@ def main():
     print("pac fixtures ({}/{}): PASS".format(len(manifest), len(manifest)))
 
     # 3. Real HDF5 files: 2 contexts, 2 decode streams in alternation, 1 upload stream + events
-    ex_dir = paths_examples()
     real_files = [
         ("silicon_u16_zstd2_256k.h5", SBZ_CODEC_ZSTD),
         ("ceo2_u32_zstd2_256k.h5", SBZ_CODEC_ZSTD),
@@ -254,7 +223,7 @@ def main():
     ]
     timing_samples = {}
     for fname, codec in real_files:
-        fpath = os.path.join(ex_dir, fname)
+        fpath = example(fname)
         if not os.path.isfile(fpath) or not os.access(fpath, os.R_OK):
             not_run += data_missing("real data", fpath)
             continue

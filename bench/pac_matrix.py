@@ -95,7 +95,7 @@ def main():
     ]
     if not ex or not all(os.path.isfile(os.path.join(ex, fn)) for fn in needed):
         if os.environ.get("SLABITZ_REQUIRE_DATA") == "1":
-            missing = [fn for fn in needed if not os.path.isfile(os.path.join(ex, fn))]
+            missing = [fn for fn in needed if not (ex and os.path.isfile(os.path.join(ex, fn)))]
             print("FAIL: data required but missing: %s (set SLABITZ_EXAMPLES)" % ", ".join(missing))
             return 1
         print("skip pac_matrix: SLABITZ_EXAMPLES missing required files (%s)" % ex)

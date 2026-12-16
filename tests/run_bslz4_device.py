@@ -28,25 +28,9 @@ from h5compat import read_chunk  # noqa: E402
 from run_bslz4_chain import (load, read_buf, make_h5, Span, KDIR, find_chunked,  # noqa: E402
                              SBZ_ERR_CORRUPT)
 from sbzlib import Geom  # noqa: E402
-from paths import examples as paths_examples  # noqa: E402
+from sbzlib import cuda_driver as cuda  # noqa: E402
+from paths import example  # noqa: E402
 from outcome import finish, data_missing  # noqa: E402
-
-
-def cuda():
-    cu = ct.CDLL("libcuda.so.1")
-    cu.cuInit(0)
-    dev = ct.c_int()
-    cu.cuDeviceGet(ct.byref(dev), 0)
-    ctx = ct.c_void_p()
-    if hasattr(cu, "cuDevicePrimaryCtxRetain"):
-        rc = cu.cuDevicePrimaryCtxRetain(ct.byref(ctx), dev)
-    else:  # driver 340 (CUDA 6.5)
-        rc = cu.cuCtxCreate_v2(ct.byref(ctx), 0, dev)
-    assert rc == 0 and cu.cuCtxSetCurrent(ctx) == 0
-    cu.cuMemAlloc_v2.argtypes = [ct.POINTER(ct.c_uint64), ct.c_size_t]
-    cu.cuMemcpyHtoD_v2.argtypes = [ct.c_uint64, ct.c_char_p, ct.c_size_t]
-    cu.cuMemFree_v2.argtypes = [ct.c_uint64]
-    return cu
 
 
 def main():
@@ -128,9 +112,8 @@ def main():
                     n * e, block, expect_rc=SBZ_ERR_CORRUPT, expect_replay=1)
                 run("u16 8k, again after the error", raws, want, e, n * e, block)
 
-    examples = paths_examples()
     for name in ("silicon_lz4.h5", "ceo2_lz4.h5"):
-        path = os.path.join(examples, name)
+        path = example(name)
         if not os.path.exists(path):
             not_run[0] += data_missing("real data", path)
             continue

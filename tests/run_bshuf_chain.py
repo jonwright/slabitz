@@ -32,7 +32,7 @@ import math
 from py23 import run, TimeoutExpired, temp_dir, monotonic, as_bytes, default_rng  # noqa: E402
 from h5compat import read_chunk, bshuf_zstd_chunks, zstd_fallback, decode_chunk  # noqa: E402
 from sbzlib import load, read_buf, Span  # noqa: E402
-from paths import examples as paths_examples  # noqa: E402
+from paths import example  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LIB = os.path.join(ROOT, "build", "libslabitz.so")
@@ -515,10 +515,9 @@ def main():
         except TimeoutExpired:
             print("FAIL nofcs %s: timeout (%ds) -- GPU hang?" % (case, TIMEOUT))
             bad += 1
-    examples = paths_examples()
     paths = []
     for name in ("silicon_u16_zstd2_256k.h5", "ceo2_u32_zstd2_256k.h5"):
-        path = os.path.join(examples, name)
+        path = example(name)
         if os.path.exists(path):
             paths.append(path)
         else:

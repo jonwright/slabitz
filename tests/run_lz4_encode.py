@@ -29,6 +29,7 @@ from py23 import perf_counter, as_bytes, default_rng  # noqa: E402
 from h5compat import hdf5plugin_decode, read_dataset  # noqa: E402
 from outcome import finish, data_missing  # noqa: E402
 from sbzlib import load, Chunk, Geom  # noqa: E402
+from sbzlib import PrimaryCuda  # noqa: E402
 from paths import examples as paths_examples, pac_lib as paths_pac_lib  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -41,68 +42,6 @@ KDIR = os.environ.get("SLABITZ_KERNEL_DIR", os.path.join(ROOT, "build"))
 SBZ_OK = 0
 SBZ_ERR_LIMIT = -6
 SBZ_CODEC_LZ4 = 1
-
-
-class PrimaryCuda:
-    """Tiny ctypes wrapper over device 0's context, made current before sbz_ctx_create."""
-
-    def __init__(self):
-        cu = ct.CDLL(os.environ.get("CUDA_DRIVER", "libcuda.so.1"))
-        self.cu = cu
-        cu.cuCtxGetCurrent.argtypes = [ct.POINTER(ct.c_void_p)]
-        cu.cuCtxSetCurrent.argtypes = [ct.c_void_p]
-        self._pctx = ct.c_void_p()
-        assert cu.cuInit(0) == 0, "cuInit failed"
-        rc = cu.cuCtxGetCurrent(ct.byref(self._pctx))
-        assert rc == 0, "cuCtxGetCurrent failed: %d" % rc
-        if not self._pctx.value:
-            # T26: the library leaves no context of its own current, so make device 0's
-            # primary context (driver 340: one of our own) current before sbz_*_create,
-            # which then uses it: our buffers and the library's share a context.
-            d = ct.c_int()
-            assert cu.cuDeviceGet(ct.byref(d), 0) == 0, "cuDeviceGet failed"
-            retain = getattr(cu, "cuDevicePrimaryCtxRetain", None)
-            if retain is not None:
-                retain.argtypes = [ct.POINTER(ct.c_void_p), ct.c_int]
-                rc = retain(ct.byref(self._pctx), d)
-            else:
-                cu.cuCtxCreate_v2.argtypes = [ct.POINTER(ct.c_void_p), ct.c_uint, ct.c_int]
-                rc = cu.cuCtxCreate_v2(ct.byref(self._pctx), 0, d)
-            assert rc == 0 and self._pctx.value, "device 0 context: CUresult %d" % rc
-            cu.cuCtxSetCurrent(self._pctx)
-        self.mem_alloc = cu.cuMemAlloc_v2
-        self.mem_alloc.argtypes = [ct.POINTER(ct.c_uint64), ct.c_size_t]
-        self.mem_free = cu.cuMemFree_v2
-        self.mem_free.argtypes = [ct.c_uint64]
-        self.htod_fn = cu.cuMemcpyHtoD_v2
-        self.htod_fn.argtypes = [ct.c_uint64, ct.c_void_p, ct.c_size_t]
-        self.dtoh_fn = cu.cuMemcpyDtoH_v2
-        self.dtoh_fn.argtypes = [ct.c_void_p, ct.c_uint64, ct.c_size_t]
-
-    def alloc(self, nbytes):
-        self.cu.cuCtxSetCurrent(self._pctx)
-        p = ct.c_uint64(0)
-        rc = self.mem_alloc(ct.byref(p), max(nbytes, 4))
-        assert rc == 0, "cuMemAlloc_v2 failed: %d" % rc
-        return p.value
-
-    def free(self, ptr):
-        if ptr:
-            self.cu.cuCtxSetCurrent(self._pctx)
-            self.mem_free(ptr)
-
-    def htod(self, ptr, data_bytes):
-        self.cu.cuCtxSetCurrent(self._pctx)
-        buf = (ct.c_uint8 * len(data_bytes)).from_buffer_copy(data_bytes)
-        rc = self.htod_fn(ptr, buf, len(data_bytes))
-        assert rc == 0, "cuMemcpyHtoD_v2 failed: %d" % rc
-
-    def dtoh(self, ptr, nbytes):
-        self.cu.cuCtxSetCurrent(self._pctx)
-        buf = (ct.c_uint8 * nbytes)()
-        rc = self.dtoh_fn(buf, ptr, nbytes)
-        assert rc == 0, "cuMemcpyDtoH_v2 failed: %d" % rc
-        return as_bytes(buf)
 
 
 def load_lib():

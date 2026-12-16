@@ -13,7 +13,7 @@ Each cell is codec x data x dtype x mask x mode at 16 frames per call (see CELLS
 docs/archive/dev/T03_bench_gate.md). The input of a cell is built once, outside the timed loop. Per
 cell: wall time per call (median and IQR of REPS calls after WARMUP), device time per kernel
 from one extra context with SLABITZ_PROFILE=1, and the decoded bytes compared with the CPU
-decode (must be nonzero). Time only on an idle GPU (gpu-run, or bench/gate.sbatch); the
+decode (must be nonzero). Time only on an idle GPU (gpu-run, or bench/slurm/gate.sbatch); the
 idle guard refuses a busy GPU unless --force-busy, and the output is then not a baseline.
 
 SLABITZ_GATE_SELFTEST=slow[:CELL] adds a sleep of 10% of the call time inside the timed
@@ -175,17 +175,7 @@ def all_cells():
 # ------------------------------------------------------------------ the library
 
 def load_lib():
-    lib = load()  # sbzlib.py declares argtypes and is the only CDLL of libslabitz
-    # gate passes a device pointer (inp.src.ctypes.data, an int) as src where the
-    # test scripts pass bytes; sbzlib declares these src args c_char_p, so rebind
-    # them to c_void_p here.
-    vp, sz, u32 = ct.c_void_p, ct.c_size_t, ct.c_uint32
-    chunk_args = [vp, vp, sz, ct.POINTER(Span), u32, u32]
-    for fn in ("bshuf_decompress", "bslz4_decompress", "bshuf_decompress_async",
-               "bslz4_decompress_async"):
-        getattr(lib, "sbz_dctx_" + fn).argtypes = chunk_args
-    lib.sbz_dctx_decompress.argtypes = [vp, vp, sz]
-    return lib
+    return load()  # tests/sbzlib.py: the one place that declares the library's functions
 
 
 class Cuda:
@@ -941,7 +931,7 @@ def main():
     st0, why0 = idle_problems(bus)
     if why0 and not a.force_busy:
         print("gate: refusing to time on a busy GPU (%s %s): %s.\n"
-              "Use gpu-run or bench/gate.sbatch for an idle GPU, or --force-busy (then the "
+              "Use gpu-run or bench/slurm/gate.sbatch for an idle GPU, or --force-busy (then the "
               "result is not a baseline)." % (hdr["gpu"]["name"], bus, "; ".join(why0)))
         return 3
     if a.write_baseline and a.force_busy:

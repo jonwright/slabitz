@@ -36,6 +36,13 @@ def examples():
     return None
 
 
+def example(name):
+    """`name` under examples(). With no examples directory set, a path that does
+    not exist and names the variable (so `os.path.exists` is False and a "missing"
+    message says what to set)."""
+    return os.path.join(examples() or "$SLABITZ_EXAMPLES", name)
+
+
 def synth():
     """Synthetic twins of those files: SLABITZ_SYNTH, else
     $SLABITZ_DEV_ROOT/data/synth/current."""

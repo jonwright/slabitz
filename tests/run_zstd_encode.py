@@ -31,7 +31,8 @@ from py23 import perf_counter, default_rng, as_bytes, run, from_le  # noqa: E402
 from h5compat import hdf5plugin_decode, read_dataset  # noqa: E402
 from outcome import finish, data_missing  # noqa: E402
 from sbzlib import load as sbz_load, Chunk, Geom  # noqa: E402
-from paths import pac_lib as paths_pac_lib, examples as paths_examples  # noqa: E402
+from sbzlib import PrimaryCuda  # noqa: E402
+from paths import pac_lib as paths_pac_lib, examples as paths_examples, example  # noqa: E402
 import pac_ref  # noqa: E402
 
 LIB = os.path.join(ROOT, "build", "libslabitz.so")
@@ -52,68 +53,6 @@ SBZ_OK = 0
 SBZ_ERR_LIMIT = -6
 SBZ_CODEC_ZSTD = 2
 PAC_ZSTD = 2
-
-
-class PrimaryCuda:
-    """Tiny ctypes wrapper over device 0's context, made current before sbz_ctx_create."""
-
-    def __init__(self):
-        cu = ct.CDLL(os.environ.get("CUDA_DRIVER", "libcuda.so.1"))
-        self.cu = cu
-        cu.cuCtxGetCurrent.argtypes = [ct.POINTER(ct.c_void_p)]
-        cu.cuCtxSetCurrent.argtypes = [ct.c_void_p]
-        self._pctx = ct.c_void_p()
-        assert cu.cuInit(0) == 0, "cuInit failed"
-        rc = cu.cuCtxGetCurrent(ct.byref(self._pctx))
-        assert rc == 0, "cuCtxGetCurrent failed: %d" % rc
-        if not self._pctx.value:
-            # T26: the library leaves no context of its own current, so make device 0's
-            # primary context (driver 340: one of our own) current before sbz_*_create,
-            # which then uses it: our buffers and the library's share a context.
-            d = ct.c_int()
-            assert cu.cuDeviceGet(ct.byref(d), 0) == 0, "cuDeviceGet failed"
-            retain = getattr(cu, "cuDevicePrimaryCtxRetain", None)
-            if retain is not None:
-                retain.argtypes = [ct.POINTER(ct.c_void_p), ct.c_int]
-                rc = retain(ct.byref(self._pctx), d)
-            else:
-                cu.cuCtxCreate_v2.argtypes = [ct.POINTER(ct.c_void_p), ct.c_uint, ct.c_int]
-                rc = cu.cuCtxCreate_v2(ct.byref(self._pctx), 0, d)
-            assert rc == 0 and self._pctx.value, "device 0 context: CUresult %d" % rc
-            cu.cuCtxSetCurrent(self._pctx)
-        self.mem_alloc = cu.cuMemAlloc_v2
-        self.mem_alloc.argtypes = [ct.POINTER(ct.c_uint64), ct.c_size_t]
-        self.mem_free = cu.cuMemFree_v2
-        self.mem_free.argtypes = [ct.c_uint64]
-        self.htod_fn = cu.cuMemcpyHtoD_v2
-        self.htod_fn.argtypes = [ct.c_uint64, ct.c_void_p, ct.c_size_t]
-        self.dtoh_fn = cu.cuMemcpyDtoH_v2
-        self.dtoh_fn.argtypes = [ct.c_void_p, ct.c_uint64, ct.c_size_t]
-
-    def alloc(self, nbytes):
-        self.cu.cuCtxSetCurrent(self._pctx)
-        p = ct.c_uint64(0)
-        rc = self.mem_alloc(ct.byref(p), max(nbytes, 4))
-        assert rc == 0, "cuMemAlloc_v2 failed: %d" % rc
-        return p.value
-
-    def free(self, ptr):
-        if ptr:
-            self.cu.cuCtxSetCurrent(self._pctx)
-            self.mem_free(ptr)
-
-    def htod(self, ptr, data_bytes):
-        self.cu.cuCtxSetCurrent(self._pctx)
-        buf = (ct.c_uint8 * len(data_bytes)).from_buffer_copy(data_bytes)
-        rc = self.htod_fn(ptr, buf, len(data_bytes))
-        assert rc == 0, "cuMemcpyHtoD_v2 failed: %d" % rc
-
-    def dtoh(self, ptr, nbytes):
-        self.cu.cuCtxSetCurrent(self._pctx)
-        buf = (ct.c_uint8 * nbytes)()
-        rc = self.dtoh_fn(buf, ptr, nbytes)
-        assert rc == 0, "cuMemcpyDtoH_v2 failed: %d" % rc
-        return as_bytes(buf)
 
 
 def load_sbz():
@@ -558,7 +497,6 @@ def run_bench():
     cu = PrimaryCuda()  # first: sbz_ctx_create uses its context
     ctx = lib.sbz_ctx_create(0, KDIR.encode(), err, len(err))
     assert ctx, "sbz_ctx_create failed: %s" % err.value.decode()
-    ex = paths_examples()
     ncpu = multiprocessing.cpu_count() or 4
     nframes = 16
     blk = 253952
@@ -581,7 +519,7 @@ def run_bench():
             ("silicon_u16", "silicon_u16_zstd2_256k.h5", np.uint16),
             ("ceo2_u32", "ceo2_u32_zstd2_256k.h5", np.uint32),
         ):
-            with h5py.File(os.path.join(ex, fname), "r") as f:
+            with h5py.File(example(fname), "r") as f:
                 arr = read_dataset(f["entry_0000/ESRF-ID11/eiger/data"], 0).astype(dt, copy=False)
             elem = arr.dtype.itemsize
             raw = np.ascontiguousarray(arr).tobytes()

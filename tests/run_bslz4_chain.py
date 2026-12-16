@@ -37,7 +37,7 @@ from py23 import run, TimeoutExpired, temp_dir, as_bytes, monotonic, default_rng
 from h5compat import read_chunk, bitshuffle_filter
 from outcome import finish, data_missing, NOT_RUN, require_data  # noqa: E402
 from sbzlib import load, read_buf, Span  # noqa: E402
-from paths import examples as paths_examples  # noqa: E402
+from paths import example  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LIB = os.path.join(ROOT, "build", "libslabitz.so")
@@ -682,10 +682,9 @@ def main():
     c, b = run_case(["--async", "two-ctx"], "async two-ctx")
     compared += c
     bad += b
-    examples = paths_examples()
     paths = []
     for name in ("silicon_lz4.h5", "ceo2_lz4.h5"):
-        path = os.path.join(examples, name)
+        path = example(name)
         if os.path.exists(path):
             paths.append(path)
         else:
