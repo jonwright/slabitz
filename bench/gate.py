@@ -49,6 +49,8 @@ sys.path.insert(0, os.path.join(ROOT, "tests"))
 import pac_matrix as pm  # noqa: E402
 from py23 import perf_counter, makedirs  # noqa: E402
 from h5compat import read_chunk  # noqa: E402
+from sbzlib import load, Span, Geom  # noqa: E402
+from paths import examples as paths_examples, pac_lib as paths_pac_lib, synth as paths_synth  # noqa: E402
 
 # SLABITZ_LIB=<checkout>/build/libslabitz.so measures another commit's library and kernels
 # with this harness (T04: commits from before the gate; the C API is unchanged since the root
@@ -135,15 +137,6 @@ WORST = [  # (case dir, file), from $SLABITZ_SYNTH/worst; small inputs, repeated
 ]
 
 
-class Span(ct.Structure):
-    _fields_ = [("offs", ct.c_uint64), ("size", ct.c_uint64)]
-
-
-class Geom(ct.Structure):
-    _fields_ = [("elemSize", ct.c_uint32), ("chunkBytes", ct.c_uint64),
-                ("blockBytes", ct.c_uint32)]
-
-
 # ------------------------------------------------------------------ the matrix
 
 def real_groups():
@@ -182,22 +175,16 @@ def all_cells():
 # ------------------------------------------------------------------ the library
 
 def load_lib():
-    lib = ct.CDLL(LIB)
+    lib = load()  # sbzlib.py declares argtypes and is the only CDLL of libslabitz
+    # gate passes a device pointer (inp.src.ctypes.data, an int) as src where the
+    # test scripts pass bytes; sbzlib declares these src args c_char_p, so rebind
+    # them to c_void_p here.
     vp, sz, u32 = ct.c_void_p, ct.c_size_t, ct.c_uint32
-    lib.sbz_dctx_create_cuda.restype = vp
-    lib.sbz_dctx_create_cuda.argtypes = [ct.c_int, ct.c_char_p, ct.c_char_p, sz]
-    lib.sbz_dctx_destroy.argtypes = [vp]
-    lib.sbz_dctx_error.restype = ct.c_char_p
-    lib.sbz_dctx_error.argtypes = [vp]
     chunk_args = [vp, vp, sz, ct.POINTER(Span), u32, u32]
     for fn in ("bshuf_decompress", "bslz4_decompress", "bshuf_decompress_async",
                "bslz4_decompress_async"):
         getattr(lib, "sbz_dctx_" + fn).argtypes = chunk_args
     lib.sbz_dctx_decompress.argtypes = [vp, vp, sz]
-    lib.sbz_dctx_bslz4_decompress_device.argtypes = [vp, ct.c_uint64, sz, ct.POINTER(Span), u32,
-                                                     ct.POINTER(Geom)]
-    lib.sbz_dctx_wait.argtypes = [vp]
-    lib.sbz_dctx_read_buffer.argtypes = [vp, ct.c_char_p, vp, ct.POINTER(sz)]
     return lib
 
 
@@ -277,7 +264,7 @@ def cpu_frames_real(data, dt, mask, nframes):
     """The pixels of one real group: (nframes, ny, nx) of dtype dt, mask applied."""
     import h5py
     import hdf5plugin  # noqa: F401
-    ex = os.environ.get("SLABITZ_EXAMPLES", "")
+    ex = paths_examples() or ""
     fn, dsname = REAL_FILES[data]
     need = [os.path.join(ex, fn)] + ([os.path.join(ex, MASK_FILE)] if data != "thaumatin" else [])
     for p in need:
@@ -305,7 +292,7 @@ def cpu_frames_real(data, dt, mask, nframes):
 
 class Pac:
     def __init__(self):
-        path = os.environ.get("PAC_LIB", "")
+        path = paths_pac_lib() or ""
         self.lib = pm.load_pac(path)
         if self.lib is None:
             raise Missing("libpac.so (PAC_LIB=%s)" % (path or "<unset>"))
@@ -335,7 +322,7 @@ def encode_real(codec, frames, pac_holder):
 
 
 def synth_path(parts):
-    s = os.environ.get("SLABITZ_SYNTH", "")
+    s = paths_synth() or ""
     p = os.path.join(s, *parts)
     if not s or not os.path.isfile(p):
         raise Missing("synthetic file %s (SLABITZ_SYNTH=%s)" % (p, s or "<unset>"))
@@ -785,7 +772,7 @@ def header(cuda, args):
 
 
 def pac_version():
-    p = os.environ.get("PAC_LIB", "")
+    p = paths_pac_lib() or ""
     if not p:
         return ""
     src = os.path.dirname(os.path.dirname(p))

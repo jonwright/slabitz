@@ -23,6 +23,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "tests"))
 import run_api as ra  # noqa: E402
 from py23 import perf_counter, median  # noqa: E402
+from paths import examples as paths_examples  # noqa: E402
 
 SBZ_CODEC_LZ4 = 1
 SBZ_CODEC_ZSTD = 2
@@ -169,7 +170,7 @@ def main():
     ap.add_argument("--calls", type=int, default=12)
     a = ap.parse_args()
 
-    ex_dir = os.environ.get("SLABITZ_EXAMPLES", os.path.join(ROOT, "..", "examples"))
+    ex_dir = paths_examples()
     lib = ra.load_lib()
     cu = ra.cuda()
     cu_ctx = ct.c_void_p()
