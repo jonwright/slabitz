@@ -8,6 +8,7 @@ P4  codec level: compression ratios (hdf5plugin LZ4 and zstd, pac), the zstd
 
 Everything takes arrays of frames (n, rows, cols); masks are label maps (0 live).
 """
+from __future__ import print_function, division
 
 import ctypes
 import os
@@ -15,6 +16,22 @@ import struct
 import tempfile
 
 import numpy as np
+
+
+def _unpackbits_le(mat):
+    """np.unpackbits(mat, axis=1, bitorder='little') on numpy 1.16 (no bitorder)."""
+    b = np.unpackbits(mat, axis=1).reshape(mat.shape[0], mat.shape[1], 8)
+    return b[:, :, ::-1].reshape(mat.shape[0], mat.shape[1] * 8)
+
+
+def _packbits_le(bits):
+    """np.packbits(bits, axis=1, bitorder='little') on numpy 1.16 (no bitorder)."""
+    pad = (-bits.shape[1]) % 8
+    if pad:
+        bits = np.concatenate([bits, np.zeros((bits.shape[0], pad), dtype=bits.dtype)],
+                              axis=1)
+    g = bits.reshape(bits.shape[0], -1, 8)
+    return np.packbits(g[:, :, ::-1].reshape(bits.shape[0], -1), axis=1)
 
 try:
     import h5py
@@ -97,8 +114,8 @@ def bitshuffle_planes(block):
     """Bit planes (8*itemsize, nelem/8 bytes) of one block of elements, in the
     order bitshuffle writes them: byte 0 bits 0-7, byte 1 bits 0-7, ..."""
     a = np.ascontiguousarray(block)
-    bits = np.unpackbits(a.view(np.uint8).reshape(a.size, a.itemsize), axis=1, bitorder="little")
-    return np.packbits(bits.T, axis=1, bitorder="little")
+    bits = _unpackbits_le(a.view(np.uint8).reshape(a.size, a.itemsize))
+    return _packbits_le(bits.T)
 
 
 def spread(n, k):

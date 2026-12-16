@@ -24,6 +24,16 @@ FSE_ACC_MAX = {"HufW": 7, "LLen": 9, "Offs": 8, "MLen": 9}
 TG_SIZE = 32
 
 
+def _load_le(data, off, size):
+    """Little-endian value of `size` bytes at `off` (partial reads zero-pad high)."""
+    b = bytearray(data)
+    end = min(off + size, len(b))
+    val = 0
+    for i in range(off, end):
+        val |= b[i] << (8 * (i - off))
+    return val
+
+
 def _comp_fse_index(kind, index, cmp_block_count):
     if kind == "HufW":
         return FSE_RLE_TABLE_COUNT + index
@@ -56,7 +66,7 @@ class ForwardBuf:
         off = idx * 4
         if off + 4 > len(self._data):
             return 0
-        return int.from_bytes(self._data[off:off + 4], "little")
+        return _load_le(self._data, off, 4)
 
     def init_segment(self, seg_offs, seg_size):
         # InitWithSegment: datasz = offs+size; bytesz = full buffer bytes; then Skip(offs)
@@ -120,7 +130,7 @@ def _find_first_bit_hi(v):
 def _parse_fse_header(buf, fse_infos, fse_probs, table_index, acc_max):
     out_offs = table_index * MAX_COUNT_FSEPROBS - FSE_RLE_TABLE_COUNT * MAX_COUNT_FSEPROBS
     accuracy = 5 + buf.get(4)
-    assert accuracy <= acc_max, f"accuracy {accuracy} > {acc_max}"
+    assert accuracy <= acc_max, "accuracy {} > {}".format(accuracy, acc_max)
     remain = 1 << accuracy
     symbol = 0
     while remain > 0 and symbol < MAX_COUNT_FSEPROBS:

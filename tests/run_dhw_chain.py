@@ -8,6 +8,9 @@ compare the decoded Huffman weights element-exactly.
 Usage:
     run_dhw_chain.py <dhw.cubin>
 """
+
+from __future__ import print_function, division
+
 import os
 import sys
 import ctypes as ct
@@ -37,7 +40,8 @@ class Buf(ct.Structure):
 
 def make_payload(n=541, seed=1):
     random.seed(seed)
-    return (b"hello world " * 20 + b"\n" + bytes(random.randrange(32, 127) for _ in range(n - 200)))[:n]
+    return (b"hello world " * 20 + b"\n" + bytes(bytearray(
+        random.randrange(32, 127) for _ in range(n - 200))))[:n]
 
 
 def main():
@@ -53,7 +57,7 @@ def main():
     acc = info >> 8
     probs = r["fse_probs"][0:64]
     offs, size = r["huf_refs"][0][1]
-    print(f"block={n} B  acc={acc}  weights stream offs={offs} size={size}")
+    print("block={} B  acc={}  weights stream offs={} size={}".format(n, acc, offs, size))
 
     # Build HufW FSE DTable (validated cpu_ref_ifs) and place at ComputeFseDataStartHufW(0)=256
     dtable = cpu_ref_ifs.ref_initfse_table(probs, info, 0, 0, 0, 1 << acc)
@@ -64,11 +68,11 @@ def main():
 
     # --- ground truth: instrumented zstd educational decoder (output checked byte-exact) ---
     truth = run_oracle(comp, expected=payload)["HUFW"][0]
-    print(f"oracle weights count={len(truth)}")
+    print("oracle weights count={}".format(len(truth)))
 
     # --- CPU decode ---
     cw, ccount = cpu_ref_dhw.decompress_huffman_weights(block, offs, size, fse_elems, acc, 1, 0)
-    print(f"CPU weights count={ccount} n={len(cw)}")
+    print("CPU weights count={} n={}".format(ccount, len(cw)))
 
     # --- GPU decode ---
     data = bytearray(block)
@@ -79,7 +83,7 @@ def main():
     drv = loader.Driver(0)
     fn = drv.load(cubin).function("main_0")
 
-    comp_data = loader.DeviceMemory(drv, len(data)); comp_data.from_host(bytes(data))
+    comp_data = loader.DeviceMemory(drv, len(data)); comp_data.from_host(bytes(bytearray(data)))
     huf_refs = loader.DeviceMemory(drv, 8)               # OffsetAndSize {offs,size}
     huf_refs.from_host(struct.pack("II", offs, size))
     counters = loader.DeviceMemory(drv, 32 * 4)
@@ -97,8 +101,8 @@ def main():
     dargs.from_host(struct.pack("16i", *([0] * 16)))
     out_weights = loader.DeviceMemory(drv, MAX_HUFW * 4)
     out_count = loader.DeviceMemory(drv, MAX_HUFW * 4)
-    out_weights.from_host(bytes(MAX_HUFW * 4))
-    out_count.from_host(bytes(MAX_HUFW * 4))
+    out_weights.from_host(b"\x00" * (MAX_HUFW * 4))
+    out_count.from_host(b"\x00" * (MAX_HUFW * 4))
 
     args = [
         Buf(out_weights.ptr, MAX_HUFW), Buf(out_count.ptr, MAX_HUFW),
@@ -110,25 +114,27 @@ def main():
     fn(grid=(1, 1, 1), block=(8, 1, 1), args=args, shared=0)
     drv.synchronize()
 
-    raw = out_weights.to_host(MAX_HUFW * 4)
+    raw = bytearray(out_weights.to_host(MAX_HUFW * 4))
     # masked U8: each weight is one byte in consecutive byte slots of the dword array
     g_bytes = [raw[i] for i in range(len(raw))]
-    g_count_raw = out_count.to_host(MAX_HUFW * 4)
+    g_count_raw = bytearray(out_count.to_host(MAX_HUFW * 4))
     g_count = g_count_raw[0]
     # reconstruct weight sequence from byte-masked buffer (1 byte per dword slot? or packed?)
     # Our U8 buffer layout: byte index b -> dword b>>2, bits (b&3)*8. So g_bytes[i] = byte value.
     g_weights = g_bytes[:g_count]
-    print(f"GPU weights count={g_count}")
+    print("GPU weights count={}".format(g_count))
 
     ok = True
     for name, w, c in (("CPU", cw, ccount), ("GPU", g_weights, g_count)):
         mism = [i for i in range(min(len(w), len(truth))) if w[i] != truth[i]]
         good = (not mism) and c == len(truth) and len(w) == len(truth)
         ok &= good
-        print(f"{'PASS' if good else 'FAIL'}: {name} vs oracle ({len(w)} weights, count={c}, "
-              f"oracle={len(truth)}, {len(mism)} mismatch)")
+        print("{}: {} vs oracle ({} weights, count={}, "
+              "oracle={}, {} mismatch)".format("PASS" if good else "FAIL", name, len(w), c,
+                                               len(truth), len(mism)))
         if mism:
-            print(f"  first mismatches (idx, {name}, oracle):", [(i, w[i], truth[i]) for i in mism[:10]])
+            print("  first mismatches (idx, {}, oracle):".format(name),
+                  [(i, w[i], truth[i]) for i in mism[:10]])
     print("compared %d weights (GPU)" % (len(g_weights) if ok else 0))
     sys.exit(0 if ok and len(g_weights) > 0 else 1)
 

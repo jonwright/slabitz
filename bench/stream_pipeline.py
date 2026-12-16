@@ -11,16 +11,18 @@ zero-allocation checks.
 Usage:
   SLABITZ_EXAMPLES=/path/to/examples python3 bench/stream_pipeline.py [--frames 16]
 """
+from __future__ import print_function, division
+
 import argparse
 import ctypes as ct
 import os
-import statistics
 import sys
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "tests"))
 import run_api as ra  # noqa: E402
+from py23 import perf_counter, median  # noqa: E402
 
 SBZ_CODEC_LZ4 = 1
 SBZ_CODEC_ZSTD = 2
@@ -94,30 +96,30 @@ def bench_case(lib, cu, cu_ctx, label, path, codec, nframes, reps, pipeline_call
         # 1. Upload only
         up_times = []
         for _ in range(reps):
-            t0 = time.perf_counter()
+            t0 = perf_counter()
             assert cu.cuMemcpyHtoDAsync_v2(d_in[0], h_in[0].value, len(src_bytes), up_stream) == 0
             assert cu.cuStreamSynchronize(up_stream) == 0
-            up_times.append((time.perf_counter() - t0) * 1e3)
-        up_med = statistics.median(up_times)
+            up_times.append((perf_counter() - t0) * 1e3)
+        up_med = median(up_times)
 
         # 2. Device decode only (input already on device)
         dev_times = []
         for _ in range(reps):
-            t0 = time.perf_counter()
+            t0 = perf_counter()
             rc = lib.sbz_bshuf_decode_device(
                 ctxs[0], codec, ct.byref(geom), d_in[0], spans, nframes,
                 d_out[0], 0, total_out, d_err[0], streams[0])
             assert rc == 0
             assert lib.sbz_ctx_wait(ctxs[0]) == 0
-            dev_times.append((time.perf_counter() - t0) * 1e3)
-        dev_med = statistics.median(dev_times)
+            dev_times.append((perf_counter() - t0) * 1e3)
+        dev_med = median(dev_times)
 
         # 3. Pipelined upload + decode (2 contexts, 2 decode streams, 1 upload stream)
         pipe_times = []
         for _ in range(reps):
             assert cu.cuEventRecord(dec_ev[0], streams[0]) == 0
             assert cu.cuEventRecord(dec_ev[1], streams[1]) == 0
-            t0 = time.perf_counter()
+            t0 = perf_counter()
             for it in range(pipeline_calls):
                 slot = it & 1
                 if it >= 2:
@@ -134,8 +136,8 @@ def bench_case(lib, cu, cu_ctx, label, path, codec, nframes, reps, pipeline_call
                 assert cu.cuEventRecord(dec_ev[slot], streams[slot]) == 0
             for slot in range(2):
                 assert lib.sbz_ctx_wait(ctxs[slot]) == 0
-            pipe_times.append(((time.perf_counter() - t0) * 1e3) / pipeline_calls)
-        pipe_med = statistics.median(pipe_times)
+            pipe_times.append(((perf_counter() - t0) * 1e3) / pipeline_calls)
+        pipe_med = median(pipe_times)
 
         allocs_after = [lib.sbz_ctx_alloc_count(c) for c in ctxs]
         assert allocs_after == allocs_before, "allocs grew: %r -> %r" % (allocs_before, allocs_after)

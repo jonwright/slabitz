@@ -16,6 +16,10 @@ as in the DirectStorage design.
 Every GPU launch is wrapped in a timeout by the caller environment; the orchestrator keeps the batch
 small enough that a single config completes well within a minute.
 """
+from __future__ import print_function, division
+
+import io
+import multiprocessing
 import os
 import sys
 import csv
@@ -26,6 +30,7 @@ import math
 _REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, _REPO)
 sys.path.insert(0, os.path.join(_REPO, "tests"))
+from py23 import run, which  # noqa: E402
 
 from bench import gen, baselines, execute_bench
 
@@ -45,7 +50,6 @@ def data_header():
 
 def collect_system_info():
     """Return a dict of setup info (GPU, driver, nvCOMP version, CPU cores)."""
-    import subprocess
     from zstd_compat import zstd
     info = {"python": sys.version.split()[0], "libzstd": zstd.zstd_version}
     try:
@@ -54,25 +58,24 @@ def collect_system_info():
     except Exception as e:
         info["nvcomp_version"] = "?" + str(e)
     try:
-        out = subprocess.run(["nvidia-smi", "--query-gpu=name,memory.total,driver_version,compute_cap",
-                              "--format=csv"], capture_output=True, text=True).stdout.strip()
+        out = run(["nvidia-smi", "--query-gpu=name,memory.total,driver_version,compute_cap",
+                   "--format=csv"], capture=True, text=True).stdout.strip()
         info["nvidia_smi"] = out.replace("\n", " | ")
     except Exception as e:
         info["nvidia_smi"] = "? " + str(e)
-    info["os_cpu_count"] = os.cpu_count()
+    info["os_cpu_count"] = multiprocessing.cpu_count()
     try:
-        info["nproc"] = subprocess.run(["nproc"], capture_output=True, text=True).stdout.strip()
+        info["nproc"] = run(["nproc"], capture=True, text=True).stdout.strip()
     except Exception as e:
         info["nproc"] = "? " + str(e)
-    import shutil
-    info["nvcc"] = shutil.which("nvcc") or "not found (cannot rebuild kernels)"
+    info["nvcc"] = which("nvcc") or "not found (cannot rebuild kernels)"
     return info
 
 
 
 def write_row(row, path=RESULTS_CSV):
     newfile = not os.path.exists(path)
-    with open(path, "a", newline="") as f:
+    with io.open(path, "a", newline="") as f:
         w = csv.writer(f)
         if newfile:
             w.writerow(data_header())
@@ -94,21 +97,25 @@ def prep_gpu_frames(dataset, chunk, level, k=K):
         t0 = time.time()
         fr = execute_bench.prepare_frame(c, p)
         if fr["offset_mismatches"] not in (None, 0):
-            print(f"    ! offset mismatches vs oracle: {fr['offset_mismatches']} "
-                  f"({dataset}/{chunk}@{level})", flush=True)
+            print("    ! offset mismatches vs oracle: {} ({}/{}@{})".format(
+                fr["offset_mismatches"], dataset, chunk, level))
+            sys.stdout.flush()
         frames.append(fr)
         if chunk >= 1048576 and (len(frames)) % 4 == 0:
-            print(f"    ... prepped {len(frames)}/{k} frames "
-                  f"({time.time() - t0:.2f}s for last)", flush=True)
+            print("    ... prepped {}/{} frames ({:.2f}s for last)".format(
+                len(frames), k, time.time() - t0))
+            sys.stdout.flush()
     return frames, comps
 
 
 def run_config(dataset, chunk, level):
-    print(f"=== {dataset}  chunk={chunk}  level={level} ===", flush=True)
+    print("=== {}  chunk={}  level={} ===".format(dataset, chunk, level))
+    sys.stdout.flush()
     t0 = time.time()
     frames, comps = prep_gpu_frames(dataset, chunk, level)
-    print(f"  prepped K={len(frames)} frames in {time.time() - t0:.1f}s; "
-          f"compressed {sum(len(c) for c in comps)} B", flush=True)
+    print("  prepped K={} frames in {:.1f}s; compressed {} B".format(
+        len(frames), time.time() - t0, sum(len(c) for c in comps)))
+    sys.stdout.flush()
 
     N = n_for_chunk(chunk)
     nFrames = K * N
@@ -118,9 +125,11 @@ def run_config(dataset, chunk, level):
     # ---- GPU ExecuteSequences (last stage only, single-workgroup serial) ----
     t0 = time.time()
     gpu = execute_bench.run_gpu_bench(frames, N, warmup=1, reps=2, verify=True)
-    print(f"  GPU exec: verified={gpu['verified']} nFrames={gpu['nFrames']} "
-          f"out={gpu['out_bytes']/2**20:.1f}MiB kernel {gpu['seconds_median']*1e3:.1f}ms "
-          f"-> {gpu['gbps_total']:.3f} GB/s ({time.time()-t0:.1f}s)", flush=True)
+    print("  GPU exec: verified={} nFrames={} out={:.1f}MiB kernel {:.1f}ms "
+          "-> {:.3f} GB/s ({:.1f}s)".format(
+              gpu["verified"], gpu["nFrames"], gpu["out_bytes"] / 2 ** 20,
+              gpu["seconds_median"] * 1e3, gpu["gbps_total"], time.time() - t0))
+    sys.stdout.flush()
     # persist the GPU row immediately so a later baseline failure does not lose it
     write_row([dataset, chunk, level, "zstd_gpu_exec_last_stage", gpu["nFrames"],
                gpu["out_bytes"], comp_bytes, gpu["out_bytes"] / comp_bytes,
@@ -148,7 +157,6 @@ def run_config(dataset, chunk, level):
 
 
 def main():
-    import subprocess
     args = sys.argv[1:]
     # Single-config worker mode: one fresh process, GPU-exec (no cupy yet) then baselines (cupy),
     # then exit. Used both directly (dev) and as the child of the sweep below.
@@ -171,13 +179,15 @@ def main():
     # per config (GPU-exec before any cupy import, then baselines, then process exit) avoids that.
     this = os.path.abspath(__file__)
     for (ds, ch, lv) in configs:
-        print(f"### config {ds}/{ch}/{lv} (subprocess)...", flush=True)
-        r = subprocess.run([sys.executable, this, str(ds), str(ch), str(lv)],
-                           cwd=_REPO, capture_output=True, text=True)
+        print("### config {}/{}/{} (subprocess)...".format(ds, ch, lv))
+        sys.stdout.flush()
+        r = run([sys.executable, this, str(ds), str(ch), str(lv)],
+                cwd=_REPO, capture=True, text=True)
         sys.stdout.write(r.stdout)
         sys.stderr.write(r.stderr)
         if r.returncode != 0:
-            print(f"  subprocess {ds}/{ch}/{lv} exited {r.returncode}", flush=True)
+            print("  subprocess {}/{}/{} exited {}".format(ds, ch, lv, r.returncode))
+            sys.stdout.flush()
             write_row([ds, ch, lv, "ERROR", "", "", "", "", "", "", "subprocess rc=%d" % r.returncode])
     return None
 

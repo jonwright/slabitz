@@ -29,7 +29,7 @@ SEQ_OFFSET_ENC_MASK = 1 << SEQ_OFFSET_ENC_BITBASE
 SEQ_OFFSET_REPTYPE_BITBASE = 27
 SEQ_OFFSET_REPTYPE_MASK = 3 << SEQ_OFFSET_REPTYPE_BITBASE
 
-# bit-packed (baseline << 5) | extra_bits — from zstdgpu_shaders.h
+# bit-packed (baseline << 5) | extra_bits -- from zstdgpu_shaders.h
 SEQ_LLEN_BASELINES_EXTRABITS = [
     0 << 5 | 0, 1 << 5 | 0, 2 << 5 | 0, 3 << 5 | 0,
     4 << 5 | 0, 5 << 5 | 0, 6 << 5 | 0, 7 << 5 | 0,
@@ -59,10 +59,20 @@ SEQ_MLEN_BASELINES_EXTRABITS = [
 ]
 
 
+def _load_le(data, off, size):
+    """Little-endian value of `size` bytes at `off` (partial reads zero-pad high)."""
+    b = bytearray(data)
+    end = min(off + size, len(b))
+    val = 0
+    for i in range(off, end):
+        val |= b[i] << (8 * (i - off))
+    return val
+
+
 def _byte_offset_load_u32(data, byte_offset):
     if byte_offset + 4 > len(data):
         return 0
-    return int.from_bytes(data[byte_offset:byte_offset + 4], "little")
+    return _load_le(data, byte_offset, 4)
 
 
 def _first_bit_hi_nonzero(v):

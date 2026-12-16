@@ -8,6 +8,9 @@ parse outputs agree element-exact between the GPU cubin and the CPU reference.
 Usage:
     compare_parse_blocks_cases.py <cubin>
 """
+
+from __future__ import print_function, division
+
 import os
 import sys
 from zstd_compat import zstd
@@ -37,7 +40,7 @@ def make_block(payload, level):
     try:
         _, blocks = zstd_frame.parse_frame(comp)
     except ValueError as e:
-        raise RuntimeError(f"frame parse: {e}") from e
+        raise RuntimeError("frame parse: {}".format(e))
     cb = [b for b in blocks if b.type_name == "compressed"]
     if not cb:
         return None
@@ -72,12 +75,12 @@ def main():
     cases = []
 
     # highly repetitive -> RLE-ish / small lit; small compressed block
-    cases.append(("repetitive", bytes(65) * 400, 3))
+    cases.append(("repetitive", b"\x00" * 65 * 400, 3))
     cases.append(("repetitive", b"A" * 1000 + b"B" * 1000, 5))
     # mixed text -> compressed literals + sequences
     cases.append(("text", b"the quick brown fox jumps over the lazy dog. " * 40, 6))
     # random bytes -> raw literals (incompressible)
-    cases.append(("random", bytes(random.randrange(0, 256) for _ in range(600)), 1))
+    cases.append(("random", bytes(bytearray(random.randrange(0, 256) for _ in range(600))), 1))
     # large structured
     cases.append(("table", b"".join(b"%5d" % i for i in range(5000)), 4))
 
@@ -87,23 +90,24 @@ def main():
         try:
             block = make_block(payload, level)
         except Exception as e:  # noqa
-            print(f"FRAME-ERR: {name} level {level}: {e}")
+            print("FRAME-ERR: {} level {}: {}".format(name, level, e))
             total_ok = False
             continue
         if block is None:
-            print(f"SKIP: {name} level {level} (no compressed block, only raw/rle)")
+            print("SKIP: {} level {} (no compressed block, only raw/rle)".format(name, level))
             continue
         try:
             ok, checks = run_case(drv, fn, block)
         except Exception as e:  # noqa
-            print(f"ERROR: {name} level {level} ({len(block)} b): {e}")
+            print("ERROR: {} level {} ({} b): {}".format(name, level, len(block), e))
             total_ok = False
             continue
         total_ok &= ok
         compared += sum(checks)
-        print(f"{'PASS' if ok else 'FAIL'}: {name} level {level}  ({len(block)} b, {sum(checks)}/6 checks)")
+        print("{}: {} level {}  ({} b, {}/6 checks)".format(
+            "PASS" if ok else "FAIL", name, level, len(block), sum(checks)))
 
-    print(f"RESULT: {'PASS' if total_ok else 'FAIL'}")
+    print("RESULT: {}".format("PASS" if total_ok else "FAIL"))
     print("compared %d fields" % (compared if total_ok else 0))
     sys.exit(0 if total_ok and compared > 0 else 1)
 

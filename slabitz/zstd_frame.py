@@ -73,7 +73,7 @@ def parse_frame(compressed):
         # Frame_Header_Descriptor
         if off >= n:
             break
-        desc = compressed[off]
+        desc = struct.unpack_from("<B", compressed, off)[0]  # an int on 2.7 too
         off += 1
         single_seg = desc & 0x20
         has_checksum = desc & 0x04

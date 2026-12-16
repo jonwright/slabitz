@@ -19,11 +19,12 @@ the same bytes, for bench/t24_part1.py's sequence statistics).
 
 Python 3 only: the nvCOMP bindings (nvidia.nvcomp) exist only for Python 3.
 """
+from __future__ import print_function, division
+
 import argparse
 import ctypes
 import glob
 import os
-import statistics
 import struct
 import sys
 import time
@@ -36,6 +37,7 @@ sys.path.insert(0, os.path.join(_ROOT, "bench"))
 sys.path.insert(0, os.path.join(_ROOT, "tests"))
 # SBZ_T24_SLABITZ_ROOT: take the slabitz package (and its build) from another checkout, e.g. main/.
 sys.path.insert(0, os.environ.get("SBZ_T24_SLABITZ_ROOT") or _ROOT)
+from py23 import perf_counter, median, as_bytes  # noqa: E402
 _NV = os.environ.get("SLABITZ_NVCOMP_PATH") or os.path.join(
     os.environ.get("SLABITZ_DEV_ROOT", ""), "shared", "nvcomp")
 sys.path.insert(0, _NV)
@@ -91,7 +93,7 @@ def split_blocks(chunk, elem):
 
 
 def best(ts):
-    return statistics.median(ts)
+    return median(ts)
 
 
 def run_case(name, dt, mode, frame, nframes, reps, tools, dec, stream, lz4_bb=57344, bshuf=None,
@@ -172,11 +174,11 @@ def run_case(name, dt, mode, frame, nframes, reps, tools, dec, stream, lz4_bb=57
             walls = []
             for r in range(reps + 2):
                 with Range("nvcomp|%s|%s|%d" % (case, cname, r)):
-                    t0 = time.perf_counter()
+                    t0 = perf_counter()
                     codec_nv.decode(batch, data_type="|u1", out=res)
-                    t1 = time.perf_counter()
+                    t1 = perf_counter()
                     drv.synchronize(drv.device_id())
-                    t2 = time.perf_counter()
+                    t2 = perf_counter()
                 if r >= 2:
                     walls.append((t1 - t0, t2 - t0))
             out["nv_enq"] = best([w[0] for w in walls])
@@ -205,11 +207,11 @@ def run_case(name, dt, mode, frame, nframes, reps, tools, dec, stream, lz4_bb=57
             walls = []
             for r in range(reps + 2):
                 with Range("slabitz|%s|%s|%d" % (case, cname, r)):
-                    t0 = time.perf_counter()
+                    t0 = perf_counter()
                     dec.decode_device(d_dst, c_offs, c_lens, d_out, codec=codec, geom=geom,
                                       err=d_err, stream=stream)
                     dec.wait()
-                    t1 = time.perf_counter()
+                    t1 = perf_counter()
                 if r >= 2:
                     walls.append(t1 - t0)
             out["sb_wall"] = best(walls)
@@ -220,7 +222,7 @@ def drv_dtoh(ptr, n):
     buf = (ctypes.c_uint8 * n)()
     cu = ctypes.CDLL("libcuda.so.1")
     assert cu.cuMemcpyDtoH_v2(buf, ctypes.c_uint64(ptr), ctypes.c_size_t(n)) == 0
-    return bytes(buf)
+    return as_bytes(buf)
 
 
 def main():
@@ -238,7 +240,8 @@ def main():
     a = ap.parse_args()
     tools = a.tools.split(",")
     print("| case | codec | frames | ratio | nvcomp wall ms (GB/s) | nvcomp enqueue ms | "
-          "slabitz wall ms (GB/s) |", flush=True)
+          "slabitz wall ms (GB/s) |")
+    sys.stdout.flush()
     with slabitz.Decoder(device=0) as dec:
         stream = drv.Stream()
         for name, dt, mode, frame in load_matrix_cases():
@@ -251,8 +254,8 @@ def main():
                 g = lambda k: ("%.3f (%.1f)" % (o[k] * 1e3, o["raw"] / o[k] / 1e9)) if k in o else "-"
                 print("| %s | %s | %d | %.1f | %s | %s | %s |" % (
                     o["case"], o["codec"], o["nframes"], o["ratio"], g("nv_wall"),
-                    ("%.3f" % (o["nv_enq"] * 1e3)) if "nv_enq" in o else "-", g("sb_wall")),
-                    flush=True)
+                    ("%.3f" % (o["nv_enq"] * 1e3)) if "nv_enq" in o else "-", g("sb_wall")))
+                sys.stdout.flush()
 
 
 if __name__ == "__main__":

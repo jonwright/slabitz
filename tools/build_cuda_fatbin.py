@@ -25,6 +25,7 @@ toolkit dropped (sm_35 from CUDA 11.8). NVRTC finds libnvrtc-builtins via
 LD_LIBRARY_PATH. Slang emits `extern "C"` entry functions, so the CUDA symbol is
 the entry name itself (no mangling): get_function("<entry>_<Kernel>").
 """
+from __future__ import print_function, division
 
 import argparse
 import ctypes
@@ -34,6 +35,9 @@ import os
 import subprocess
 import sys
 import tempfile
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tests"))
+from py23 import temp_dir, makedirs  # noqa: E402
 
 OPTIONS = ["--std=c++17", "-ftz=true"]
 PTX_DEFAULT = "90"
@@ -65,7 +69,7 @@ class Nvrtc(object):
         """(cubin bytes for sm_<arch> | PTX for compute_<arch>, {name: lowered})"""
         if arch.startswith("sm_") and not hasattr(self.lib, "nvrtcGetCUBIN"):
             ptx, lowered = self.compile(src, names, "compute_" + arch[3:])
-            with tempfile.TemporaryDirectory() as tmp:
+            with temp_dir() as tmp:
                 p, c = os.path.join(tmp, "k.ptx"), os.path.join(tmp, "k.cubin")
                 with open(p, "wb") as fh:
                     fh.write(ptx.rstrip(b"\0"))
@@ -110,11 +114,11 @@ def build(nvrtc_path, fatbinary, cu, out, archs, ptx, nvrtc_for=None, names=None
     nvs = {c: Nvrtc(other[c]) for c in old}
     al = archs.split(",")
 
-    os.makedirs(out, exist_ok=True)
+    makedirs(out)
     # Keep scratch files (per-arch images, ptxas round trips) under the output dir, not /tmp.
     tempfile.tempdir = out
     fatbin = os.path.join(out, "slabitz.fatbin")
-    with tempfile.TemporaryDirectory() as tmp:
+    with temp_dir() as tmp:
         images, table = [], None
         for c in old + al + [None]:
             arch = "sm_%s" % c if c else "compute_%s" % ptx

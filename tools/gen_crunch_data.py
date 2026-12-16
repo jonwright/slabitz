@@ -26,11 +26,13 @@ Writes, per case, into --data:
 Usage:
   python3 tools/gen_crunch_data.py --data DIR [--report]
 """
+from __future__ import print_function, division
+
 import argparse
 import ctypes as ct
+import io
 import os
 import sys
-import pathlib
 import struct
 import zlib
 
@@ -41,25 +43,26 @@ import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                                 "tests"))
+from py23 import default_rng, makedirs  # noqa: E402
 from zstd_compat import zstd  # noqa: E402
 
 
 # ------------------------------------------------------------ data generators
 def det(n, seed, dt):
-    rng = np.random.default_rng(seed)
+    rng = default_rng(seed)
     return (rng.poisson(3, n) + (np.arange(n) % 97 == 0) * 500).astype(dt)
 
 
 def text(n, seed, dt):
     """Compressible: printable ASCII from a small vocabulary."""
-    rng = np.random.default_rng(seed)
+    rng = default_rng(seed)
     alpha = np.frombuffer(b"the quick brown fox jumps over the lazy dog ", np.uint8)
     a = alpha[rng.integers(0, alpha.size, n)]
     return a.astype(dt)
 
 
 def noise(n, seed, dt):
-    rng = np.random.default_rng(seed)
+    rng = default_rng(seed)
     return rng.integers(0, 256, n, dtype=np.uint8).astype(dt)
 
 
@@ -139,9 +142,9 @@ def main(argv=None):
     ap.add_argument("--report", action="store_true",
                     help="decode each case here (GPU) and write data/features.tsv")
     a = ap.parse_args(argv)
-    data = pathlib.Path(a.data)
-    data.mkdir(parents=True, exist_ok=True)
-    scratch = os.path.join(os.path.dirname(str(data)), "_crunch.h5")
+    data = a.data
+    makedirs(data)
+    scratch = os.path.join(os.path.dirname(data), "_crunch.h5")
 
     # baseline via hdf5plugin (real filter output)
     with h5py.File(scratch, "w") as f:
@@ -154,23 +157,23 @@ def main(argv=None):
             ds = f[name]
             e = np.dtype(dt).itemsize
             _, chunk = ds.id.read_direct_chunk((0,))
-            (data / (name + ".chunk.bin")).write_bytes(bytes(chunk))
-            (data / (name + ".expected.bin")).write_bytes(ds[()].tobytes())
-            (data / (name + ".elem")).write_text(str(e))
+            open(os.path.join(data, name + ".chunk.bin"), "wb").write(chunk)
+            open(os.path.join(data, name + ".expected.bin"), "wb").write(ds[()].tobytes())
+            io.open(os.path.join(data, name + ".elem"), "w", encoding="utf-8").write(str(e))
 
     # zstd sweep (manual construction: control level/checksum)
     for name, dt, n, nel, fn, level, ck in SWEEP:
         e = np.dtype(dt).itemsize
         arr = fn(n, 2000 + seed_of(name), dt)
         chunk = manual_chunk(arr, nel, level, ck)
-        (data / (name + ".chunk.bin")).write_bytes(chunk)
-        (data / (name + ".expected.bin")).write_bytes(arr.tobytes())
-        (data / (name + ".elem")).write_text(str(e))
+        open(os.path.join(data, name + ".chunk.bin"), "wb").write(chunk)
+        open(os.path.join(data, name + ".expected.bin"), "wb").write(arr.tobytes())
+        io.open(os.path.join(data, name + ".elem"), "w", encoding="utf-8").write(str(e))
 
     print("wrote %d cases to %s" % (len(BASELINE) + len(SWEEP), data))
 
     if a.report:
-        names = [n for n, *_ in BASELINE] + [n for n, *_ in SWEEP]
+        names = [c[0] for c in BASELINE] + [c[0] for c in SWEEP]
         return report(data, names)
     return 0
 
@@ -190,8 +193,8 @@ class Span(ct.Structure):
 
 
 def report(data, names):
-    LIB = str(pathlib.Path(__file__).resolve().parent.parent / "build" / "libslabitz.so")
-    kdir = str(pathlib.Path(__file__).resolve().parent.parent / "build")
+    LIB = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "build", "libslabitz.so")
+    kdir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "build")
     lib = ct.CDLL(LIB)
     lib.sbz_dctx_create_cuda.restype = ct.c_void_p
     lib.sbz_dctx_create_cuda.argtypes = [ct.c_int, ct.c_char_p, ct.c_char_p, ct.c_size_t]
@@ -207,9 +210,9 @@ def report(data, names):
     lines = ["name\te\traw\trle\tcmp\thufStreams\tseqStreams\tfse\tcmpBlocks_tot"]
     failed = compared = 0
     for name in names:
-        chunk = (data / (name + ".chunk.bin")).read_bytes()
-        elem = int((data / (name + ".elem")).read_text())
-        want = (data / (name + ".expected.bin")).read_bytes()
+        chunk = open(os.path.join(data, name + ".chunk.bin"), "rb").read()
+        elem = int(io.open(os.path.join(data, name + ".elem"), encoding="utf-8").read())
+        want = open(os.path.join(data, name + ".expected.bin"), "rb").read()
         span = (Span * 1)(Span(0, len(chunk)))
         # fresh context per case: the chain is not safe to reuse across calls.
         dc = lib.sbz_dctx_create_cuda(0, kdir.encode(), err, len(err))
@@ -239,9 +242,9 @@ def report(data, names):
         lines.append("%s\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d" % (
             name, elem, c.Blocks_RAW, c.Blocks_RLE, c.Blocks_CMP, c.HUF_Streams,
             c.Seq_Streams, c.FseHufW, c.Blocks_CMP))
-    (data / "features.tsv").write_text("\n".join(lines) + "\n")
+    io.open(os.path.join(data, "features.tsv"), "w", encoding="utf-8").write("\n".join(lines) + "\n")
     print("  wrote %s with the decode counters (%d B compared, %d failed)"
-          % (data / "features.tsv", compared, failed))
+          % (os.path.join(data, "features.tsv"), compared, failed))
     return 1 if failed or not compared else 0
 
 

@@ -15,6 +15,9 @@ Covers:
   - zero new allocations after warmup (sbz_ctx_alloc_count);
   - same-context two-stream event ordering (distinct payloads on 2 streams without wait).
 """
+
+from __future__ import print_function, division
+
 import ctypes as ct
 import hashlib
 import json
@@ -25,6 +28,7 @@ import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "tests"))
+from py23 import perf_counter, run, as_bytes, default_rng  # noqa: E402
 from run_bshuf_chain import (LIB, KDIR, find_chunked, data_required)  # noqa: E402
 
 SBZ_OK = 0
@@ -186,7 +190,7 @@ def main():
         saved_kdir = os.environ.pop("SLABITZ_KERNEL_DIR", None)
         try:
             c_dl = lib.sbz_ctx_create(0, None, errbuf, len(errbuf))
-            assert c_dl, f"dladdr ctx_create failed: {errbuf.value.decode()}"
+            assert c_dl, "dladdr ctx_create failed: {}".format(errbuf.value.decode())
             lib.sbz_ctx_destroy(c_dl)
         finally:
             if saved_kdir is not None:
@@ -228,10 +232,10 @@ def main():
     assert cu.cuMemcpyHtoD_v2(d_src0, src0, len(src0)) == 0
     rc = lib.sbz_bshuf_decode_device(c0, SBZ_CODEC_ZSTD, ct.byref(g0), d_src0, sp0, len(raw0),
                                      d_dst0, g0.chunkBytes - 1, g0.chunkBytes * len(raw0), 0, s_a)
-    assert rc == SBZ_ERR_ARGS, f"expected SBZ_ERR_ARGS for stride=frame-1, got {rc}"
+    assert rc == SBZ_ERR_ARGS, "expected SBZ_ERR_ARGS for stride=frame-1, got {}".format(rc)
     rc = lib.sbz_bshuf_decode_device(c0, SBZ_CODEC_ZSTD, ct.byref(g0), d_src0, sp0, len(raw0),
                                      d_dst0, g0.chunkBytes, g0.chunkBytes * len(raw0) - 1, 0, s_a)
-    assert rc == SBZ_ERR_ARGS, f"expected SBZ_ERR_ARGS for small dst_capacity, got {rc}"
+    assert rc == SBZ_ERR_ARGS, "expected SBZ_ERR_ARGS for small dst_capacity, got {}".format(rc)
     rc = lib.sbz_bshuf_decode_device(c0, 99, ct.byref(g0), d_src0, sp0, len(raw0),
                                      d_dst0, g0.chunkBytes, g0.chunkBytes * len(raw0), 0, s_a)
     assert rc == SBZ_ERR_ARGS
@@ -265,15 +269,15 @@ def main():
         for i in range(len(raws)):
             off = i * stride
             fhash = hashlib.sha256(got[off:off + g.chunkBytes]).hexdigest()
-            assert fhash == ent["frames"][i]["sha256"], f"{ent['case']} frame {i} sha256 mismatch"
+            assert fhash == ent["frames"][i]["sha256"], "{} frame {} sha256 mismatch".format(ent["case"], i)
             if i + 1 < len(raws):
                 gap = got[off + g.chunkBytes:off + stride]
-                assert gap == b"\xA5" * 4096, f"{ent['case']} canary modified!"
+                assert gap == b"\xA5" * 4096, "{} canary modified!".format(ent["case"])
         compared += len(raws) * g.chunkBytes
         cu.cuMemFree_v2(d_src)
         cu.cuMemFree_v2(d_dst)
         cu.cuMemFree_v2(d_err)
-    print(f"pac fixtures ({len(manifest)}/{len(manifest)}): PASS")
+    print("pac fixtures ({}/{}): PASS".format(len(manifest), len(manifest)))
 
     # 3. Real HDF5 files: 2 contexts, 2 decode streams in alternation, 1 upload stream + events
     ex_dir = os.environ.get("SLABITZ_EXAMPLES", os.path.join(ROOT, "..", "examples"))
@@ -289,7 +293,7 @@ def main():
         if not os.path.isfile(fpath) or not os.access(fpath, os.R_OK):
             # data_required prints the skip, or the failure under SLABITZ_REQUIRE_DATA=1
             if data_required(fpath):
-                raise RuntimeError(f"required real file missing: {fpath}")
+                raise RuntimeError("required real file missing: {}".format(fpath))
             continue
         raws, wants, elem_size = read_h5_frames(fpath, 16)
         n = len(raws)
@@ -324,7 +328,7 @@ def main():
             got = d_to_bytes(cu, d_dst, cap)
             for i, w in enumerate(b_wants):
                 off = i * stride
-                assert got[off:off + g.chunkBytes] == w, f"{fname} frame {i} mismatch"
+                assert got[off:off + g.chunkBytes] == w, "{} frame {} mismatch".format(fname, i)
                 if i + 1 < len(b_wants):
                     assert got[off + g.chunkBytes:off + stride] == b"\xA5" * 4096
                 compared += g.chunkBytes
@@ -332,7 +336,7 @@ def main():
             cu.cuMemFreeHost(hp)
         for p in allocs:
             cu.cuMemFree_v2(p)
-        print(f"real {fname} ({n} frames, 2-ctx + upload stream): PASS")
+        print("real {} ({} frames, 2-ctx + upload stream): PASS".format(fname, n))
         if fname in ("silicon_u16_zstd2_256k.h5", "silicon_lz4.h5"):
             timing_samples[codec] = (raws, g, wants)
 
@@ -373,10 +377,10 @@ def main():
     assert lib.sbz_bshuf_decode_device(c0, SBZ_CODEC_LZ4, ct.byref(g_u), d_src_bl, sp_bl, 3,
                                        d_dst_bl, 0, 3 * g_u.chunkBytes, d_err_bl, s_a) == SBZ_OK
     rc = lib.sbz_ctx_wait(c0)
-    assert rc == SBZ_ERR_CORRUPT, f"expected SBZ_ERR_CORRUPT, got {rc}"
+    assert rc == SBZ_ERR_CORRUPT, "expected SBZ_ERR_CORRUPT, got {}".format(rc)
     assert cu.cuStreamSynchronize(s_a) == 0
     errs_bl = d_to_int32s(cu, d_err_bl, 3)
-    assert errs_bl == [0, SBZ_ERR_CORRUPT, 0], f"bad LZ4 dev_err: {errs_bl}"
+    assert errs_bl == [0, SBZ_ERR_CORRUPT, 0], "bad LZ4 dev_err: {}".format(errs_bl)
     got_bl = d_to_bytes(cu, d_dst_bl, 3 * g_u.chunkBytes)
     assert got_bl[:g_u.chunkBytes] == want_u
     assert got_bl[2 * g_u.chunkBytes:] == want_u
@@ -393,7 +397,7 @@ def main():
     # dictionary ID flag (0x03 in FHD byte at offset 20) in chunk 2
     bad_z_dict = bytearray(raw_z_ok)
     bad_z_dict[20] = (bad_z_dict[20] & ~0x03) | 0x01
-    src_bz, sp_bz = make_spans([raw_z_ok, bytes(bad_z_magic), bytes(bad_z_dict), raw_z_ok])
+    src_bz, sp_bz = make_spans([raw_z_ok, as_bytes(bad_z_magic), as_bytes(bad_z_dict), raw_z_ok])
     d_src_bz = d_alloc(cu, len(src_bz))
     d_dst_bz = d_alloc(cu, 4 * g_z.chunkBytes)
     d_err_bz = d_alloc(cu, 16)
@@ -401,10 +405,10 @@ def main():
     assert lib.sbz_bshuf_decode_device(c0, SBZ_CODEC_ZSTD, ct.byref(g_z), d_src_bz, sp_bz, 4,
                                        d_dst_bz, 0, 4 * g_z.chunkBytes, d_err_bz, s_a) == SBZ_OK
     rc = lib.sbz_ctx_wait(c0)
-    assert rc in (SBZ_ERR_CORRUPT, SBZ_ERR_UNSUPPORTED), f"unexpected rc {rc}"
+    assert rc in (SBZ_ERR_CORRUPT, SBZ_ERR_UNSUPPORTED), "unexpected rc {}".format(rc)
     assert cu.cuStreamSynchronize(s_a) == 0
     errs_bz = d_to_int32s(cu, d_err_bz, 4)
-    assert errs_bz == [0, SBZ_ERR_CORRUPT, SBZ_ERR_UNSUPPORTED, 0], f"bad zstd dev_err: {errs_bz}"
+    assert errs_bz == [0, SBZ_ERR_CORRUPT, SBZ_ERR_UNSUPPORTED, 0], "bad zstd dev_err: {}".format(errs_bz)
     got_bz = d_to_bytes(cu, d_dst_bz, 4 * g_z.chunkBytes)
     assert got_bz[:g_z.chunkBytes] == got_bz[3 * g_z.chunkBytes:]
     cu.cuMemFree_v2(d_src_bz)
@@ -496,14 +500,14 @@ def main():
         dev_ms_list = []
         for _ in range(10):
             assert cu.cuEventRecord(ev0, s_a) == 0
-            t0 = time.perf_counter()
+            t0 = perf_counter()
             rc = lib.sbz_bshuf_decode_device(c0, codec, ct.byref(t_g), d_tsrc, t_sp, len(t_raws),
                                              d_tdst, 0, len(t_raws) * t_g.chunkBytes, d_terr, s_a)
-            t1 = time.perf_counter()
+            t1 = perf_counter()
             assert rc == SBZ_OK
             assert cu.cuEventRecord(ev1, s_a) == 0
             q = lib.sbz_ctx_query(c0)
-            assert q in (SBZ_OK, SBZ_ERR_BUSY), f"unexpected query rc {q}"
+            assert q in (SBZ_OK, SBZ_ERR_BUSY), "unexpected query rc {}".format(q)
             assert lib.sbz_ctx_wait(c0) == SBZ_OK
             assert cu.cuEventSynchronize(ev1) == 0
             ms = ct.c_float()
@@ -511,13 +515,15 @@ def main():
             host_ms_list.append((t1 - t0) * 1e3)
             dev_ms_list.append(ms.value)
         alloc_after = lib.sbz_ctx_alloc_count(c0)
-        assert alloc_after == alloc_before, f"hot-path allocs: {alloc_before} -> {alloc_after}"
+        assert alloc_after == alloc_before, "hot-path allocs: {} -> {}".format(alloc_before, alloc_after)
         h_med = sorted(host_ms_list)[len(host_ms_list) // 2]
         d_med = sorted(dev_ms_list)[len(dev_ms_list) // 2]
         cname = "lz4" if codec == SBZ_CODEC_LZ4 else "zstd"
-        print(f"non-blocking {cname} (16 frames): host {h_med:.3f} ms, device {d_med:.3f} ms "
-              f"({100.0 * h_med / d_med:.1f}%), allocs={alloc_after - alloc_before}")
-        assert h_med < 0.25 * d_med, f"{cname}: host {h_med:.3f} ms >= 25% of device {d_med:.3f} ms"
+        print("non-blocking {} (16 frames): host {:.3f} ms, device {:.3f} ms "
+              "({:.1f}%), allocs={}".format(cname, h_med, d_med,
+                                            100.0 * h_med / d_med, alloc_after - alloc_before))
+        assert h_med < 0.25 * d_med, "{}: host {:.3f} ms >= 25% of device {:.3f} ms".format(
+            cname, h_med, d_med)
         cu.cuEventDestroy_v2(ev0)
         cu.cuEventDestroy_v2(ev1)
         cu.cuMemFree_v2(d_tsrc)
@@ -573,7 +579,7 @@ def main():
 
     assert compared > 0
     test_encode_api(lib, cu)
-    print(f"PASS: {compared} B compared, 0 failed")
+    print("PASS: {} B compared, 0 failed".format(compared))
     return 0
 
 
@@ -600,7 +606,7 @@ def test_encode_api(lib, cu):
         assert lib.sbz_bshuf_encode_device(ctx, SBZ_CODEC_ZSTD, 2, 8192, 1, 16, 256 * 1024 * 1024, 1, 1 << 32, 0, None) == SBZ_ERR_LIMIT
 
         # CF-04c: 5 queued encodes without wait(), then one wait()
-        rng = np.random.default_rng(1901)
+        rng = default_rng(1901)
         fb = 32768
         blk = 8192
         cap = lib.sbz_bshuf_encode_bound(2, blk, 1, fb)
@@ -630,7 +636,7 @@ def test_encode_api(lib, cu):
                 ) == SBZ_OK
                 assert lib.sbz_ctx_wait(ctx) == SBZ_OK
                 got = d_to_bytes(cu, d_dec, fb)
-                assert got == frames[i].tobytes(), f"5-queued encode frame {i} mismatch"
+                assert got == frames[i].tobytes(), "5-queued encode frame {} mismatch".format(i)
 
             # CF-06.7: encode_device + decode_device + single sbz_ctx_wait()
             assert lib.sbz_bshuf_encode_device(
@@ -654,7 +660,7 @@ def test_encode_api(lib, cu):
                 ctx, 99, ct.byref(g), d_dsts[1], ct.byref(sp0), 1, d_dec, 0, fb, 0, None
             ) == SBZ_ERR_ARGS
             err_msg = lib.sbz_ctx_error(ctx).decode()
-            assert "unknown codec" in err_msg, f"unexpected error msg: {err_msg!r}"
+            assert "unknown codec" in err_msg, "unexpected error msg: {!r}".format(err_msg)
         finally:
             for p in d_srcs + d_dsts + d_offs + [d_dec]:
                 cu.cuMemFree_v2(p)
@@ -663,12 +669,12 @@ def test_encode_api(lib, cu):
         lib.sbz_ctx_destroy(ctx)
 
     import platform
-    import subprocess
-    subprocess.run(["make", "-s", "build/fuzz_encode"], cwd=ROOT, check=True)
+    run(["make", "-s", "build/fuzz_encode"], cwd=ROOT, check=True)
     fuzz_bin = os.path.join(ROOT, "build", "fuzz_encode")
     fuzz_cmd = ["setarch", platform.machine(), "-R", fuzz_bin]
-    r = subprocess.run(fuzz_cmd, cwd=ROOT, timeout=60, capture_output=True, text=True)
-    assert r.returncode == 0, f"fuzz_encode failed (rc={r.returncode}):\n{r.stdout}\n{r.stderr}"
+    r = run(fuzz_cmd, cwd=ROOT, timeout=60, capture=True, text=True)
+    assert r.returncode == 0, "fuzz_encode failed (rc={}):\n{}\n{}".format(
+        r.returncode, r.stdout, r.stderr)
     print(r.stdout.strip())
 
 

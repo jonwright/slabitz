@@ -8,6 +8,9 @@ their output. sbz_dctx_create_cuda must succeed for a directory with the same ID
 and fail, with a message, for a directory with another ID or none (a stale
 kernel set once loaded silently and crashed on a changed argument list).
 """
+
+from __future__ import print_function, division
+
 import ctypes as ct
 import os
 import re
@@ -37,13 +40,11 @@ def main():
     m = re.search(r'#define SBZ_KERNELS_ID "([0-9a-f]{16})"', hdr)
     want = m.group(1) if m else None
     have = open(os.path.join(BUILD, "sbz_kernels.id")).read().strip()
-    bad = 0
-    checks = 0
+    stat = {"bad": 0, "checks": 0}
 
     def check(name, ok, detail=""):
-        nonlocal bad, checks
-        checks += 1
-        bad += not ok
+        stat["checks"] += 1
+        stat["bad"] += not ok
         print("%s %s%s" % ("ok  " if ok else "FAIL", name, (": " + detail) if detail else ""))
 
     check("header id == build/sbz_kernels.id", want is not None and want == have,
@@ -78,8 +79,9 @@ def main():
     finally:
         shutil.rmtree(t, ignore_errors=True)
 
-    print("%s: %d checks, %d failed" % ("PASS" if checks and not bad else "FAIL", checks, bad))
-    return 1 if bad or not checks else 0
+    print("%s: %d checks, %d failed" % ("PASS" if stat["checks"] and not stat["bad"] else "FAIL",
+                                        stat["checks"], stat["bad"]))
+    return 1 if stat["bad"] or not stat["checks"] else 0
 
 
 if __name__ == "__main__":

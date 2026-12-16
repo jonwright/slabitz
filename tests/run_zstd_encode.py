@@ -6,9 +6,12 @@ Usage:
   python3 tests/run_zstd_encode.py --fast     # small subset (for compute-sanitizer)
   python3 tests/run_zstd_encode.py --bench    # 16-frame throughput vs pac-zstd CPU
 """
+from __future__ import print_function, division
+
 import argparse
-import concurrent.futures
 import ctypes as ct
+import multiprocessing
+import multiprocessing.pool
 import os
 import struct
 import subprocess
@@ -23,6 +26,8 @@ import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "tools"))
+sys.path.insert(0, os.path.join(ROOT, "tests"))
+from py23 import perf_counter, default_rng, as_bytes, run  # noqa: E402
 import pac_ref  # noqa: E402
 
 LIB = os.path.join(ROOT, "build", "libslabitz.so")
@@ -114,7 +119,7 @@ class PrimaryCuda:
         buf = (ct.c_uint8 * nbytes)()
         rc = self.dtoh_fn(buf, ptr, nbytes)
         assert rc == 0, "cuMemcpyDtoH_v2 failed: %d" % rc
-        return bytes(buf)
+        return as_bytes(buf)
 
 
 def load_sbz():
@@ -167,8 +172,8 @@ def decode_hdf5plugin(chunk_bytes, shape, dtype):
         with h5py.File(path, "w") as f:
             ds = f.create_dataset(
                 "d", shape=shape, dtype=dtype, chunks=shape,
-                **hdf5plugin.Bitshuffle(nelems=0, cname="zstd"),
-            )
+                **hdf5plugin.Bitshuffle(nelems=0, cname="zstd"))
+
             ds.id.write_direct_chunk((0,) * len(shape), chunk_bytes)
         with h5py.File(path, "r") as f:
             return f["d"][:]
@@ -302,7 +307,7 @@ def run_tests(fast=False):
             for blk in blks:
                 cases.append(("%s_b%d" % (label, blk), arr, blk, True))
 
-        rng = np.random.default_rng(20261129)
+        rng = default_rng(20261129)
         dtypes = (np.uint16, np.uint32) if fast else (np.uint8, np.uint16, np.uint32, np.uint64)
         blks = (8192,) if fast else (8192, 253952)
         for dt in dtypes:
@@ -329,7 +334,7 @@ def run_tests(fast=False):
             # Fill planes 1.. with alternating 4-byte match from -plane and 1-byte random literal
             for pos in range(plane, blk - 4, 5):
                 t[pos : pos + 4] = t[pos - plane : pos - plane + 4]
-            raw = np.frombuffer(bytes(t), dtype=dt)
+            raw = np.frombuffer(bytes(bytearray(t)), dtype=dt)
             return bitshuffle.bitunshuffle(raw, blk // e)
 
         for dt, blk in ((np.uint16, 8192), (np.uint32, 57344)) + (() if fast else ((np.uint32, 253952),)):
@@ -400,12 +405,12 @@ def run_tests(fast=False):
             kpath = fatbin_path if os.path.isfile(fatbin_path) else cubin_path
             assert os.path.isfile(kpath), "Missing ZstdEncodeBlocks kernel at %s" % kpath
 
-            rng_e = np.random.default_rng(131072)
+            rng_e = default_rng(131072)
             t = bytearray(rng_e.integers(0, 256, size=131072, dtype=np.uint8).tobytes())
             # Single 9-byte match (pos=8, off=8, ml=9) -> litCount=131063, nbSeq=1:
             # Raw lits (3 + 131063 = 131066 B) + nbSeq=1 (1B) + modes (1B) + 3x RLE (3B) + 1B bitstream = 131072 B.
             t[8:17] = t[0:9]
-            t_bytes = bytes(t)
+            t_bytes = bytes(bytearray(t))
             raw_u8 = bitshuffle.bitunshuffle(np.frombuffer(t_bytes, dtype=np.uint8), 131072)
 
             meta_bytes = struct.pack("<8I", 0, 0, 131072, 131072, 2, 131063, 1, 0)
@@ -511,7 +516,7 @@ def run_tests(fast=False):
             write_pacc_corpus(cpath, corpus_records)
             for vname, tool in (("check_rfc", CHECK_RFC), ("zstd-1.5.2", VERIFY_152), ("Go", VERIFY_GO)):
                 if os.path.isfile(tool):
-                    res = subprocess.run([tool, cpath], capture_output=True, text=True)
+                    res = run([tool, cpath], capture=True, text=True)
                     assert res.returncode == 0, "%s failed:\n%s\n%s" % (tool, res.stdout, res.stderr)
                     ran_validators.append(vname)
                 elif not skip_ext:
@@ -573,7 +578,7 @@ def run_bench():
     ctx = lib.sbz_ctx_create(0, KDIR.encode(), err, len(err))
     assert ctx, "sbz_ctx_create failed: %s" % err.value.decode()
     ex = os.environ.get("SLABITZ_EXAMPLES", "")
-    ncpu = os.cpu_count() or 4
+    ncpu = multiprocessing.cpu_count() or 4
     nframes = 16
     blk = 253952
     tls = threading.local()
@@ -643,9 +648,9 @@ def run_bench():
             one_gpu()
             gpu_times = []
             for _ in range(7):
-                t0 = time.perf_counter()
+                t0 = perf_counter()
                 one_gpu()
-                gpu_times.append(time.perf_counter() - t0)
+                gpu_times.append(perf_counter() - t0)
             gpu_med = sorted(gpu_times)[len(gpu_times) // 2]
 
             cu.free(d_src)
@@ -657,20 +662,24 @@ def run_bench():
             buf1 = np.empty(cap1, dtype=np.uint8)
             t1_list = []
             for _ in range(3):
-                t0 = time.perf_counter()
+                t0 = perf_counter()
                 for _ in range(nframes):
                     assert pac.pac_compress_chunk(enc1, buf1.ctypes.data, cap1, arr.ctypes.data, frame_bytes, elem, blk) > 0
-                t1_list.append(time.perf_counter() - t0)
+                t1_list.append(perf_counter() - t0)
             pac.pac_free(enc1)
             pac1_med = sorted(t1_list)[len(t1_list) // 2]
 
-            with concurrent.futures.ThreadPoolExecutor(max_workers=ncpu) as pool:
+            pool = multiprocessing.pool.ThreadPool(ncpu)
+            try:
                 list(pool.map(lambda _: pac_one(arr, elem), range(ncpu)))
                 tn_list = []
                 for _ in range(3):
-                    t0 = time.perf_counter()
+                    t0 = perf_counter()
                     list(pool.map(lambda _: pac_one(arr, elem), range(nframes)))
-                    tn_list.append(time.perf_counter() - t0)
+                    tn_list.append(perf_counter() - t0)
+            finally:
+                pool.close()
+                pool.join()
             pacn_med = sorted(tn_list)[len(tn_list) // 2]
 
             print(

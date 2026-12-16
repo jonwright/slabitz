@@ -85,7 +85,7 @@ for entry in $SCRIPTS; do
         args=("$c")
     fi
     t0=$SECONDS
-    env $(echo "$envs" | tr ',' ' ') timeout 300 python3 "tests/$s.py" "${args[@]}" > "$logf" 2>&1
+    env $(echo "$envs" | tr ',' ' ') timeout 300 ${SBZ_PYTHON:-python3} "tests/$s.py" "${args[@]}" > "$logf" 2>&1
     rc=$?
     cmp="$(grep -E '^compared [0-9]+ ' "$logf" | tail -1)"
     n="$(echo "$cmp" | awk '{print $2}')"

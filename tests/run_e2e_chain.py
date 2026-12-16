@@ -9,6 +9,8 @@ byte offsets). Compares the result to the original payload (== libzstd).
 Usage: run_e2e_chain.py
 Env: E2E_N / E2E_SEED / DSQ_MULTI select the payload.
 """
+from __future__ import print_function, division
+
 import os
 import random
 import sys
@@ -42,11 +44,11 @@ def make_payload(n=541, seed=1):
         word = b"THE_QUICK_BROWN_FOX_"
         parts = []
         for i in range(random.randint(3, 8)):
-            parts.append(bytes(random.randrange(0, 256) for _ in range(random.randint(200, 900))))
-            parts.append(word + bytes([i]))
+            parts.append(bytes(bytearray(random.randrange(0, 256) for _ in range(random.randint(200, 900)))))
+            parts.append(word + bytes(bytearray([i])))
         return b"".join(parts)
     random.seed(seed)
-    return (b"hello world " * 20 + b"\n" + bytes(random.randrange(32, 127) for _ in range(n - 200)))[:n]
+    return (b"hello world " * 20 + b"\n" + bytes(bytearray(random.randrange(32, 127) for _ in range(n - 200))))[:n]
 
 
 def decode_literals(block, r, acc):
@@ -110,7 +112,7 @@ def execute(literals, llen, mlen, offs, out_len):
             out[op + k] = out[src + k]
         op += m
     out[op:op + len(literals) - lp] = literals[lp:len(literals)]
-    return bytes(out)
+    return bytes(bytearray(out))
 
 
 def main():
@@ -123,7 +125,7 @@ def main():
     r = cpu_ref_pcb.parse_compressed_block(block, n)
     acc = r["fse_info"][256] >> 8
     literals = decode_literals(block, r, acc)
-    print(f"block={n} B literals={len(literals)}")
+    print("block=%d B literals=%d" % (n, len(literals)))
 
     block_pad, src_offs, src_size, fse, sl, so, sm, al, ao, am = decode_sequences(block, r)
     flat = run_oracle(comp, expected=payload)["SEQ"][0]
@@ -132,18 +134,18 @@ def main():
         block_pad, src_offs, src_size, fse, sl, so, sm, al, ao, am, 0, num_seqs)
     offs = cpu_ref_fso.finalise_sequence_offsets(
         folded, num_seqs, 1, [0], [0], [1], 1, [0], [fo1], [fo2], [fo3])
-    print(f"seqs={num_seqs}")
+    print("seqs=%d" % num_seqs)
 
     output = execute(literals, ll, ml, offs, len(payload))
     ok = output == payload
-    print(f"{'PASS' if ok else 'FAIL'}: end-to-end decode ({len(output)} bytes, "
-          f"{'match' if ok else 'mismatch'} libzstd)")
+    print("%s: end-to-end decode (%d bytes, %s libzstd)"
+          % ("PASS" if ok else "FAIL", len(output), "match" if ok else "mismatch"))
     if not ok:
         for i in range(min(len(output), len(payload))):
             if output[i] != payload[i]:
-                print(f"  first diff at {i}: got={output[i]} want={payload[i]}")
+                print("  first diff at %d: got=%d want=%d" % (i, output[i], payload[i]))
                 break
-        print(f"  lens out={len(output)} payload={len(payload)}")
+        print("  lens out=%d payload=%d" % (len(output), len(payload)))
     print("compared %d bytes" % (len(output) if ok else 0))
     return 0 if ok and len(output) > 0 else 1
 

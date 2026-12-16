@@ -9,12 +9,18 @@ cell's per-round median, then "iqr" = the median within-round IQR and "spread" =
 the round medians (run-to-run, separate processes, same GPU). --ratio adds the last column over
 the first, with the run-to-run spread of both added in quadrature as its uncertainty.
 """
+from __future__ import print_function, division
+
 import argparse
 import glob
 import json
 import os
 import re
-import statistics as st
+
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tests"))
+from py23 import median  # noqa: E402
 
 
 def load(d, tag):
@@ -75,8 +81,8 @@ def main():
                 meds.append(None)
                 spreads.append(None)
                 continue
-            m = st.median(v[0] for v in vs)
-            q = st.median(v[1] for v in vs)
+            m = median(v[0] for v in vs)
+            q = median(v[1] for v in vs)
             sp = max(v[0] for v in vs) - min(v[0] for v in vs)
             meds.append(m)
             spreads.append(sp)

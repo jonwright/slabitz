@@ -22,6 +22,8 @@ Each GPU case runs in a subprocess under a timeout, as the other tests do.
 
 Usage: python3 tests/run_bslz4_chain.py
 """
+from __future__ import print_function, division
+
 import ctypes as ct
 import math
 import os
@@ -30,6 +32,8 @@ import subprocess
 import sys
 import tempfile
 import time
+
+from py23 import run, TimeoutExpired, temp_dir, as_bytes, monotonic, default_rng
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LIB = os.path.join(ROOT, "build", "libslabitz.so")
@@ -93,7 +97,7 @@ def decode(lib, dc, raw_chunks, elem_size):
 def gen_data(kind, dt, n, seed):
     """A data array exercising a different LZ4 regime for `kind`."""
     import numpy as np
-    rng = np.random.default_rng(seed)
+    rng = default_rng(seed)
     if kind == "zeros":
         return np.zeros(n, dtype=dt)
     if kind == "rand":
@@ -142,7 +146,7 @@ def make_h5(specs, dirpath):
             raw = []
             for i in range(nch):
                 _, chunk = ds.id.read_direct_chunk((i,))
-                raw.append(bytes(chunk))
+                raw.append(as_bytes(chunk))
             out.append((name, dt, raw, ds[()].tobytes(), csz, n))
     return out
 
@@ -182,7 +186,7 @@ def run_one(name):
     if spec is None:
         print("FAIL %s: unknown spec" % name)
         return 1
-    with tempfile.TemporaryDirectory(dir=os.path.join(ROOT, "build")) as td:
+    with temp_dir(dir=os.path.join(ROOT, "build")) as td:
         (entry,) = make_h5([spec], td)
         _, dt, raw, ref, csz, n = entry
         e = np.dtype(dt).itemsize
@@ -214,7 +218,7 @@ def run_multi(name):
         print("FAIL %s: unknown multi spec" % name)
         return 1
     _, specs, dtype, seed, kind = MULTI
-    with tempfile.TemporaryDirectory(dir=os.path.join(ROOT, "build")) as td:
+    with temp_dir(dir=os.path.join(ROOT, "build")) as td:
         entries = make_h5([("%s-%d" % (name, i), dtype, s, nel, 0, seed + i, kind)
                            for i, (s, nel) in enumerate(specs[0])], td)
         e = np.dtype(dtype).itemsize
@@ -261,8 +265,8 @@ def eligible_full(rawd, e):
     <= 8192. Used to assert the fused kernel is actually used on the =1 run."""
     if len(rawd) < 12:
         return False
-    total = int.from_bytes(rawd[0:8], "big")
-    block_bytes = int.from_bytes(rawd[8:12], "big")
+    total = struct.unpack(">Q", rawd[0:8])[0]
+    block_bytes = struct.unpack(">I", rawd[8:12])[0]
     if e not in (1, 2, 4) or block_bytes == 0 or block_bytes % e:
         return False
     bo = block_bytes // e
@@ -281,7 +285,7 @@ def run_both(name):
     if spec is None:
         print("FAIL %s: unknown spec" % name)
         return 1
-    with tempfile.TemporaryDirectory(dir=os.path.join(ROOT, "build")) as td:
+    with temp_dir(dir=os.path.join(ROOT, "build")) as td:
         (entry,) = make_h5([spec], td)
         _, dt, raw, ref, csz, n = entry
         e = np.dtype(dt).itemsize
@@ -322,7 +326,7 @@ def run_both_multi(name):
         print("FAIL %s: unknown multi spec" % name)
         return 1
     _, specs, dtype, seed, kind = MULTIS[name]
-    with tempfile.TemporaryDirectory(dir=os.path.join(ROOT, "build")) as td:
+    with temp_dir(dir=os.path.join(ROOT, "build")) as td:
         entries = make_h5([("%s-%d" % (name, i), dtype, s, nel, 0, seed + i, kind)
                            for i, (s, nel) in enumerate(specs[0])], td)
         e = np.dtype(dtype).itemsize
@@ -363,8 +367,8 @@ def run_both_multi(name):
 
 def run_both_corrupt(case):
     """A corrupt LZ4 block inside an eligible (fused-path) block: SBZ_ERR_CORRUPT, no hang."""
-    payloads = {"offset0f": bytes([0x40, 0x41, 0x42, 0x43, 0x44, 0x00, 0x00]),
-                "shortf": bytes([0x20, 0x41, 0x42])}
+    payloads = {"offset0f": bytes(bytearray([0x40, 0x41, 0x42, 0x43, 0x44, 0x00, 0x00])),
+                "shortf": bytes(bytearray([0x20, 0x41, 0x42]))}
     if case not in payloads:
         print("FAIL corrupt %s: unknown case" % case)
         return 1
@@ -400,7 +404,7 @@ def run_async(name):
     if name != "two-ctx":
         print("FAIL async %s: unknown case" % name)
         return 1
-    with tempfile.TemporaryDirectory(dir=os.path.join(ROOT, "build")) as td:
+    with temp_dir(dir=os.path.join(ROOT, "build")) as td:
         inputs = []
         for spec in (MULTI, MULTI_MANY):
             mname, specs, dtype, seed, kind = spec
@@ -460,7 +464,7 @@ def run_async(name):
                         bad += 1
                     compared += len(want)
             # corrupt chunk: queued fine, reported by the wait, context usable after
-            data = make_chunk(32, 32, 1, [bytes([0x40, 0x41, 0x42, 0x43, 0x44, 0x00, 0x00])])
+            data = make_chunk(32, 32, 1, [bytes(bytearray([0x40, 0x41, 0x42, 0x43, 0x44, 0x00, 0x00]))])
             arr = (Span * 1)(Span(0, len(data)))
             rc1 = lib.sbz_dctx_bslz4_decompress_async(dcs[1], data, len(data), arr, 1, 1)
             rc2 = lib.sbz_dctx_wait(dcs[1])
@@ -508,8 +512,8 @@ def run_h5_both(path, frames):
         raw = []
         for i in range(min(nframes, nchunks)):
             _, chunk = ds.id.read_direct_chunk(tuple([i] + [0] * (ds.ndim - 1)))
-            raw.append(bytes(chunk))
-        nout = sum(int.from_bytes(r[0:8], "big") for r in raw)
+            raw.append(as_bytes(chunk))
+        nout = sum(struct.unpack(">Q", r[0:8])[0] for r in raw)
         want = ds[0:nframes].reshape(-1).tobytes()[:nout]
     lib = load()
     err = ct.create_string_buffer(512)
@@ -548,34 +552,34 @@ def make_chunk(total_elements, block_bytes, elem_size, payloads, tail=b""):
         out += struct.pack(">I", len(p))
         out += p
     out += tail
-    return bytes(out)
+    return bytes(bytearray(out))
 
 
 def run_corrupt(case):
     import numpy as np
     if case in ("trunc", "fsize"):
         spec = next(s for s in SPECS if s[0] == "u16-default")
-        with tempfile.TemporaryDirectory(dir=os.path.join(ROOT, "build")) as td:
+        with temp_dir(dir=os.path.join(ROOT, "build")) as td:
             (entry,) = make_h5([spec], td)
             _, dt, raw, ref, csz, n = entry
             e = np.dtype(dt).itemsize
             chunk = bytearray(raw[0])
             if case == "trunc":
-                data = bytes(chunk[:-5])
+                data = bytes(bytearray(chunk[:-5]))
             else:  # fsize: the first block-size record (u32 BE at byte 12) is huge
                 chunk[12] ^= 0xFF
-                data = bytes(chunk)
+                data = bytes(bytearray(chunk))
             return corrupt_case(case, data, e)
     # hand-crafted corrupt LZ4 blocks, all in one 8-element (e=1) full block. The
     # container is valid (the walk passes); only the LZ4 payload is corrupt.
     if case == "offset0":
-        payload = bytes([0x40, 0x41, 0x42, 0x43, 0x44, 0x00, 0x00])
+        payload = bytes(bytearray([0x40, 0x41, 0x42, 0x43, 0x44, 0x00, 0x00]))
     elif case == "offsetstart":
-        payload = bytes([0x40, 0x41, 0x42, 0x43, 0x44, 0x05, 0x00])
+        payload = bytes(bytearray([0x40, 0x41, 0x42, 0x43, 0x44, 0x05, 0x00]))
     elif case == "matchover":
-        payload = bytes([0x26, 0x41, 0x42, 0x01, 0x00])
+        payload = bytes(bytearray([0x26, 0x41, 0x42, 0x01, 0x00]))
     elif case == "decodeshort":
-        payload = bytes([0x20, 0x41, 0x42])
+        payload = bytes(bytearray([0x20, 0x41, 0x42]))
     else:
         print("FAIL corrupt %s: unknown case" % case)
         return 1
@@ -630,8 +634,8 @@ def run_h5(path, frames):
         raw = []
         for i in range(min(nframes, nchunks)):
             _, chunk = ds.id.read_direct_chunk(tuple([i] + [0] * (ds.ndim - 1)))
-            raw.append(bytes(chunk))
-        nout = sum(int.from_bytes(r[0:8], "big") for r in raw)
+            raw.append(as_bytes(chunk))
+        nout = sum(struct.unpack(">Q", r[0:8])[0] for r in raw)
         want = ds[0:nframes].reshape(-1).tobytes()[:nout]
         lib = load()
         err = ct.create_string_buffer(512)
@@ -647,9 +651,9 @@ def run_h5(path, frames):
             if not buf_eq(read_buf(lib, dc, "BshufOutput"), want):
                 print("FAIL h5 %s: mismatch in first %d chunks" % (path, len(raw)))
                 return 1
-            t0 = time.monotonic()
+            t0 = monotonic()
             rc = decode(lib, dc, raw, e)
-            dt = time.monotonic() - t0
+            dt = monotonic() - t0
             if rc != 0:
                 print("FAIL h5 %s: timed rc=%d: %s" % (path, rc, lib.sbz_dctx_error(dc).decode()))
                 return 1
@@ -668,7 +672,7 @@ def main():
         frames = 4
         if len(argv) >= 4 and argv[2] == "--frames":
             frames = int(argv[3])
-        subprocess.run(["make", "-s", "-C", ROOT], check=True)
+        run(["make", "-s", "-C", ROOT], check=True)
         return run_h5(path, frames)
     if len(argv) == 2 and argv[0] == "--one":
         return run_one(argv[1])
@@ -686,40 +690,40 @@ def main():
         return run_both_corrupt(argv[1])
     if len(argv) >= 3 and argv[0] == "--h5-both":
         return run_h5_both(argv[1], int(argv[2]))
-    subprocess.run(["make", "-s", "-C", ROOT], check=True)
+    run(["make", "-s", "-C", ROOT], check=True)
     bad = 0
-    for name, *_ in SPECS:
+    for name, _ in ((s[0], s[1:]) for s in SPECS):
         try:
-            r = subprocess.run([sys.executable, __file__, "--both", name], timeout=TIMEOUT)
+            r = run([sys.executable, __file__, "--both", name], timeout=TIMEOUT)
             bad += r.returncode != 0
-        except subprocess.TimeoutExpired:
+        except TimeoutExpired:
             print("FAIL %s: timeout (%ds) -- GPU hang?" % (name, TIMEOUT))
             bad += 1
     for mname in MULTIS:
         try:
-            r = subprocess.run([sys.executable, __file__, "--both-multi", mname], timeout=TIMEOUT)
+            r = run([sys.executable, __file__, "--both-multi", mname], timeout=TIMEOUT)
             bad += r.returncode != 0
-        except subprocess.TimeoutExpired:
+        except TimeoutExpired:
             print("FAIL %s: timeout (%ds) -- GPU hang?" % (mname, TIMEOUT))
             bad += 1
     for case in ("trunc", "fsize", "offset0", "offsetstart", "matchover", "decodeshort"):
         try:
-            r = subprocess.run([sys.executable, __file__, "--corrupt", case], timeout=TIMEOUT)
+            r = run([sys.executable, __file__, "--corrupt", case], timeout=TIMEOUT)
             bad += r.returncode != 0
-        except subprocess.TimeoutExpired:
+        except TimeoutExpired:
             print("FAIL corrupt %s: timeout (%ds) -- GPU hang?" % (case, TIMEOUT))
             bad += 1
     for case in ("offset0f", "shortf"):
         try:
-            r = subprocess.run([sys.executable, __file__, "--both-corrupt", case], timeout=TIMEOUT)
+            r = run([sys.executable, __file__, "--both-corrupt", case], timeout=TIMEOUT)
             bad += r.returncode != 0
-        except subprocess.TimeoutExpired:
+        except TimeoutExpired:
             print("FAIL corrupt %s: timeout (%ds) -- GPU hang?" % (case, TIMEOUT))
             bad += 1
     try:
-        r = subprocess.run([sys.executable, __file__, "--async", "two-ctx"], timeout=TIMEOUT)
+        r = run([sys.executable, __file__, "--async", "two-ctx"], timeout=TIMEOUT)
         bad += r.returncode != 0
-    except subprocess.TimeoutExpired:
+    except TimeoutExpired:
         print("FAIL async two-ctx: timeout (%ds) -- GPU hang?" % TIMEOUT)
         bad += 1
     examples = os.environ.get("SLABITZ_EXAMPLES") or os.path.join(ROOT, "workspace", "examples")
@@ -732,9 +736,9 @@ def main():
             bad += data_required(path)  # T02: REQUIRE_DATA turns the skip into a failure
     for path in paths:
         try:
-            r = subprocess.run([sys.executable, __file__, "--h5-both", path, "32"], timeout=TIMEOUT)
+            r = run([sys.executable, __file__, "--h5-both", path, "32"], timeout=TIMEOUT)
             bad += r.returncode != 0
-        except subprocess.TimeoutExpired:
+        except TimeoutExpired:
             print("FAIL h5-both %s: timeout (%ds) -- GPU hang?" % (path, TIMEOUT))
             bad += 1
     print("%s: %d case(s) failed" % ("FAIL" if bad else "PASS", bad))

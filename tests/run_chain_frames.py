@@ -14,6 +14,8 @@ SBZ_ERR_CORRUPT / SBZ_ERR_ARGS, not a crash or a hang.
 
 Usage:  python3 tests/run_chain_frames.py      (builds with `make` first)
 """
+from __future__ import print_function, division
+
 import ctypes as ct
 import os
 import struct
@@ -22,6 +24,8 @@ import sys
 import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+from py23 import run, TimeoutExpired, temp_dir, as_bytes, default_rng  # noqa: E402
+
 LIB = os.path.join(ROOT, "build", "libslabitz.so")
 KDIR = os.environ.get("SLABITZ_KERNEL_DIR", os.path.join(ROOT, "build"))  # e.g. build/sm_35
 TIMEOUT = 120
@@ -69,7 +73,7 @@ def make_chunks():
     import hdf5plugin
     import numpy as np
 
-    rng = np.random.default_rng(7)
+    rng = default_rng(7)
     specs = [  # name, dtype, n elements, nelems per block (0 = bitshuffle default)
         ("u16-default", np.uint16, 300000, 0),
         ("u32-default", np.uint32, 200003, 0),        # S % 8 != 0 -> raw tail
@@ -77,7 +81,7 @@ def make_chunks():
         ("u8-248k-odd", np.uint8, 600011, 248 * 1024),  # last block S%B%32 != 0
         ("u32-248k", np.uint32, 150000, 248 * 1024 // 4),
     ]
-    with tempfile.TemporaryDirectory(dir=os.path.join(ROOT, "build")) as td:
+    with temp_dir(dir=os.path.join(ROOT, "build")) as td:
         fn = os.path.join(td, "c.h5")
         with h5py.File(fn, "w") as f:
             for name, dt, n, nel in specs:
@@ -88,7 +92,7 @@ def make_chunks():
         with h5py.File(fn, "r") as f:
             for name, dt, n, nel in specs:
                 _, chunk = f[name].id.read_direct_chunk((0,))
-                yield name, bytes(chunk), np.dtype(dt).itemsize
+                yield name, as_bytes(chunk), np.dtype(dt).itemsize
 
 
 def read_buf(lib, dc, name):
@@ -146,13 +150,13 @@ def run_one(name):
 def main():
     if len(sys.argv) == 3 and sys.argv[1] == "--one":
         return run_one(sys.argv[2])
-    subprocess.run(["make", "-s", "-C", ROOT], check=True)
+    run(["make", "-s", "-C", ROOT], check=True)
     bad = 0
     for name, _, _ in make_chunks():
         try:
-            r = subprocess.run([sys.executable, __file__, "--one", name], timeout=TIMEOUT)
+            r = run([sys.executable, __file__, "--one", name], timeout=TIMEOUT)
             bad += r.returncode != 0
-        except subprocess.TimeoutExpired:
+        except TimeoutExpired:
             print("FAIL %s: timeout (%ds) -- GPU hang?" % (name, TIMEOUT))
             bad += 1
     print("%s: %d case(s) failed" % ("FAIL" if bad else "PASS", bad))

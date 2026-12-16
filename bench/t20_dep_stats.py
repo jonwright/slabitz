@@ -15,6 +15,8 @@ Measures:
   4. Approach 3: sequence-range chunking across workgroups (C = 256, 512, 1024)
   5. Resolved match offset histogram
 """
+from __future__ import print_function, division
+
 import argparse
 import glob
 import json
@@ -30,6 +32,7 @@ sys.path.insert(0, os.path.join(ROOT, "tests"))
 
 from tools.edu_oracle import run_oracle  # noqa: E402
 import run_features as rf  # noqa: E402
+from py23 import from_le  # noqa: E402
 
 ZSTD_MAGIC = 0xFD2FB528
 SKIP_BASE = 0x184D2A50
@@ -65,7 +68,7 @@ def parse_lit_size(blk_bytes):
         v = h0 | (blk_bytes[1] << 8) | (blk_bytes[2] << 16) | (blk_bytes[3] << 24)
         return (v >> 4) & 0x3FFF
     # sf == 3
-    v = int.from_bytes(blk_bytes[:5], "little")
+    v = from_le(blk_bytes[:5])
     return (v >> 4) & 0x3FFFF
 
 
@@ -75,7 +78,7 @@ def split_blocks(frame_bytes):
     pos = info["header_end"]
     out = []
     while True:
-        bh = int.from_bytes(frame_bytes[pos:pos + 3], "little")
+        bh = from_le(frame_bytes[pos:pos + 3])
         last = bh & 1
         btype = (bh >> 1) & 3
         bsize = (bh >> 3) & 0x3FFFFF
@@ -268,7 +271,8 @@ class Stats:
                         continue
                     cbeg = sub[0][0] - sub[0][4]  # seq_dst_beg of first seq
                     cend = sub[-1][1]
-                    cmin_src = min((r[2] for r in sub if r[5] > 0), default=cbeg)
+                    _srcs = [r[2] for r in sub if r[5] > 0]
+                    cmin_src = min(_srcs) if _srcs else cbeg
                     if cmin_src >= cbeg:
                         cw = 0
                         cst["wave0"] += 1

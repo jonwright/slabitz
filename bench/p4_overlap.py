@@ -21,8 +21,11 @@ Timing starts after every thread is warm (barrier), and counts calls/second.
 Time only on an idle GPU (check nvidia-smi; on the shared L40S node use a Slurm
 GPU job). Results 2026-11-20: docs/archive/p4_readback_audit.md, section 5.
 """
+from __future__ import print_function, division
+
 import ctypes as ct
 import os
+import numbers
 import sys
 import threading
 import time
@@ -30,6 +33,7 @@ import time
 ROOT = os.environ["GZROOT"]
 sys.path.insert(0, os.path.join(ROOT, "tests"))
 from run_bslz4_chain import load, find_chunked, Span  # noqa: E402
+from py23 import perf_counter, Barrier  # noqa: E402
 import h5py, hdf5plugin  # noqa: E402,F401
 
 path = sys.argv[1]
@@ -40,7 +44,7 @@ KDIR = os.environ["SLABITZ_KERNEL_DIR"].encode()
 with h5py.File(path, "r") as f:
     ds = find_chunked(f)
     e = ds.dtype.itemsize
-    raw = [bytes(ds.id.read_direct_chunk((i, 0, 0))[1]) for i in range(BATCH)]
+    raw = [ds.id.read_direct_chunk((i, 0, 0))[1] for i in range(BATCH)]
     fb = ds.shape[1] * ds.shape[2] * e
 src = b"".join(raw)
 offs = [0]
@@ -94,27 +98,27 @@ def async_mode(pinned, nctx=2):
             b = ct.create_string_buffer(src, len(src))
             bufs.append(ct.addressof(b))
             bufs.append(b)  # keep alive
-    ptrs = [b for b in bufs if isinstance(b, int)]
+    ptrs = [b for b in bufs if isinstance(b, numbers.Integral)]
 
     tgo = [0.0]
     twait = [0.0]
 
     def go(k):
-        t = time.perf_counter()
+        t = perf_counter()
         assert afn(dcs[k], ptrs[k], len(src), spans, BATCH, e) == 0
-        tgo[0] += time.perf_counter() - t
+        tgo[0] += perf_counter() - t
 
     def wait(k):
-        t = time.perf_counter()
+        t = perf_counter()
         rc = lib.sbz_dctx_wait(dcs[k])
-        twait[0] += time.perf_counter() - t
+        twait[0] += perf_counter() - t
         assert rc == 0, lib.sbz_dctx_error(dcs[k])
 
     for k in range(nctx):  # warm up
         go(k)
         wait(k)
     tgo[0] = twait[0] = 0.0
-    t0 = time.perf_counter()
+    t0 = perf_counter()
     for i in range(CALLS):
         k = i % nctx
         if i >= nctx:
@@ -122,7 +126,7 @@ def async_mode(pinned, nctx=2):
         go(k)
     for k in range(nctx):
         wait((CALLS + k) % nctx)
-    dt = time.perf_counter() - t0
+    dt = perf_counter() - t0
     for dc in dcs:
         lib.sbz_dctx_destroy(dc)
     if pinned:
@@ -166,7 +170,7 @@ def device_mode():
     for k in (0, 1):
         go(k)
         wait(k)
-    t0 = time.perf_counter()
+    t0 = perf_counter()
     for i in range(CALLS):
         k = i % 2
         if i >= 2:
@@ -174,7 +178,7 @@ def device_mode():
         go(k)
     wait(0)
     wait(1)
-    dt = time.perf_counter() - t0
+    dt = perf_counter() - t0
     for dc in dcs:
         lib.sbz_dctx_destroy(dc)
     return dt
@@ -184,17 +188,17 @@ def serial():
     dc = make(True)
     for _ in range(3):
         call(dc)
-    t0 = time.perf_counter()
+    t0 = perf_counter()
     for _ in range(CALLS):
         call(dc)
-    dt = time.perf_counter() - t0
+    dt = perf_counter() - t0
     lib.sbz_dctx_destroy(dc)
     return dt
 
 
 def threaded(shared):
-    bar = threading.Barrier(3)
-    done = threading.Barrier(3)
+    bar = Barrier(3)
+    done = Barrier(3)
 
     def run(idx):
         dc = make(shared)
@@ -210,9 +214,9 @@ def threaded(shared):
     for t in ts:
         t.start()
     bar.wait()
-    t0 = time.perf_counter()
+    t0 = perf_counter()
     done.wait()
-    dt = time.perf_counter() - t0
+    dt = perf_counter() - t0
     for t in ts:
         t.join()
     return dt

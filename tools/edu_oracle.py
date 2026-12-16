@@ -29,12 +29,19 @@ Usage (library):  from tools.edu_oracle import run_oracle; d = run_oracle(zst_by
                   d["HUFW"] -> list of weight lists
 CLI:              edu_oracle.py file.zst
 """
-import os, pathlib, subprocess, sys, tempfile
+from __future__ import print_function, division
 
-ROOT = pathlib.Path(__file__).resolve().parent.parent
-DS_EDU = pathlib.Path(os.environ.get(
-    "DS_EDU_DIR", ROOT / "third_party" / "zstd_educational_decoder"))
-BUILD = ROOT / "build" / "edu_oracle"
+import io
+import os
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tests"))
+from py23 import run as py23_run, temp_dir, makedirs  # noqa: E402
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DS_EDU = os.environ.get(
+    "DS_EDU_DIR", os.path.join(ROOT, "third_party", "zstd_educational_decoder"))
+BUILD = os.path.join(ROOT, "build", "edu_oracle")
 
 HOOKS = [
     # FSE-compressed Huffman weights (header < 128), in fse_decode_hufweights. This line is
@@ -130,21 +137,23 @@ int main(int argc, char **argv) {
 
 
 def build(cc="gcc"):
-    exe = BUILD / "oracle"
-    src = DS_EDU / "zstd_decompress.c"
-    if exe.exists() and exe.stat().st_mtime > max(src.stat().st_mtime, pathlib.Path(__file__).stat().st_mtime):
+    exe = os.path.join(BUILD, "oracle")
+    src = os.path.join(DS_EDU, "zstd_decompress.c")
+    if os.path.exists(exe) and os.path.getmtime(exe) > max(os.path.getmtime(src), os.path.getmtime(__file__)):
         return exe
-    BUILD.mkdir(parents=True, exist_ok=True)
-    text = src.read_text()
+    makedirs(BUILD)
+    text = io.open(src, encoding="utf-8").read()
     for anchor, hook in HOOKS:
         if text.count(anchor) != 1:
             raise RuntimeError("edu_oracle: hook anchor not found exactly once: %r" % anchor)
         text = text.replace(anchor, anchor + hook)
-    (BUILD / "zstd_decompress.c").write_text(text)
-    (BUILD / "zstd_decompress.h").write_text((DS_EDU / "zstd_decompress.h").read_text())
-    (BUILD / "main.c").write_text(MAIN_C)
-    subprocess.run([cc, "-O1", "-DDISABLE_ZSTDGPU_REFERENCE_STORE", "-o", str(exe),
-                    str(BUILD / "main.c"), str(BUILD / "zstd_decompress.c")], check=True)
+    io.open(os.path.join(BUILD, "zstd_decompress.c"), "w", encoding="utf-8").write(text)
+    io.open(os.path.join(BUILD, "zstd_decompress.h"), "w", encoding="utf-8").write(
+        io.open(os.path.join(DS_EDU, "zstd_decompress.h"), encoding="utf-8").read())
+    with open(os.path.join(BUILD, "main.c"), "wb") as f:
+        f.write(MAIN_C.encode("ascii"))  # MAIN_C is str on 2.7: io.open text wants unicode
+    py23_run([cc, "-O1", "-DDISABLE_ZSTDGPU_REFERENCE_STORE", "-o", str(exe),
+              str(os.path.join(BUILD, "main.c")), str(os.path.join(BUILD, "zstd_decompress.c"))], check=True)
     return exe
 
 
@@ -155,11 +164,11 @@ def run_oracle(zst, expected=None):
     raises unless the decoded output equals it.
     """
     exe = build()
-    with tempfile.TemporaryDirectory(dir=BUILD) as td:
-        i, o = pathlib.Path(td) / "in.zst", pathlib.Path(td) / "out.bin"
-        i.write_bytes(zst)
-        r = subprocess.run([str(exe), str(i), str(o)], capture_output=True, text=True, check=True)
-        out = o.read_bytes()
+    with temp_dir(dir=BUILD) as td:
+        i, o = os.path.join(td, "in.zst"), os.path.join(td, "out.bin")
+        open(i, "wb").write(zst)
+        r = py23_run([str(exe), str(i), str(o)], capture=True, text=True, check=True)
+        out = open(o, "rb").read()
     if expected is not None and out != expected:
         raise RuntimeError("edu_oracle: decoded output differs from expected payload")
     d = {"_output": out}
@@ -175,7 +184,7 @@ def run_oracle(zst, expected=None):
 
 
 if __name__ == "__main__":
-    d = run_oracle(pathlib.Path(sys.argv[1]).read_bytes())
+    d = run_oracle(open(sys.argv[1], "rb").read())
     for k, vs in d.items():
         if k != "_output":
             for v in vs:

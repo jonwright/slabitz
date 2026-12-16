@@ -8,7 +8,13 @@ own: raw, RLE and compressed blocks with raw or RLE literals and no sequences,
 skippable frames, an exact 131072-byte compressed block.
 """
 
+import collections
+import os
 import struct
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "tests"))
+from py23 import from_le  # noqa: E402
 
 MAGIC = 0xFD2FB528
 LITS = ("raw", "rle", "compressed", "treeless")
@@ -18,6 +24,7 @@ PREDEF_LOG = {"ll": 6, "of": 5, "ml": 6}
 
 def _frame_header(data, pos):
     """Parse a frame header at pos; return (info, pos_after)."""
+    data = bytearray(data)
     magic, = struct.unpack_from("<I", data, pos)
     if magic != MAGIC:
         raise ValueError("not a zstd frame at %d" % pos)
@@ -34,7 +41,7 @@ def _frame_header(data, pos):
     fcs_size = {0: 1 if single else 0, 1: 2, 2: 4, 3: 8}[fcs_flag]
     fcs = None
     if fcs_size:
-        fcs = int.from_bytes(data[pos:pos + fcs_size], "little")
+        fcs = from_le(data[pos:pos + fcs_size])
         if fcs_size == 2:
             fcs += 256
         pos += fcs_size
@@ -44,7 +51,8 @@ def _frame_header(data, pos):
 
 def _read_ncount_len(data, pos):
     """Return (accuracy_log, bytes_used) of an FSE normalized-count header."""
-    bits = int.from_bytes(data[pos:pos + 8].ljust(8, b"\0"), "little")
+    data = bytearray(data)
+    bits = from_le(data[pos:pos + 8])
     al = (bits & 15) + 5
     bits >>= 4
     nbits_used = 4
@@ -55,15 +63,14 @@ def _read_ncount_len(data, pos):
     prev0 = False
     cur = pos
     # re-read bits on demand from the byte stream
-    bitpos = 4
+    bitpos = [4]
 
     def getbits(n):
-        nonlocal bitpos
         v = 0
         for i in range(n):
-            byte = data[pos + ((bitpos + i) >> 3)]
-            v |= ((byte >> ((bitpos + i) & 7)) & 1) << i
-        bitpos += n
+            byte = data[pos + ((bitpos[0] + i) >> 3)]
+            v |= ((byte >> ((bitpos[0] + i) & 7)) & 1) << i
+        bitpos[0] += n
         return v
 
     while remaining > 1 and sym < 256:
@@ -93,7 +100,7 @@ def _read_ncount_len(data, pos):
         while remaining < threshold:
             nb -= 1
             threshold >>= 1
-    return al, (bitpos + 7) >> 3
+    return al, (bitpos[0] + 7) >> 3
 
 
 def table_log(weights):
@@ -105,6 +112,7 @@ def table_log(weights):
 def analyse(data):
     """Per frame: header info and per block: type, sizes, and for compressed
     blocks the literals and sequences section headers."""
+    data = bytearray(data)
     frames = []
     pos = 0
     while pos + 4 <= len(data):
@@ -138,6 +146,7 @@ def analyse(data):
 
 
 def _compressed_block(b):
+    b = bytearray(b)
     t = b[0] & 3
     fmt = (b[0] >> 2) & 3
     out = {"lits": LITS[t]}
@@ -155,10 +164,10 @@ def _compressed_block(b):
             v = b[0] | (b[1] << 8) | (b[2] << 16)
             regen, csize, hl = (v >> 4) & 0x3FF, (v >> 14) & 0x3FF, 3
         elif fmt == 2:
-            v = int.from_bytes(b[:4], "little")
+            v = from_le(b[:4])
             regen, csize, hl = (v >> 4) & 0x3FFF, (v >> 18) & 0x3FFF, 4
         else:
-            v = int.from_bytes(b[:5], "little")
+            v = from_le(b[:5])
             regen, csize, hl = (v >> 4) & 0x3FFFF, (v >> 22) & 0x3FFFF, 5
         out["lit_streams"] = 1 if fmt == 0 else 4
         out["lit_csize"] = csize
@@ -190,7 +199,7 @@ def _compressed_block(b):
         p += 1
         names = ("ll", "of", "ml")
         modes = ((mode >> 6) & 3, (mode >> 4) & 3, (mode >> 2) & 3)
-        out["modes"] = {n: MODES[m] for n, m in zip(names, modes)}
+        out["modes"] = collections.OrderedDict((n, MODES[m]) for n, m in zip(names, modes))
         logs = {}
         for n, m in zip(names, modes):
             if m == 0:
@@ -229,7 +238,7 @@ def frame_header(content_size, window_log=None, checksum=False):
     n = content_size
     single = window_log is None
     if single and n <= 255:
-        flag, fcs = 0, bytes([n])
+        flag, fcs = 0, bytes(bytearray([n]))
     elif 256 <= n <= 65791:
         flag, fcs = 1, struct.pack("<H", n - 256)
     elif n < (1 << 32):
@@ -237,9 +246,9 @@ def frame_header(content_size, window_log=None, checksum=False):
     else:
         flag, fcs = 3, struct.pack("<Q", n)
     fhd = (flag << 6) | (int(single) << 5) | (int(checksum) << 2)
-    out = struct.pack("<I", MAGIC) + bytes([fhd])
+    out = struct.pack("<I", MAGIC) + bytes(bytearray([fhd]))
     if not single:
-        out += bytes([(window_log - 10) << 3])
+        out += bytes(bytearray([(window_log - 10) << 3]))
     return out + fcs
 
 
@@ -252,12 +261,12 @@ def raw_block(data, last=False):
 
 
 def rle_block(byte, size, last=False):
-    return block_header(last, 1, size) + bytes([byte])
+    return block_header(last, 1, size) + bytes(bytearray([byte]))
 
 
 def _lit_header(kind, size):
     if size < 32:
-        return bytes([(size << 3) | kind])
+        return bytes(bytearray([(size << 3) | kind]))
     if size < 4096:
         return struct.pack("<H", (size << 4) | (1 << 2) | kind)
     return struct.pack("<I", (size << 4) | (3 << 2) | kind)[:3]
@@ -270,7 +279,7 @@ def literals_block(lits, last=False):
 
 
 def rle_literals_block(byte, size, last=False):
-    body = _lit_header(1, size) + bytes([byte]) + b"\x00"
+    body = _lit_header(1, size) + bytes(bytearray([byte])) + b"\x00"
     return block_header(last, 2, len(body)) + body
 
 

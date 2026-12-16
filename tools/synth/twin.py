@@ -30,11 +30,16 @@ A frame is made from the pieces ``fit`` stored for a key:
 
 Everything is a function of (params, npz, seed, frame index).
 """
+from __future__ import print_function, division
 
 import json
 import os
+import sys
 
 import numpy as np
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "tests"))
+from py23 import default_rng  # noqa: E402
 
 VERSION = 2
 HOT_SIGMA = 1.5          # pixels: spread of a hot cluster (a Bragg peak and its skirt)
@@ -152,7 +157,7 @@ def frames(params, arrays, n, seed, dtype=None, shape=None, mask_kind="native",
     csize = float(params.get("hot_cluster", 1.0))
     for i in range(n):
         fi = ids[i]
-        rng = np.random.default_rng([seed, fi])
+        rng = default_rng([seed, fi])
         lam = base_lam * frame_factor(fi)
         if kmap is not None:
             lam = lam * rng.gamma(kmap, 1.0 / kmap).astype(np.float32)

@@ -8,6 +8,9 @@ original payload (== libzstd).
 Usage: run_exec_gpu_chain.py <exec.cubin>
 Env: DSQ_MULTI=1 for multi-sequence blocks; DSQ_SEED/DSQ_N select the payload.
 """
+
+from __future__ import print_function, division
+
 import os
 import sys
 import struct
@@ -57,7 +60,7 @@ def main():
         folded, num_seqs, 1, [0], [0], [1], 1, [0], [fo1], [fo2], [fo3])
 
     out_size = len(payload)
-    print(f"block={n} literals={len(literals)} seqs={num_seqs} out={out_size}")
+    print("block={} literals={} seqs={} out={}".format(n, len(literals), num_seqs, out_size))
 
     # literal section ref: (offs, size-with-littype, litStreamIndex, seqStreamIndex). Detect type.
     lit_val = r["compressed_blocks"][0][1]
@@ -76,7 +79,7 @@ def main():
 
     def dev(bytes_or_vals):
         if isinstance(bytes_or_vals, (bytes, bytearray)):
-            padded = bytes(bytes_or_vals) + b"\x00" * ((-len(bytes_or_vals)) % 4)
+            padded = bytes(bytearray(bytes_or_vals)) + b"\x00" * ((-len(bytes_or_vals)) % 4)
             m = loader.DeviceMemory(drv, len(padded))
             m.from_host(padded)
         else:
@@ -87,11 +90,11 @@ def main():
     # output padded to 16 bytes: the kernel also takes u32 and uint4 views of it
     out_padded = out_size + ((-out_size) % 16)
     out_mem = loader.DeviceMemory(drv, out_padded)
-    out_mem.from_host(bytes(out_padded))
+    out_mem.from_host(b"\x00" * out_padded)
 
     literals_padded = len(literals) + ((-len(literals)) % 4)
     lits_mem = loader.DeviceMemory(drv, max(literals_padded, 4))
-    lits_mem.from_host(bytes(literals) + b"\x00" * (lits_mem.size - len(literals)))
+    lits_mem.from_host(literals + b"\x00" * (lits_mem.size - len(literals)))
 
     comp_mem = dev(block_pad)
 
@@ -140,25 +143,27 @@ def main():
     kparams.check_args("ExecuteSequences", args)
 
     bx = kparams.info("ExecuteSequences")["block_x"]
-    print(f"launching exec main_0 (grid=(1,1,1) block={bx})...", flush=True)
+    print("launching exec main_0 (grid=(1,1,1) block={})...".format(bx))
+    sys.stdout.flush()
     fn(grid=(1, 1, 1), block=(bx, 1, 1), args=args, shared=0)
     drv.synchronize()
-    print("synced", flush=True)
+    print("synced")
+    sys.stdout.flush()
 
     raw = out_mem.to_host(out_padded)
-    g_out = bytes(raw[:out_size])
+    g_out = raw[:out_size]
     ok = g_out == payload
-    print(f"{'PASS' if ok else 'FAIL'}: GPU ExecuteSequences output matches libzstd "
-          f"({out_size} bytes)")
+    print("{}: GPU ExecuteSequences output matches libzstd ({} bytes)".format(
+        "PASS" if ok else "FAIL", out_size))
     if not ok and os.environ.get("DUMP"):
         print("  g_out[0:24]  =", list(g_out[0:24]))
         print("  payload[0:24]=", list(payload[0:24]))
     if not ok:
         for i in range(min(out_size, len(payload))):
             if g_out[i] != payload[i]:
-                print(f"  first diff at {i}: got={g_out[i]} want={payload[i]}")
+                print("  first diff at {}: got={} want={}".format(i, g_out[i], payload[i]))
                 break
-        print(f"  lens out={len(g_out)} payload={len(payload)}")
+        print("  lens out={} payload={}".format(len(g_out), len(payload)))
     print("compared %d bytes" % (out_size if ok else 0))
     return 0 if ok and out_size > 0 else 1
 

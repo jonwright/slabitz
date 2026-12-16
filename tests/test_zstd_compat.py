@@ -31,7 +31,7 @@ def _datasets():
     rng = random.Random(26)
     text = b"The quick brown fox jumps over the lazy dog. " * 3000
     rnd = bytes(bytearray(rng.getrandbits(8) for _ in range(70000)))
-    runs = b"".join(bytes(bytearray([i % 7]) * (i % 300 + 1)) for i in range(800))
+    runs = b"".join(bytes(bytearray(bytearray([i % 7]) * (i % 300 + 1))) for i in range(800))
     # exact multiples of the backport's 1 MiB output buffer (a decompress bug once)
     mib = (text * 8)[:1 << 20]
     return [("empty", b""), ("byte", b"x"), ("text", text), ("random", rnd),

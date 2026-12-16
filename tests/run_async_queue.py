@@ -237,7 +237,7 @@ def case_stale_lz4_status(lib, cu, lz):
     bad = bytearray(raws[1])
     for i in range(40, min(len(bad), 4000)):
         bad[i] = 0xFF
-    raws[1] = bytes(bad)
+    raws[1] = bytes(bytearray(bad))
     src, spans = make_spans(raws)
     d_dst = d_alloc(cu, lz.out)
     d_err = d_alloc(cu, 4 * lz.n)

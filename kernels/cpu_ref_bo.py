@@ -33,7 +33,7 @@ def ref_compute_dest_block_offsets(block_size_prefix, per_frame_block_count_all,
 
     block_size_prefix: prefix[k] = uncompressed bytes before block k (k in [0, total_blocks)).
     per_frame_block_count_all: cumulative block count at each frame start (len == frame_count+1).
-    frame_refs: per-frame (offs, size) — offs is the frame's base dest byte offset.
+    frame_refs: per-frame (offs, size) -- offs is the frame's base dest byte offset.
     """
     return ref_frame_bounds_status(block_size_prefix, per_frame_block_count_all, frame_refs,
                                    work_item_count, frame_count)[0]

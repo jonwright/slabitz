@@ -8,6 +8,9 @@ decompressed output (the debug hook on "UnCompressedFramesData") against libzstd
 Usage:  python3 tests/run_chain_stage2.py      (builds with `make` first)
 Each case runs in a subprocess under a timeout so a GPU hang fails fast.
 """
+
+from __future__ import print_function, division
+
 import ctypes as ct
 import os
 import random
@@ -17,6 +20,7 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "tests"))
+from py23 import run, TimeoutExpired
 
 LIB = os.path.join(ROOT, "build", "libslabitz.so")
 KDIR = os.environ.get("SLABITZ_KERNEL_DIR", os.path.join(ROOT, "build"))  # e.g. build/sm_35
@@ -70,7 +74,7 @@ def text(seed, n):
 
 def noise(seed, n):
     random.seed(seed)
-    return bytes(random.randrange(256) for _ in range(n))
+    return bytes(bytearray(random.randrange(256) for _ in range(n)))
 
 
 def cases():
@@ -136,13 +140,13 @@ def main():
                 return run_one(name, comp)
         print("no case", sys.argv[2])
         return 2
-    subprocess.run(["make", "-s", "-C", ROOT], check=True)
+    run(["make", "-s", "-C", ROOT], check=True)
     bad = 0
     for name, _ in cases():
         try:
-            r = subprocess.run([sys.executable, __file__, "--one", name], timeout=TIMEOUT)
+            r = run([sys.executable, __file__, "--one", name], timeout=TIMEOUT)
             bad += r.returncode != 0
-        except subprocess.TimeoutExpired:
+        except TimeoutExpired:
             print("FAIL %s: timeout (%ds) -- GPU hang?" % (name, TIMEOUT))
             bad += 1
     print("%s: %d case(s) failed" % ("FAIL" if bad else "PASS", bad))

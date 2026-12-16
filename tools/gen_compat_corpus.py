@@ -31,30 +31,35 @@ Usage:
 Never downloads anything: all sources are in toolchains/src/ (read-only).
 Builds out of a copy in toolchains/zstd-<version>/.
 """
+from __future__ import print_function, division
+
 import argparse
+import collections
 import hashlib
+import io
 import json
 import os
 import shutil
-import subprocess
 import sys
 import time
-from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent       # worktree root
-DEV = Path(os.environ.get("SLABITZ_DEV_ROOT")) if os.environ.get("SLABITZ_DEV_ROOT") else None
-TL_SRC = DEV / "toolchains" / "src"
-TL_BUILD = DEV / "toolchains"
-FULL_DIR = DEV / "data" / "compat"
-SUBSET_DIR = ROOT / "tests" / "data" / "compat"
-TMP = Path(os.environ.get("TMPDIR", str(ROOT / "scratch_work")))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tests"))
+from py23 import run as py23_run, makedirs, default_rng, TimeoutExpired  # noqa: E402
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))       # worktree root
+DEV = os.environ.get("SLABITZ_DEV_ROOT")
+TL_SRC = os.path.join(DEV, "toolchains", "src")
+TL_BUILD = os.path.join(DEV, "toolchains")
+FULL_DIR = os.path.join(DEV, "data", "compat")
+SUBSET_DIR = os.path.join(ROOT, "tests", "data", "compat")
+TMP = os.environ.get("TMPDIR", os.path.join(ROOT, "scratch_work"))
 
 # The 9 zstd versions, in corpus order.  Directory names under toolchains/src/.
 VERSIONS = ["v1.4.7", "18d02cbf", "v1.4.9", "v1.5.0", "v1.5.2",
             "v1.5.5", "v1.5.6", "v1.5.7", "v1.6.0"]
 
-BSHUF_SRC = TL_SRC / "bitshuffle-0.4.0"
-BSHUF_LIB = TL_BUILD / "bitshuffle-0.4.0" / "libbshuf040.so"
+BSHUF_SRC = os.path.join(TL_SRC, "bitshuffle-0.4.0")
+BSHUF_LIB = os.path.join(TL_BUILD, "bitshuffle-0.4.0", "libbshuf040.so")
 
 # zstd of the bitshuffle-0.4.0 submodule (the floor encoder).
 BSHUF_ZSTD = "18d02cbf"
@@ -132,7 +137,7 @@ def sha256(b):
 def sha256_zeros(n):
     """sha256 of n zero bytes, computed streaming (never materialise)."""
     h = hashlib.sha256()
-    chunk = bytes(1 << 20)
+    chunk = b"\0" * (1 << 20)
     while n:
         take = min(len(chunk), n)
         h.update(chunk[:take])
@@ -141,31 +146,31 @@ def sha256_zeros(n):
 
 
 def zstd_dir(version):
-    return TL_BUILD / ("zstd-" + version)
+    return os.path.join(TL_BUILD, "zstd-" + version)
 
 
 def zstd_cli(version):
-    return zstd_dir(version) / "programs" / "zstd"
+    return os.path.join(zstd_dir(version), "programs", "zstd")
 
 
 def build_ok(version):
-    return zstd_cli(version).exists()
+    return os.path.exists(zstd_cli(version))
 
 
 def build_zstd(version):
     """Build one zstd version's lib + CLI out of a copy.  Returns (ok, reason)."""
-    src = TL_SRC / ("zstd-" + version)
+    src = os.path.join(TL_SRC, "zstd-" + version)
     dest = zstd_dir(version)
     if build_ok(version):
         return True, "already built"
-    if not src.is_dir():
+    if not os.path.isdir(src):
         return False, "missing source tree toolchains/src/zstd-%s" % version
-    if dest.exists():
+    if os.path.exists(dest):
         shutil.rmtree(dest)
     shutil.copytree(src, dest)
     for subdir, tgt in (("lib", "libzstd"), ("programs", "zstd")):
-        p = subprocess.run(["make", "-C", subdir, tgt], cwd=dest,
-                           capture_output=True, text=True)
+        p = py23_run(["make", "-C", subdir, tgt], cwd=dest,
+                     capture=True, text=True)
         if p.returncode != 0:
             return False, "make %s %s failed:\n%s" % (subdir, tgt, p.stderr[-2000:])
     return build_ok(version), ""
@@ -174,37 +179,40 @@ def build_zstd(version):
 def build_bshuf():
     """Build libbshuf040.so (bitshuffle 0.4.0, -DZSTD_SUPPORT) against
     zstd-<BSHUF_ZSTD>'s lib and its own lz4.  Returns (ok, reason)."""
-    if BSHUF_LIB.exists():
+    if os.path.exists(BSHUF_LIB):
         return True, "already built"
-    if not BSHUF_SRC.is_dir():
+    if not os.path.isdir(BSHUF_SRC):
         return False, "missing toolchains/src/bitshuffle-0.4.0"
-    zs = TL_SRC / ("zstd-" + BSHUF_ZSTD)
-    if not (zs / "lib").is_dir():
+    zs = os.path.join(TL_SRC, "zstd-" + BSHUF_ZSTD)
+    if not os.path.isdir(os.path.join(zs, "lib")):
         return False, "missing zstd source for bitshuffle (%s)" % BSHUF_ZSTD
-    bsrc = BSHUF_SRC / "src"
-    files = [str(bsrc / f) for f in ("bitshuffle.c", "bitshuffle_core.c",
-                                     "iochain.c")]
-    files += [str(BSHUF_SRC / "lz4" / "lz4.c")]
+    bsrc = os.path.join(BSHUF_SRC, "src")
+    files = [os.path.join(bsrc, f) for f in ("bitshuffle.c", "bitshuffle_core.c",
+                                             "iochain.c")]
+    files += [os.path.join(BSHUF_SRC, "lz4", "lz4.c")]
     for sub in ("common", "compress", "decompress"):
-        files += sorted(str(p) for p in (zs / "lib" / sub).glob("*.c"))
+        files += sorted(os.path.join(zs, "lib", sub, x)
+                        for x in os.listdir(os.path.join(zs, "lib", sub))
+                        if x.endswith(".c"))
     cmd = ["cc", "-O2", "-std=gnu99", "-DZSTD_SUPPORT", "-DZSTD_DISABLE_ASM=1",
            "-DZSTD_LEGACY_SUPPORT=0", "-fPIC", "-shared", "-Wl,--no-undefined",
-           "-I", str(bsrc), "-I", str(BSHUF_SRC / "lz4"),
-           "-I", str(zs / "lib"), "-I", str(zs / "lib" / "common")] + files
-    dest = BSHUF_LIB.parent
-    dest.mkdir(parents=True, exist_ok=True)
-    p = subprocess.run(cmd, capture_output=True, text=True, cwd=str(dest))
+           "-I", str(bsrc), "-I", str(os.path.join(BSHUF_SRC, "lz4")),
+           "-I", str(os.path.join(zs, "lib")),
+           "-I", str(os.path.join(zs, "lib", "common"))] + files
+    dest = os.path.dirname(BSHUF_LIB)
+    makedirs(dest)
+    p = py23_run(cmd, capture=True, text=True, cwd=dest)
     if p.returncode != 0:
         return False, "bshuf build failed:\n%s" % p.stderr[-2000:]
-    return BSHUF_LIB.exists(), ""
+    return os.path.exists(BSHUF_LIB), ""
 
 
 def _ret_cmd(cmd, cwd=None, stdin_data=None, timeout=3600):
     try:
-        p = subprocess.run(cmd, capture_output=True, cwd=cwd, input=stdin_data,
-                           timeout=timeout)
+        p = py23_run(cmd, capture=True, cwd=cwd, input=stdin_data,
+                     timeout=timeout)
         return p.returncode, p.stdout, p.stderr.decode("latin1")
-    except subprocess.TimeoutExpired as e:
+    except TimeoutExpired as e:
         return 124, b"", "timeout"
 
 
@@ -224,7 +232,7 @@ def make_text():
 
 def make_random(n=120000):
     import numpy as np
-    rng = np.random.default_rng(20261127)
+    rng = default_rng(20261127)
     return rng.integers(0, 256, n, dtype=np.uint8).tobytes()
 
 
@@ -242,16 +250,16 @@ def crop_detector(h5name, dtype, ncols):
 def prepare_long_files():
     """Write the window-encoding zero sources to TMP once; return {mode: path},
     plus the decoded (reference) size and sha256 per mode."""
-    TMP.mkdir(parents=True, exist_ok=True)
+    makedirs(TMP)
     info = {}
     for mode, mb in LONG_SIZES.items():
-        path = TMP / ("_long_%s.bin" % mode)
-        if not path.exists():
+        path = os.path.join(TMP, "_long_%s.bin" % mode)
+        if not os.path.exists(path):
             msg = "generating %d MiB zero source for %s" % (mb, mode)
             print("  " + msg)
             with open(path, "wb") as f:
                 total = mb * 1024 * 1024
-                chunk = bytes(1 << 20)
+                chunk = b"\0" * (1 << 20)
                 while total:
                     take = min(len(chunk), total)
                     f.write(chunk[:take])
@@ -285,37 +293,37 @@ def generate_inputs():
 # ---- build the per-version special files (patch base, dict) ---------------
 def perver_dir(version):
     d = zstd_dir(version)
-    d.mkdir(parents=True, exist_ok=True)
+    makedirs(d)
     return d
 
 
 def make_patch_base(version, text):
     d = perver_dir(version)
-    base = d / "_patch_base.bin"
-    if not base.exists():
-        base.write_bytes(text[:20000])
-    return str(base)
+    base = os.path.join(d, "_patch_base.bin")
+    if not os.path.exists(base):
+        open(base, "wb").write(text[:20000])
+    return base
 
 
 def make_dict(version, text):
     d = perver_dir(version)
-    dfile = d / "_dict.bin"
-    if not dfile.exists():
-        ddir = d / "_samples"
-        ddir.mkdir(exist_ok=True)
+    dfile = os.path.join(d, "_dict.bin")
+    if not os.path.exists(dfile):
+        ddir = os.path.join(d, "_samples")
+        makedirs(ddir)
         for i in range(DICT_SAMPLES):
             s = text[20000 + i * 1000:21000 + i * 1000]
             if len(s) < 256:
                 s = s + text[:256 - len(s)]
-            (ddir / ("s%d" % i)).write_bytes(s)
+            open(os.path.join(ddir, "s%d" % i), "wb").write(s)
         rc, _, err = _ret_cmd([str(zstd_cli(version)), "--train",
                                "-o", str(dfile), "--maxdict=%d" % DICT_SIZE]
-                              + sorted(str(p) for p in ddir.iterdir()))
-        if rc != 0 or not dfile.exists():
+                              + sorted(os.path.join(ddir, x) for x in os.listdir(ddir)))
+        if rc != 0 or not os.path.exists(dfile):
             return None
-    if not dfile.exists():
+    if not os.path.exists(dfile):
         return None
-    return str(dfile)
+    return dfile
 
 
 # ---- CLI run ---------------------------------------------------------------
@@ -333,7 +341,7 @@ def run_zstd(cli, args, infile=None, stdin_data=None):
 def frame_has_fcs(frame_bytes):
     if len(frame_bytes) < 5:
         return False
-    desc = frame_bytes[4]
+    desc = bytearray(frame_bytes)[4]
     single = bool(desc & 0x20)
     fcs_flag = (desc >> 6) & 3
     return bool(single or fcs_flag)
@@ -343,8 +351,8 @@ def frame_has_fcs(frame_bytes):
 def gen_full(log):
     inputs = generate_inputs()
     longinfo = prepare_long_files()
-    full_files = FULL_DIR / "zstd"
-    full_files.mkdir(parents=True, exist_ok=True)
+    full_files = os.path.join(FULL_DIR, "zstd")
+    makedirs(full_files)
     entries = []
 
     # MODES (text-based / window / patch / dict) plus every EXTRA_TASKS entry.
@@ -370,7 +378,7 @@ def gen_full(log):
 
             name = "%s_%s.zst" % (mode, inkey)
             relfile = "zstd/%s/%s" % (version, name)
-            out = FULL_DIR / relfile
+            out = os.path.join(FULL_DIR, relfile)
 
             if mode == "streaming":
                 rc, cbytes, err = run_zstd(cli, ["-c"], stdin_data=data)
@@ -379,10 +387,11 @@ def gen_full(log):
                 rc, cbytes, err = run_zstd(cli, args, infile=li["path"])
                 data = None
             else:
-                tmpin = full_files / ("_in_%s_%s" % (version, inkey))
-                tmpin.write_bytes(data)
+                tmpin = os.path.join(full_files, "_in_%s_%s" % (version, inkey))
+                open(tmpin, "wb").write(data)
                 rc, cbytes, err = run_zstd(cli, args, infile=str(tmpin))
-                tmpin.unlink(missing_ok=True)
+                if os.path.exists(tmpin):
+                    os.remove(tmpin)
 
             if rc != 0 or not cbytes:
                 first = (err.strip().splitlines() or [""])[0]
@@ -391,8 +400,8 @@ def gen_full(log):
                 entries.append(_entry(version, mode, inkey, None, "n/a"))
                 continue
 
-            out.parent.mkdir(parents=True, exist_ok=True)
-            out.write_bytes(cbytes)
+            makedirs(os.path.dirname(out))
+            open(out, "wb").write(cbytes)
             if inkey in longinfo:
                 li = longinfo[inkey]
                 decoded = None
@@ -413,17 +422,20 @@ def gen_full(log):
             log("  %s/%s: %d bytes -> %s" % (version, mode, len(cbytes), relfile))
 
     entries += gen_bshuf(log)
-    manifest = {"schema": "slabitz-compat-corpus-v1", "versions": VERSIONS,
-                "modes": [m[0] for m in MODES], "entries": entries}
-    (FULL_DIR / "manifest.json").write_text(json.dumps(manifest, indent=2))
+    manifest = collections.OrderedDict([
+        ("schema", "slabitz-compat-corpus-v1"), ("versions", VERSIONS),
+        ("modes", [m[0] for m in MODES]), ("entries", entries)])
+    io.open(os.path.join(FULL_DIR, "manifest.json"), "w", encoding="utf-8").write(
+        json.dumps(manifest, indent=2))
     log("full corpus: %d entries -> %s" % (len(entries), FULL_DIR))
     return entries
 
 
 def _entry(version, mode, inkey, cbytes, expectation, decoded=None, dsize=None,
            dsha=None, name=None, relfile=None, kind="zstd", fcs=None, bshuf=None):
-    e = {"version": version, "mode": mode, "input": inkey, "kind": kind,
-         "expectation": expectation}
+    e = collections.OrderedDict([
+        ("version", version), ("mode", mode), ("input", inkey),
+        ("kind", kind), ("expectation", expectation)])
     if name is not None:
         e["name"] = name
     if relfile is not None:
@@ -454,10 +466,10 @@ def gen_bshuf(log):
     lib.bshuf_compress_zstd_bound.argtypes = [ct.c_size_t, ct.c_size_t, ct.c_size_t]
     lib.bshuf_compress_zstd.restype = ct.c_int64
     lib.bshuf_compress_zstd.argtypes = [ct.c_void_p, ct.c_void_p, ct.c_size_t,
-                                         ct.c_size_t, ct.c_size_t, ct.c_int]
+                                        ct.c_size_t, ct.c_size_t, ct.c_int]
 
-    bdir = FULL_DIR / "bshuf040"
-    bdir.mkdir(parents=True, exist_ok=True)
+    bdir = os.path.join(FULL_DIR, "bshuf040")
+    makedirs(bdir)
     out = []
 
     def default_block_elems(elem):
@@ -499,17 +511,17 @@ def gen_bshuf(log):
         chunk = chunk_zu(data, elem, block, level)
         cd = [0, 4, elem, block, 3, level]
         rel = "bshuf040/%s.chunk" % name
-        (FULL_DIR / rel).parent.mkdir(parents=True, exist_ok=True)
-        (FULL_DIR / rel).write_bytes(chunk)
-        out.append({
-            "version": "bshuf040", "mode": "bshuf040", "input": name,
-            "kind": "bshuf", "expectation": "decode", "name": name,
-            "compressed_size": len(chunk),
-            "decoded_sha256": sha256(data), "decoded_size": len(data),
-            "bshuf": {"elem": elem, "block": block, "cd_values": cd,
-                      "zstd_version": BSHUF_ZSTD},
-            "file": rel,
-        })
+        makedirs(os.path.dirname(os.path.join(FULL_DIR, rel)))
+        open(os.path.join(FULL_DIR, rel), "wb").write(chunk)
+        out.append(collections.OrderedDict([
+            ("version", "bshuf040"), ("mode", "bshuf040"), ("input", name),
+            ("kind", "bshuf"), ("expectation", "decode"), ("name", name),
+            ("compressed_size", len(chunk)),
+            ("decoded_sha256", sha256(data)), ("decoded_size", len(data)),
+            ("bshuf", {"elem": elem, "block": block, "cd_values": cd,
+                       "zstd_version": BSHUF_ZSTD}),
+            ("file", rel),
+        ]))
         log("  bshuf040 %s: %d bytes (block %d)" % (name, len(chunk), block))
     return out
 
@@ -517,12 +529,12 @@ def gen_bshuf(log):
 # ---- subset ----------------------------------------------------------------
 def gen_subset(log, full_entries):
     subset_dir = SUBSET_DIR
-    subset_dir.mkdir(parents=True, exist_ok=True)
+    makedirs(subset_dir)
     relmap = {}
     for e in full_entries:
         relmap[(e["version"], e["name"])] = e
 
-    chosen = {}
+    chosen = collections.OrderedDict()
     for version in VERSIONS:
         # text-based levels + a detector-input file per level
         for name in ("level3_text.zst", "level19_text.zst",
@@ -543,26 +555,28 @@ def gen_subset(log, full_entries):
     sub_entries = []
     total = 0
     for key, e in chosen.items():
-        src = FULL_DIR / e["file"]
-        if not src.exists():
+        src = os.path.join(FULL_DIR, e["file"])
+        if not os.path.exists(src):
             log("  subset: MISSING %s" % src)
             continue
-        data = src.read_bytes()
+        data = open(src, "rb").read()
         total += len(data)
         rel = e.get("file", os.path.basename(src))
         base = os.path.basename(rel)
-        dest = subset_dir / ("%s--%s" % (e["version"], base))
-        dest.write_bytes(data)
-        ne = dict(e)
-        ne["file"] = dest.name
+        dest = os.path.join(subset_dir, "%s--%s" % (e["version"], base))
+        open(dest, "wb").write(data)
+        ne = collections.OrderedDict(e)
+        ne["file"] = os.path.basename(dest)
         sub_entries.append(ne)
 
     if total > 5 * 1024 * 1024:
         log("  SUBSET TOO BIG: %d bytes (> 5 MB)" % total)
-    manifest = {"schema": "slabitz-compat-corpus-v1", "versions": VERSIONS,
-                "modes": [m[0] for m in MODES],
-                "subset_of": str(FULL_DIR), "entries": sub_entries}
-    (subset_dir / "manifest.json").write_text(json.dumps(manifest, indent=2))
+    manifest = collections.OrderedDict([
+        ("schema", "slabitz-compat-corpus-v1"), ("versions", VERSIONS),
+        ("modes", [m[0] for m in MODES]),
+        ("subset_of", str(FULL_DIR)), ("entries", sub_entries)])
+    io.open(os.path.join(subset_dir, "manifest.json"), "w", encoding="utf-8").write(
+        json.dumps(manifest, indent=2))
     log("subset: %d entries, %d bytes -> %s" % (len(sub_entries), total, subset_dir))
     return sub_entries
 
@@ -616,17 +630,19 @@ def cmd_generate(log, only):
         gene_full(log)
     if only in ("subset", None):
         # subset needs the full corpus on disk; (re)read its manifest
-        full = json.loads((FULL_DIR / "manifest.json").read_text())
+        full = json.loads(io.open(os.path.join(FULL_DIR, "manifest.json"),
+                                  encoding="utf-8").read())
         gen_subset(log, full["entries"])
     return 0
 
 
 def gene_full(log):
     full = gen_full(log)
-    (FULL_DIR / "manifest.json").write_text(
-        json.dumps({"schema": "slabitz-compat-corpus-v1",
-                    "versions": VERSIONS, "modes": [m[0] for m in MODES],
-                    "entries": full}, indent=2))
+    io.open(os.path.join(FULL_DIR, "manifest.json"), "w", encoding="utf-8").write(
+        json.dumps(collections.OrderedDict([
+            ("schema", "slabitz-compat-corpus-v1"),
+            ("versions", VERSIONS), ("modes", [m[0] for m in MODES]),
+            ("entries", full)]), indent=2))
 
 
 def main():
@@ -653,7 +669,7 @@ def main():
         if not all(build_ok(v) for v in VERSIONS):
             log("ERROR: some zstd CLI missing; run --build first")
             return 1
-        if not BSHUF_LIB.exists():
+        if not os.path.exists(BSHUF_LIB):
             log("ERROR: %s not built; run --build first" % BSHUF_LIB)
             return 1
         only = "subset" if args.subset_only else ("full" if args.full_only else None)

@@ -5,7 +5,7 @@ Two mechanical fixes are needed (everything else is plain HLSL Slang already
 accepts):
 
   1. C `typedef struct X { ... } X;` is not folded by Slang (the struct tag and
-     the typedef name collide). Rewrite to `struct X { ... };` — Slang lets you
+     the typedef name collide). Rewrite to `struct X { ... };` -- Slang lets you
      use `X` directly as the type name.
 
   2. `zstdgpu_lds.h` uses `#pragma dxc push/pop`, which Slang does not have;
@@ -27,10 +27,14 @@ By default it transforms the live tree if --in is omitted (write to --out).
 Run before feeding the tree to slangc with -I<--out> and -D__hlsl_dx_compiler
 (or, better, #include tools/slang_compat.h first).
 """
+from __future__ import print_function, division
 
-import argparse, os, pathlib, re, shutil, sys
+import argparse, io, os, re, shutil, sys
 
-DS_VENDORED = pathlib.Path(__file__).resolve().parent.parent / "third_party" / "directstorage_zstdgpu"
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tests"))
+from py23 import makedirs  # noqa: E402
+
+DS_VENDORED = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "third_party", "directstorage_zstdgpu")
 
 # Headers needed to build a kernel entry (everything zstdgpu_shaders.h includes).
 DS_HEADERS = [
@@ -1467,17 +1471,17 @@ def main(argv=None):
     ap.add_argument("--out", dest="dst", required=True, help="scratch output dir")
     a = ap.parse_args(argv)
 
-    src = pathlib.Path(a.src or os.environ.get("SLABITZ_DS_DIR") or DS_VENDORED)
-    dst = pathlib.Path(a.dst)
-    dst.mkdir(parents=True, exist_ok=True)
-    (dst / "srt_headers").mkdir(exist_ok=True)
+    src = a.src or os.environ.get("SLABITZ_DS_DIR") or DS_VENDORED
+    dst = a.dst
+    makedirs(dst)
+    makedirs(os.path.join(dst, "srt_headers"))
 
     for rel in DS_HEADERS:
-        s = src / rel
-        if not s.exists():
+        s = os.path.join(src, rel)
+        if not os.path.exists(s):
             raise SystemExit("missing DirectStorage header: %s (source dir %s)" % (rel, src))
-        d = dst / rel
-        text = s.read_text()
+        d = os.path.join(dst, rel)
+        text = io.open(s, encoding="utf-8").read()
         if "typedef struct" in text:
             before = len(text)
             text = transform_struct_typedefs(text)
@@ -1522,7 +1526,7 @@ def main(argv=None):
                 print("  added u32/uint4 output views to ExecuteSequences_SRT:", rel)
                 text = patch_seq_srt_counters(text)
                 print("  DecompressSequences_SRT counters writable (T11b):", rel)
-        d.write_text(text)
+        io.open(d, "w", encoding="utf-8").write(text)
 
     print("Wrote ported tree to", dst)
     return 0

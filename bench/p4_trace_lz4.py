@@ -8,15 +8,20 @@ Run on an idle GPU (Slurm low-gpu job). 2026-11-20, CeO2: the two contexts'
 uploads ran at the same time (sharing PCIe), then both contexts' kernels ran
 together with PCIe idle: about upload + kernels/2 per call.
 """
+from __future__ import print_function, division
+
 import ctypes as ct
 import os
 import re
 import subprocess
 import sys
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tests"))
+from py23 import run  # noqa: E402
+
 if os.environ.get("SLABITZ_TRACE") != "1":
     env = dict(os.environ, SLABITZ_TRACE="1")
-    p = subprocess.run([sys.executable] + sys.argv, env=env, capture_output=True, text=True)
+    p = run([sys.executable] + sys.argv, env=env, capture=True, text=True)
     sys.stdout.write(p.stdout)
     ev = []
     for line in p.stderr.splitlines():
@@ -51,7 +56,7 @@ BATCH = 16
 with h5py.File(path, "r") as f:
     ds = find_chunked(f)
     e = ds.dtype.itemsize
-    raw = [bytes(ds.id.read_direct_chunk((i, 0, 0))[1]) for i in range(BATCH)]
+    raw = [ds.id.read_direct_chunk((i, 0, 0))[1] for i in range(BATCH)]
 src = b"".join(raw)
 offs = [0]
 for r in raw:

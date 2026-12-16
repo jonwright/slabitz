@@ -9,6 +9,9 @@ checks the last thread's DecompressLiteralsGroups counter update.
 Usage:
     PYTHONPATH=$PWD python3 tests/run_cps_chain.py build/cps/cps.cubin
 """
+
+from __future__ import print_function, division
+
 import ctypes as ct
 import random
 import struct
@@ -32,7 +35,7 @@ class Buf(ct.Structure):
 
 def dm(drv, src):
     m = loader.DeviceMemory(drv, len(src) * 4)
-    m.from_host(struct.pack(f"{len(src)}I", *src))
+    m.from_host(struct.pack("{}I".format(len(src)), *src))
     return m
 
 
@@ -72,7 +75,7 @@ def run_gpu(drv, fn, hufw_to_huflit, huflit_to_stream, huf_lit, huf_streams, lit
     kparams.check_args("ComputePrefixSum", args)
     fn(grid=(nb, 1, 1), block=(TG, 1, 1), args=args)
     drv.synchronize()
-    out = list(struct.unpack(f"{n}I", outM.to_host(n * 4)))
+    out = list(struct.unpack("{}I".format(n), outM.to_host(n * 4)))
     ctr_out = list(struct.unpack("22I", cM.to_host(22 * 4)))
     dlg = ctr_out[_FIELD_ORDER.index("DecompressLiteralsGroups")]
     return out, dlg
@@ -100,7 +103,7 @@ def main():
     for huf_lit, n in ((3, 4), (3, 64), (5, 65), (5, 128)):
         lg = (8, 16)[huf_lit % 2]
         h2l, starts, hl, hs = make(huf_lit, 0, lg, n)
-        cases.append((f"huf_lit={huf_lit} n={n} lg={lg}", h2l, starts, hl, hs, lg))
+        cases.append(("huf_lit={} n={} lg={}".format(huf_lit, n, lg), h2l, starts, hl, hs, lg))
 
     all_ok = True
     compared = 0
@@ -109,8 +112,9 @@ def main():
         gpu_res, gpu_dlg = run_gpu(drv, fn, h2l, starts, hl, hs, lg)
         bad = [(j, gpu_res[j], cpu_res[j]) for j in range(len(cpu_res)) if gpu_res[j] != cpu_res[j]]
         dlg_ok = (gpu_dlg == cpu_dlg)
-        print(f"  {name}: {'PASS' if not bad and dlg_ok else 'FAIL'} "
-              f"({len(bad)} mismatch, dlg {'PASS' if dlg_ok else 'FAIL'})")
+        print("  {}: {} ({} mismatch, dlg {})".format(
+            name, "PASS" if not bad and dlg_ok else "FAIL",
+            len(bad), "PASS" if dlg_ok else "FAIL"))
         if bad:
             print("    first few:", bad[:6])
         all_ok &= (not bad and dlg_ok)

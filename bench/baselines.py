@@ -19,6 +19,9 @@ CPU
 backport, both release the GIL while libzstd runs) over a list of compressed frames, one frame per
 task on a thread pool, with ``threads=-1`` (all cores) and ``threads=1`` (single core).
 """
+from __future__ import print_function, division
+
+import multiprocessing
 import os
 import sys
 import time
@@ -29,6 +32,7 @@ _REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, _REPO)
 sys.path.insert(0, os.path.join(_REPO, "tests"))
 from zstd_compat import zstd  # noqa: E402
+from py23 import perf_counter  # noqa: E402
 
 
 def _cupy():
@@ -90,11 +94,11 @@ def nvcomp_decode_timed(comps, codec=None, gpu=None, offs=None, sizes=None, warm
     ts = []
     for _ in range(reps):
         s = cp.cuda.Stream()
-        t0 = time.perf_counter()
+        t0 = perf_counter()
         with s:
             codec.decode(batch, data_type="|u1")
         s.synchronize()
-        ts.append(time.perf_counter() - t0)
+        ts.append(perf_counter() - t0)
     return sorted(ts)[len(ts) // 2]
 
 
@@ -102,14 +106,14 @@ def cpu_decode_timed(comps, threads, warmup=2, reps=5):
     """Time CPU libzstd decode of ``comps`` on ``threads`` threads (-1: all cores).
     Returns seconds_median."""
     from multiprocessing.pool import ThreadPool
-    n = os.cpu_count() if threads == -1 else max(1, threads)
+    n = multiprocessing.cpu_count() if threads == -1 else max(1, threads)
     pool = ThreadPool(n)
     chunk = max(1, len(comps) // (4 * n))
 
     def one_run():
-        t0 = time.perf_counter()
+        t0 = perf_counter()
         pool.map(zstd.decompress, comps, chunk)
-        return time.perf_counter() - t0
+        return perf_counter() - t0
     try:
         for _ in range(warmup):
             one_run()
@@ -122,7 +126,7 @@ def cpu_decode_timed(comps, threads, warmup=2, reps=5):
 
 def run_baselines(comps, n_cpu=None):
     """Run both baselines on the same compressed frames; returns a dict of results."""
-    n_cpu = n_cpu or (os.cpu_count() if hasattr(os, "cpu_count") else 1)
+    n_cpu = n_cpu or multiprocessing.cpu_count()
 
     uncompressed, verified_nv = probe_nvcomp(comps)
     _cp, nvcomp = _cupy()

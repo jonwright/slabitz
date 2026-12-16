@@ -25,6 +25,8 @@ A mode a version's CLI lacks is n/a (recorded in the manifest, not a failure).
 
 Usage:  python3 tests/run_compat.py [--full DIR] [--manifest PATH] [--table-only]
 """
+from __future__ import print_function, division
+
 import argparse
 import ctypes as ct
 import hashlib
@@ -37,6 +39,7 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "tests"))
+from py23 import run, from_le  # noqa: E402
 
 LIB = os.path.join(ROOT, "build", "libslabitz.so")
 KDIR = os.environ.get("SLABITZ_KERNEL_DIR", os.path.join(ROOT, "build"))
@@ -174,7 +177,7 @@ def frame_spans(buf):
             cab += {0: 1, 1: 2, 2: 4, 3: 8}[fcs_flag]
         pos = orig + cab
         while True:
-            bh = int.from_bytes(buf[pos:pos + 3], "little")
+            bh = from_le(buf[pos:pos + 3])
             last = bh & 1
             btype = (bh >> 1) & 3
             bsize = (bh >> 3) & 0x3FFFFF
@@ -217,7 +220,7 @@ def cli_reference(manifest, entry, full_dir, devroot, version):
         dfile = os.path.join(devroot, "toolchains", "zstd-" + entry["version"],
                              "_dict.bin")
         cmd = [cli, "-d", "-c", "-D", dfile]
-    p = subprocess.run(cmd + [filepath], capture_output=True)
+    p = run(cmd + [filepath], capture=True)
     if p.returncode != 0:
         raise RuntimeError("%s CLI -d failed (%s): %s" % (
             version, p.returncode, p.stderr.decode("latin1")[:300]))
@@ -236,7 +239,7 @@ def bshuf_reference(entry, full_dir):
     # rounded down to a multiple of 8, min 128.
     if not block:
         block = max((8192 // elem) // 8 * 8, 128)
-    total = int.from_bytes(data[:8], "big")
+    total = struct.unpack(">Q", data[:8])[0]
     n = total // elem
     lib = ctypes.CDLL(BSHUF_LIB)
     lib.bshuf_decompress_zstd.restype = ctypes.c_int64
@@ -424,7 +427,7 @@ def main():
                    "--manifest", manifest_path,
                    "--dir", os.path.abspath(direc),
                    "--kd", KDIR]
-            p = subprocess.run(cmd, capture_output=True, text=True)
+            p = run(cmd, capture=True, text=True)
             key = "%s|%s" % (version, e["name"])
             if p.returncode != 0:
                 results_by_name[key] = {

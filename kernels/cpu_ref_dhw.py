@@ -32,10 +32,20 @@ def fse_elem_bitcnt(p):  return (p >> 8) & 0xFF
 def fse_elem_nstate(p):  return p >> 16
 
 
+def _load_le(data, off, size):
+    """Little-endian value of `size` bytes at `off` (partial reads zero-pad high)."""
+    b = bytearray(data)
+    end = min(off + size, len(b))
+    val = 0
+    for i in range(off, end):
+        val |= b[i] << (8 * (i - off))
+    return val
+
+
 def _byte_offset_load_u32(data, byte_offset):
     if byte_offset + 4 > len(data):
         return 0
-    return int.from_bytes(data[byte_offset:byte_offset + 4], "little")
+    return _load_le(data, byte_offset, 4)
 
 
 def bit_length_nonzero(v):

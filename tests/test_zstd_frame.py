@@ -14,6 +14,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.dirname(HERE))
 from zstd_compat import zstd  # noqa: E402
+from py23 import as_bytes  # noqa: E402
 from slabitz.zstd_frame import parse_frame  # noqa: E402
 
 P = zstd.CompressionParameter
@@ -45,7 +46,7 @@ def _with_dict_id(frame, nbytes):
 
 
 def _blocks_signature(blocks):
-    return [(b.type, b.last, bytes(b.data)) for b in blocks]
+    return [(b.type, b.last, as_bytes(b.data)) for b in blocks]
 
 
 def test_zstd_frame():

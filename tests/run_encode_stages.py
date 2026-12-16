@@ -6,9 +6,13 @@ Usage:
   python3 tests/run_encode_stages.py --fast     # small subset (for compute-sanitizer)
   python3 tests/run_encode_stages.py --bench    # throughput vs pac-zstd CPU
 """
+
+from __future__ import print_function, division
+
 import argparse
-import concurrent.futures
 import ctypes as ct
+import multiprocessing
+import multiprocessing.pool
 import os
 import sys
 import time
@@ -21,6 +25,7 @@ sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 sys.path.insert(0, os.path.join(ROOT, "tests"))
 
+from py23 import perf_counter, as_bytes, default_rng  # noqa: E402
 from slabitz import loader  # noqa: E402
 import kparams  # noqa: E402
 import pac_ref  # noqa: E402
@@ -85,7 +90,7 @@ def read_buf(lib, ec, name):
     buf = (ct.c_uint8 * max(n.value, 1))()
     rc = lib.sbz_ectx_read_buffer(ec, name.encode(), buf, ct.byref(n))
     assert rc == 0, "read_buffer(%s) failed: %s" % (name, lib.sbz_ectx_error(ec).decode())
-    return bytes(buf[: n.value])
+    return as_bytes(buf[: n.value])
 
 
 class PrimaryCuda:
@@ -158,7 +163,7 @@ class PrimaryCuda:
         buf = (ct.c_uint8 * nbytes)()
         rc = self.dtoh_fn(buf, ptr, nbytes)
         assert rc == 0, "cuMemcpyDtoH_v2 failed: %d" % rc
-        return bytes(buf)
+        return as_bytes(buf)
 
     def load_fn(self, cubin_path, name="main_0"):
         data = open(cubin_path, "rb").read()
@@ -231,7 +236,7 @@ def gpu_unshuffle_roundtrip(drv, fn_slow, transposed_bytes, frame_bytes, elem_si
 
 
 def test_transpose(lib, ec, drv, fn_slow, fast=False):
-    rng = np.random.default_rng(1701)
+    rng = default_rng(1701)
     dtypes = [np.uint8, np.uint16, np.uint32, np.uint64]
     total_blocks = 0
     total_bytes = 0
@@ -387,7 +392,7 @@ def test_parse(lib, ec, fast=False):
     total_blocks = 0
     total_seqs = 0
 
-    rng = np.random.default_rng(1702)
+    rng = default_rng(1702)
     synth_cases = [
         ("allzero_u16", [np.zeros(200003, dtype=np.uint16)], pac_ref.PAC_ZSTD_BLOCK),
         ("const_u32", [np.full(100007, 0x12345678, dtype=np.uint32)], pac_ref.PAC_ZSTD_BLOCK),
@@ -436,7 +441,7 @@ def run_bench(lib, ec, drv):
         ce[mask4m] = 0
 
     nframes = 16
-    ncpu = os.cpu_count() or 1
+    ncpu = multiprocessing.cpu_count() or 1
     print("\n=== T17 Bench (16 frames, transpose + parse GPU vs pac CPU; ncpu=%d) ===" % ncpu)
     for name, fr, codec, blk in [
         ("silicon_u16_lz4_56k", si, pac_ref.PAC_LZ4, pac_ref.PAC_LZ4_BLOCK),
@@ -456,9 +461,9 @@ def run_bench(lib, ec, drv):
             assert rc == 0
         times = []
         for _ in range(7):
-            t0 = time.perf_counter()
+            t0 = perf_counter()
             rc = lib.sbz_ectx_transpose_and_parse_device(ec, d_src, nframes, fb, e, blk, codec, 1)
-            t1 = time.perf_counter()
+            t1 = perf_counter()
             assert rc == 0
             times.append(t1 - t0)
         gpu_med = float(np.median(times))
@@ -469,10 +474,10 @@ def run_bench(lib, ec, drv):
         cap = pac.pac_bound(fb, e, blk)
         out = np.empty(cap, dtype=np.uint8)
         pac.pac_compress_chunk(enc, out.ctypes.data, cap, fr.ctypes.data, fb, e, blk)
-        t0 = time.perf_counter()
+        t0 = perf_counter()
         for _ in range(nframes):
             pac.pac_compress_chunk(enc, out.ctypes.data, cap, fr.ctypes.data, fb, e, blk)
-        cpu1_dt = time.perf_counter() - t0
+        cpu1_dt = perf_counter() - t0
         pac.pac_free(enc)
         cpu1_gbps = (batch.nbytes / 1e9) / cpu1_dt
 
@@ -493,11 +498,15 @@ def run_bench(lib, ec, drv):
                     created_encs.append(en)
             pac.pac_compress_chunk(tls.enc, tls.out.ctypes.data, cap, fr.ctypes.data, fb, e, blk)
 
-        with concurrent.futures.ThreadPoolExecutor(max_workers=ncpu) as pool:
+        pool = multiprocessing.pool.ThreadPool(ncpu)
+        try:
             list(pool.map(_worker, range(ncpu)))
-            t0 = time.perf_counter()
+            t0 = perf_counter()
             list(pool.map(_worker, range(nframes)))
-            cpun_dt = time.perf_counter() - t0
+            cpun_dt = perf_counter() - t0
+        finally:
+            pool.close()
+            pool.join()
         for en in created_encs:
             pac.pac_free(en)
         cpun_gbps = (batch.nbytes / 1e9) / cpun_dt

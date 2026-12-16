@@ -13,6 +13,8 @@ that: emit raw/RLE regions into the output, launch exec (which writes only the C
 Env: DSQ_SEED (payload generator seed). The payload alternates large compressible (repeated words)
 and large incompressible (random) runs so libzstd emits both raw and compressed blocks.
 """
+from __future__ import print_function, division
+
 import os
 import random
 import struct
@@ -23,6 +25,7 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "tests"))
+from py23 import as_bytes  # noqa: E402
 
 from slabitz import zstd_frame, loader
 from tools.edu_oracle import run_oracle
@@ -39,7 +42,7 @@ def make_payload(seed):
     parts = []
     for _ in range(8):
         parts.append((" ".join(random.choice(words) for _ in range(20000)) + " ").encode())
-        parts.append(bytes(random.randrange(0, 256) for _ in range(200000)))
+        parts.append(bytes(bytearray(random.randrange(0, 256) for _ in range(200000))))
     return b"".join(parts)
 
 
@@ -51,7 +54,7 @@ def main():
     nblk = len(blocks)
     cmp_blocks = [i for i, b in enumerate(blocks) if b.type_name == "compressed"]
     ncmp = len(cmp_blocks)
-    print(f"frame: {nblk} blocks ({ncmp} compressed), payload={len(payload)} bytes")
+    print("frame: %d blocks (%d compressed), payload=%d bytes" % (nblk, ncmp, len(payload)))
 
     d = run_oracle(comp, expected=payload)
     seq = d["SEQ"]
@@ -87,8 +90,8 @@ def main():
         starts_order[ord_] = acc_s
         acc_s += num_seqs
         blockids_order[ord_] = gi
-        print(f"  block{gi} (cmp ord {ord_}): seqs={num_seqs} out={info['block_decomp']} "
-              f"litType={info['lit_type']:#x} litSize={info['lit_size']}")
+        print("  block%d (cmp ord %d): seqs=%d out=%d litType=%#x litSize=%d"
+              % (gi, ord_, num_seqs, info["block_decomp"], info["lit_type"], info["lit_size"]))
         ll_all += info["ll"]
         ml_all += info["ml"]
         if info["lit_type"] == 0xC0000000:
@@ -105,7 +108,7 @@ def main():
     offs_all = global_finalise(infos_order, starts_order, blockids_order)
     total_seqs = len(offs_all)
     mism = sum(1 for j in range(total_seqs) if offs_all[j] != oracle_offs[j])
-    print(f"  global finalise: {mism}/{total_seqs} offset mismatches vs oracle")
+    print("  global finalise: %d/%d offset mismatches vs oracle" % (mism, total_seqs))
     if mism:
         return 1
 
@@ -122,7 +125,8 @@ def main():
         size_prefix.append(acc)
         dest_offs.append(acc - sz)
     out_size = len(payload)
-    print(f"assembled: total_seqs={total_seqs} src_over_size={acc} ({'OK' if acc==out_size else 'MISMATCH'})")
+    print("assembled: total_seqs=%d src_over_size=%d (%s)"
+          % (total_seqs, acc, "OK" if acc == out_size else "MISMATCH"))
 
     literals = b"".join(lit_all)
     per_seq_stream_seq_start = starts_order
@@ -144,7 +148,7 @@ def main():
 
     def dev(bytes_or_vals):
         if isinstance(bytes_or_vals, (bytes, bytearray)):
-            padded = bytes(bytes_or_vals) + b"\x00" * ((-len(bytes_or_vals)) % 4)
+            padded = as_bytes(bytes_or_vals) + b"\x00" * ((-len(bytes_or_vals)) % 4)
             m = loader.DeviceMemory(drv, len(padded))
             m.from_host(padded)
             return m
@@ -158,7 +162,7 @@ def main():
     lit_mem = dev(lit_src + b"\x00" * ((-len(lit_src)) % 4))
 
     # output buffer: host-emit raw/RLE regions, then exec writes CMP regions.
-    host_out = bytearray(bytes(out_size))
+    host_out = bytearray(out_size)
     for gi, b in enumerate(blocks):
         if b.type_name != "compressed":
             do = dest_offs[gi]
@@ -168,7 +172,7 @@ def main():
                 host_out[do:do + len(b.data)] = b.data * (len(b.data) and 1) or b""
     out_padded = out_size + ((-out_size) % 16)  # also viewed as u32 and uint4
     out_mem = loader.DeviceMemory(drv, out_padded)
-    out_mem.from_host(bytes(host_out) + b"\x00" * (out_padded - len(host_out)))
+    out_mem.from_host(bytes(bytearray(host_out)) + b"\x00" * (out_padded - len(host_out)))
 
     ctr = [0] * 24
     ctr[8] = ncmp; ctr[6] = total_seqs; ctr[15] = ncmp; ctr[18] = 1
@@ -208,22 +212,23 @@ def main():
     ]
     kparams.check_args("ExecuteSequences", args)
 
-    print(f"launching exec over {ncmp} CMP blocks ({nblk} total blocks)...", flush=True)
+    print("launching exec over %d CMP blocks (%d total blocks)..." % (ncmp, nblk))
+    sys.stdout.flush()
     bx = kparams.info("ExecuteSequences")["block_x"]
     fn(grid=(1, 1, 1), block=(bx, 1, 1), args=args, shared=0)
     drv.synchronize()
 
-    g_out = bytes(out_mem.to_host(out_padded)[:out_size])
+    g_out = as_bytes(out_mem.to_host(out_padded)[:out_size])
     ok = g_out == payload
-    print(f"{'PASS' if ok else 'FAIL'}: full-frame GPU decode == libzstd "
-          f"({out_size} bytes, {nblk} blocks, {ncmp} cmp)")
+    print("%s: full-frame GPU decode == libzstd (%d bytes, %d blocks, %d cmp)"
+          % ("PASS" if ok else "FAIL", out_size, nblk, ncmp))
     if not ok:
         for i in range(min(out_size, len(payload))):
             if g_out[i] != payload[i]:
-                print(f"  first diff at {i}: got={g_out[i]} want={payload[i]}")
+                print("  first diff at %d: got=%d want=%d" % (i, g_out[i], payload[i]))
                 break
-        print(f"  g_out[{0}:24]  = {list(g_out[0:24])}")
-        print(f"  payload[0:24]= {list(payload[0:24])}")
+        print("  g_out[0:24]  = %s" % (list(g_out[0:24]),))
+        print("  payload[0:24]= %s" % (list(payload[0:24]),))
     print("compared %d bytes" % (out_size if ok else 0))
     return 0 if ok and out_size > 0 else 1
 

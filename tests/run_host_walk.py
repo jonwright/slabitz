@@ -18,6 +18,9 @@ Finally it builds and runs the ASan/UBSan fuzz binary (tests/fuzz_host_walk.c)
 on a fixed-seed mutation corpus and requires that OK, CORRUPT and LIMIT are all
 reached with no sanitizer report (UNSUPPORTED is counted too).
 """
+
+from __future__ import print_function, division
+
 import ctypes as ct
 import os
 import random
@@ -32,6 +35,7 @@ from zstd_compat import zstd
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "tests"))
+from py23 import run, TimeoutExpired, which, from_le, to_le, as_bytes  # noqa: E402
 from tools.edu_oracle import run_oracle
 
 LIB = os.path.join(ROOT, "build", "libslabitz.so")
@@ -62,6 +66,7 @@ def _u32(buf, off):
 
 def _walk(buf, content_size):
     """DS-mirroring structural oracle. Returns (frames, frame_infos, raw, rle, cmp)."""
+    buf = bytearray(buf)  # buf[i] is an int on both Py2 and Py3
     n = content_size
     pos = 0
     frames, finfos = [], []
@@ -91,7 +96,7 @@ def _walk(buf, content_size):
         dict_val = 0
         if dict_flag:
             nb = {1: 1, 2: 2, 3: 4}[dict_flag]
-            dict_val = int.from_bytes(buf[pos:pos + nb], "little")
+            dict_val = from_le(buf[pos:pos + nb])
             pos += nb
         fcs_flag = (desc >> 6) & 0x3
         fcs_bytes = {0: (1 if single_seg else 0), 1: 2, 2: 4, 3: 8}[fcs_flag]
@@ -99,7 +104,7 @@ def _walk(buf, content_size):
             if fcs_bytes == 8:
                 uncomp = struct.unpack_from("<Q", buf, pos)[0]
             else:
-                uncomp = int.from_bytes(buf[pos:pos + fcs_bytes], "little")
+                uncomp = from_le(buf[pos:pos + fcs_bytes])
                 if fcs_bytes == 2:
                     uncomp += 256
             pos += fcs_bytes
@@ -181,7 +186,7 @@ def payload(seed):
     parts = []
     for _ in range(6):
         parts.append((" ".join(random.choice(words) for _ in range(15000)) + " ").encode())
-        parts.append(bytes(random.randrange(0, 256) for _ in range(60000)))
+        parts.append(bytes(bytearray(random.randrange(0, 256) for _ in range(60000))))
     return b"".join(parts)
 
 
@@ -191,8 +196,8 @@ def make_raw_rle_frame():
     desc = 0x20 | (0b10 << 6)  # single_segment, FCS flag=2 (4 bytes)
     b1 = 0 | (0 << 1) | (5 << 3)            # last=0, type=0 raw, size=5
     b2 = 1 | (1 << 1) | (300 << 3)          # last=1, type=1 rle, size=300
-    return struct.pack("<I", ZSTD_MAGIC) + bytes([desc]) + struct.pack("<I", total) + \
-        b1.to_bytes(3, "little") + b"HELLO" + b2.to_bytes(3, "little") + b"B"
+    return struct.pack("<I", ZSTD_MAGIC) + bytes(bytearray([desc])) + struct.pack("<I", total) + \
+        to_le(b1, 3) + b"HELLO" + to_le(b2, 3) + b"B"
 
 
 def make_skippable(payload_bytes):
@@ -234,16 +239,15 @@ def check_valid(lib, name, comp, expected, compared):
     finally:
         lib.sbz_dctx_destroy(dc)
 
-    ok = got == expected
-    compared += len(expected)  # one value per output byte
+    st = {"compared": compared, "ok": got == expected}
+    st["compared"] += len(expected)  # one value per output byte
 
     failures = []
 
     def chk(what, got_v, exp_v):
-        nonlocal compared, ok
-        compared += 1
+        st["compared"] += 1
         if got_v != exp_v:
-            ok = False
+            st["ok"] = False
             failures.append("%s: got %r exp %r" % (what, got_v, exp_v))
 
     chk("Frames", cnt.Frames, len(frames))
@@ -258,11 +262,12 @@ def check_valid(lib, name, comp, expected, compared):
     for f in failures:
         print("    " + f)
 
-    tag = "OK" if ok else "FAIL"
+    tag = "OK" if st["ok"] else "FAIL"
     print("[%s] %s: frames=%d raw/rle/cmp=%d/%d/%d outBytes=%d lit=%d seq=%d worth %d values"
           % (name, tag, cnt.Frames, cnt.Blocks_RAW, cnt.Blocks_RLE, cnt.Blocks_CMP,
-             len(got), cnt.HUF_Streams_DecodedBytes, cnt.Seq_Streams_DecodedItems, compared))
-    return compared, ok
+             len(got), cnt.HUF_Streams_DecodedBytes, cnt.Seq_Streams_DecodedItems,
+             st["compared"]))
+    return st["compared"], st["ok"]
 
 
 # ---------------------------------------------------------------- corrupt cases
@@ -273,9 +278,9 @@ def raw_frame(payload, fcs_flag=2, last=True, desc_or=0, corrupt_block=None,
     desc = 0x20 | (fcs_flag << 6) | desc_or
     if dict_id is not None:
         desc |= 0x01
-    out = struct.pack("<I", ZSTD_MAGIC) + bytes([desc])
+    out = struct.pack("<I", ZSTD_MAGIC) + bytes(bytearray([desc]))
     if not (desc & 0x20):
-        out += bytes([window if window is not None else 0])
+        out += bytes(bytearray([window if window is not None else 0]))
     if dict_id is not None:
         out += struct.pack("<B", dict_id)
     # content size
@@ -301,7 +306,7 @@ def raw_frame(payload, fcs_flag=2, last=True, desc_or=0, corrupt_block=None,
         bsize = 0
     lastbit = 0 if not_last else (1 if last else 0)
     bh = lastbit | (blk_type << 1) | (bsize << 3)
-    out += bh.to_bytes(3, "little")
+    out += to_le(bh, 3)
     if corrupt_block in ("type3", "rle_size0"):
         return out
     if blk_type == 2:
@@ -333,11 +338,11 @@ def hand_frame(blocks, window_log=None, fcs=None, dict_id=None):
         desc |= 2 << 6
     if dict_id is not None:
         desc |= 0x01
-    out = struct.pack("<I", ZSTD_MAGIC) + bytes([desc])
+    out = struct.pack("<I", ZSTD_MAGIC) + bytes(bytearray([desc]))
     if window_log is not None:
-        out += bytes([(window_log - 10) << 3])
+        out += bytes(bytearray([(window_log - 10) << 3]))
     if dict_id is not None:
-        out += bytes([dict_id])
+        out += bytes(bytearray([dict_id]))
     if fcs is not None:
         out += struct.pack("<I", fcs)
     for i, (btype, size, payload) in enumerate(blocks):
@@ -355,7 +360,7 @@ def rle_limit_frame():
     """
     nblocks = 32768  # 32768 x 128 KiB = 4 GiB > 0xFFFFFFF0
     # magic, desc (FCS flag 2: 4 bytes), window descriptor 2^17, content size 16
-    pre = struct.pack("<I", ZSTD_MAGIC) + bytes([0x80, (17 - 10) << 3]) + struct.pack("<I", 16)
+    pre = struct.pack("<I", ZSTD_MAGIC) + bytes(bytearray([0x80, (17 - 10) << 3])) + struct.pack("<I", 16)
     mid = b"\x02\x00\x10\x42" * (nblocks - 1)      # RLE, size=131072, last=0, symbol 'B'
     last = b"\x03\x00\x10\x42"                     # RLE, size=131072, last=1, symbol 'B'
     return pre + mid + last
@@ -373,16 +378,16 @@ def build_corrupt_cases():
     add_corrupt("C-skippable-past", struct.pack("<I", 0x184D2A50) + struct.pack("<I", 256),
                 SBZ_ERR_CORRUPT)
     # D. frame header runs past content (8-byte content size declared, none present)
-    add_corrupt("D-header-past", struct.pack("<I", ZSTD_MAGIC) + bytes([0xE0, 0x01]),
+    add_corrupt("D-header-past", struct.pack("<I", ZSTD_MAGIC) + bytes(bytearray([0xE0, 0x01])),
                 SBZ_ERR_CORRUPT)
     # E. reserved descriptor bit (bit 3) set
     fr = raw_frame(tiny)
-    add_corrupt("E-reserved-desc-bit", fr[:4] + bytes([fr[4] | 0x08]) + fr[5:], SBZ_ERR_CORRUPT)
+    add_corrupt("E-reserved-desc-bit", fr[:4] + bytes(bytearray([fr[4] | 0x08])) + fr[5:], SBZ_ERR_CORRUPT)
     # F. Dictionary_ID field (T09: UNSUPPORTED, any value, including 0)
-    add_corrupt("F-dict-id", struct.pack("<I", ZSTD_MAGIC) + bytes([0x21, 0x07, 0x05]),
+    add_corrupt("F-dict-id", struct.pack("<I", ZSTD_MAGIC) + bytes(bytearray([0x21, 0x07, 0x05])),
                 SBZ_ERR_UNSUPPORTED, "frame 0: dictionary")
     # G. block header (3 bytes) runs past content (frame not terminated)
-    add_corrupt("G-no-block", struct.pack("<I", ZSTD_MAGIC) + bytes([0x20, 0x00]),
+    add_corrupt("G-no-block", struct.pack("<I", ZSTD_MAGIC) + bytes(bytearray([0x20, 0x00])),
                 SBZ_ERR_CORRUPT)
     # H. reserved block type 3
     add_corrupt("H-reserved-block-type", raw_frame(tiny, corrupt_block="type3"),
@@ -416,7 +421,7 @@ def build_corrupt_cases():
     add_corrupt("T09-rle-block-over-window", hand_frame([(1, 1500, b"y")], window_log=10, fcs=1500),
                 SBZ_ERR_CORRUPT, "block size 1500 exceeds the block maximum 1024")
     add_corrupt("T09-cmp-block-over-fcs-window",
-                hand_frame([(2, 40, bytes(40))], fcs=32),
+                hand_frame([(2, 40, b"\x00" * 40)], fcs=32),
                 SBZ_ERR_CORRUPT, "block size 40 exceeds the block maximum 32")
 
 
@@ -444,9 +449,9 @@ def fuzz_seeds():
     size present/absent, checksums, skippable frames, concatenated frames."""
     rnd = random.Random(1234)
     text = b"hello-host-walk-fuzz " * 40
-    noise = bytes(rnd.getrandbits(8) for _ in range(700))       # incompressible -> raw block
-    zeros = bytes(300000)                                       # several RLE-ish 128 KiB blocks
-    mixed = (bytes(rnd.getrandbits(8) for _ in range(200)) + bytes(140000)) * 2
+    noise = bytes(bytearray(rnd.getrandbits(8) for _ in range(700)))       # incompressible -> raw block
+    zeros = b"\x00" * 300000                                        # several RLE-ish 128 KiB blocks
+    mixed = (bytes(bytearray(rnd.getrandbits(8) for _ in range(200))) + b"\x00" * 140000) * 2
     P = zstd.CompressionParameter
 
     def c(data, lvl, checksum=0, content_size=1):
@@ -471,7 +476,7 @@ def fuzz_seeds():
 
 
 def run_fuzz():
-    subprocess.run(["make", "-s", "-C", ROOT, "build/fuzz_host_walk"], check=True)
+    run(["make", "-s", "-C", ROOT, "build/fuzz_host_walk"], check=True)
     with open(CORPUS, "wb") as f:
         for comp in fuzz_seeds():
             f.write(struct.pack("<I", len(comp)))
@@ -482,17 +487,17 @@ def run_fuzz():
     # (2026-11-20), 0 of 30 with randomisation off. So run it under `setarch -R`
     # (no root needed); without setarch, retry a run that died that way.
     cmd = [FUZZ, CORPUS, str(FUZZ_MUTANTS)]
-    if shutil.which("setarch"):
+    if which("setarch"):
         cmd = ["setarch", platform.machine(), "-R"] + cmd
     for attempt in range(3):
         try:
             # cwd build/: a mutant that trips the binary's 10 s watchdog is saved
             # there as fuzz_hang.bin (exit 3)
-            p = subprocess.run(cmd, timeout=FUZZ_TIMEOUT, capture_output=True, text=True,
-                               cwd=os.path.dirname(FUZZ),
-                               env=dict(os.environ,
-                                        ASAN_OPTIONS="detect_leaks=0:abort_on_error=1"))
-        except subprocess.TimeoutExpired as ex:
+            p = run(cmd, timeout=FUZZ_TIMEOUT, capture=True, text=True,
+                    cwd=os.path.dirname(FUZZ),
+                    env=dict(os.environ,
+                             ASAN_OPTIONS="detect_leaks=0:abort_on_error=1"))
+        except TimeoutExpired as ex:
             err = ex.stderr if isinstance(ex.stderr, str) else (ex.stderr or b"").decode(
                 errors="replace")
             if "DEADLYSIGNAL" in err and "mutants" not in err and attempt < 2:
@@ -525,7 +530,7 @@ def run_fuzz():
 
 
 def main():
-    subprocess.run(["make", "-s", "-C", ROOT], check=True)
+    run(["make", "-s", "-C", ROOT], check=True)
     lib = load()
     compared = 0
     ok = True

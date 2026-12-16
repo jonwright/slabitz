@@ -5,6 +5,8 @@ chunks, filters with their options, frame count), plus sha256 from MANIFEST.sha2
 Usage: python3 tools/data_inventory.py <data/real dir>
 Read-only on the data. Needs h5py (the shared environment).
 """
+from __future__ import print_function, division
+
 import os
 import sys
 

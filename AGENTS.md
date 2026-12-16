@@ -39,7 +39,7 @@ shows up as a hang.
 
 | Area | State |
 |---|---|
-| Kernels (`SBZ_KERNELS_ID` `1875369e1c35bc30`) | **30 Slang entries** (decode + encode, shared stage code in `kernels/lib/`). Portable fatbins (`build/kernels/`): sm_35 (NVRTC 11.8), sm_50..sm_90 (nvcc 12.6), compute_90 PTX |
+| Kernels (`SBZ_KERNELS_ID` `6667e3f13b133710`) | **30 Slang entries** (decode + encode, shared stage code in `kernels/lib/`). Portable fatbins (`build/kernels/`): sm_35 (NVRTC 11.8), sm_50..sm_90 (nvcc 12.6), compute_90 PTX |
 | Decoders | `sbz_zstd_decode`, `sbz_bshuf_decode`, `sbz_bshuf_decode_device` (LZ4 fused/unfused + zstd device chunk walk). Byte-exact vs libzstd (`18d02cbf`..`1.6.0`), hdf5plugin, and 370-entry feature matrix (`run_features.py`); u8–u64, 8k–256k blocks, tails, corrupt input -> per-chunk `dev_err`. ExecuteSequences batched, and fused with the unshuffle for blocks up to 32 KiB (`T24`) |
 | Encoders (T17–T19, merged `3f25856`) | `sbz_bshuf_encode_device` + `sbz_bshuf_encode_bound`: bitshuffle-LZ4 (byte-identical to pac) and bitshuffle-zstd (-0.78% vs pac across 12-case matrix, decoded by slabitz, hdf5plugin, `check_rfc`, libzstd `18d02cbf`..`1.6.0`). Hardened C/Python safety + 50k-case ASan `fuzz_encode` + `compute-sanitizer` memcheck clean (`0` errors). L40S 16 frames/call: ZSTD 65.0 / 61.1 GB/s, LZ4 114.5 / 101.8 GB/s (`silicon_u16` / `ceo2_u32`) |
 | Hardware verified | Volta+ (`sm_89` L40S; `sm_70` 2x V100 on POWER9, whole suite, `T26`), Pascal (`sm_61` GTX 1050 Ti), Kepler (`sm_35` TITAN Black, driver 340 — both decode and encode verified). `sm_50` GTX 960M pending (`T05`) |
@@ -93,6 +93,20 @@ diffing one stage against `kernels/cpu_ref_*.py`).
   sm_89 cubins are byte-identical). `WaveIsFirstLane` reads the mask directly,
   so `tools/slang_compat.h` replaces it. A new wave intrinsic that reads the
   mask without a `*_sync` call needs the same treatment.
+- Python 2.7 and 3: every Python file in the repository (`slabitz/`, `tests/`,
+  `bench/`, `tools/`, `examples/`, `kernels/cpu_ref_*.py`) runs unchanged on
+  both, in ASCII. No f-strings, `nonlocal`, keyword-only arguments, annotations,
+  `print(flush=)`, `subprocess.run`/`timeout=`, `time.perf_counter`, `pathlib`,
+  `statistics`, `int.from_bytes`, `bytes(array)`; `print` and `/` need their
+  `__future__` imports. Tests, bench and tools take the helpers in
+  `tests/py23.py` (`run` with a timeout, `perf_counter`, `median`, `from_le`,
+  `as_bytes`, ...; its docstring lists the idioms). `sbz lint` (both
+  interpreters; CI runs it as `.github/workflows/lint.yml`) must pass before
+  every commit. Python 3 only code only in an exceptional case, marked
+  `# py3-only: <reason>` on the line (or `# py3-only-file: <reason>`), and said
+  in the report. `SBZ_PYTHON="singularity exec --nv
+  $SLABITZ_DEV_ROOT/shared/py27/snakepit-legacy.sif python2.7" sbz test` runs the
+  suite under 2.7 (T29).
 - Worker (DeepSeek via opencode) output is re-verified before commit; say in
   the commit message when a change was worker-drafted.
 - Work goes by task files in `docs/dev/` (see its README): one branch per

@@ -16,6 +16,9 @@ listed in EXPECTED_REJECT must be rejected with an SBZ_ERR code, and fails the
 test if the decoder accepts it or crashes.  Compared byte counts are printed
 and must be nonzero.
 """
+
+from __future__ import print_function, division
+
 import ctypes as ct
 import glob
 import subprocess
@@ -29,6 +32,7 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
+from py23 import run, as_bytes  # noqa: E402
 DATA = os.path.join(HERE, "data", "synth")
 LIB = os.path.join(ROOT, "build", "libslabitz.so")
 KDIR = os.environ.get("SLABITZ_KERNEL_DIR", os.path.join(ROOT, "build"))
@@ -101,7 +105,7 @@ def chunks_of(ds):
         info = ds.id.get_chunk_info(k)
         _, raw = ds.id.read_direct_chunk(info.chunk_offset)
         sel = tuple(slice(o, min(o + c, s)) for o, c, s in zip(info.chunk_offset, ds.chunks, ds.shape))
-        out.append((bytes(raw), np.ascontiguousarray(ds[sel]).tobytes()))
+        out.append((as_bytes(raw), np.ascontiguousarray(ds[sel]).tobytes()))
     return out
 
 
@@ -152,8 +156,8 @@ def check_zst(lib, path, want, failures, expect_reject=False):
     if expect_reject:
         # In a subprocess: a rejected frame has been seen to fault the CUDA
         # context (error 700), which would poison every later case.
-        r = subprocess.run([sys.executable, os.path.abspath(__file__), "--reject", path],
-                           capture_output=True, text=True, timeout=300)
+        r = run([sys.executable, os.path.abspath(__file__), "--reject", path],
+                capture=True, text=True, timeout=300)
         print("  %s: %s" % (name, r.stdout.strip().replace("\n", "; ")))
         if r.returncode != 0:
             failures.append("%s: expected a reject, got: %s %s" % (name, r.stdout.strip(), r.stderr.strip()[-200:]))

@@ -19,6 +19,8 @@ idle guard refuses a busy GPU unless --force-busy, and the output is then not a 
 SLABITZ_GATE_SELFTEST=slow[:CELL] adds a sleep of 10% of the call time inside the timed
 loop of one cell (default SELFTEST_CELL), to check that --compare catches it.
 """
+from __future__ import print_function, division
+
 import argparse
 import ctypes as ct
 import datetime
@@ -26,6 +28,7 @@ import json
 import os
 import re
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -42,7 +45,9 @@ os.environ.setdefault("CUDA_MODULE_LOADING", "EAGER")
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
+sys.path.insert(0, os.path.join(ROOT, "tests"))
 import pac_matrix as pm  # noqa: E402
+from py23 import perf_counter, makedirs  # noqa: E402
 
 # SLABITZ_LIB=<checkout>/build/libslabitz.so measures another commit's library and kernels
 # with this harness (T04: commits from before the gate; the C API is unchanged since the root
@@ -352,7 +357,7 @@ def h5_input(parts, nframes):
         for i in range(nframes):
             k = i % nch
             off = (k * ds.chunks[0],) + (0,) * (ds.ndim - 1)
-            chunks.append(bytes(ds.id.read_direct_chunk(off)[1]))
+            chunks.append(ds.id.read_direct_chunk(off)[1])
             want.append(np.ascontiguousarray(ds[k * ds.chunks[0]:(k + 1) * ds.chunks[0]]))
         return chunks, ds.dtype.itemsize, want
 
@@ -425,7 +430,7 @@ class Runner:
             return lambda: (self.check(dc, sync_fn(dc, src, n, inp.spans, nch, inp.elem)), 1)[1]
         if mode == "device":
             g = Geom(inp.elem, len(inp.want) // nch,
-                     int.from_bytes(bytes(inp.chunks[0][8:12]), "big"))
+                     struct.unpack(">I", inp.chunks[0][8:12])[0])
 
             def go(dc):
                 return lib.sbz_dctx_bslz4_decompress_device(dc, dev_src, n, inp.spans, nch,
@@ -482,9 +487,9 @@ class Runner:
             rep = self.make_call(inp, mode, dcs, dev_src)
             prev, warm = None, 0
             while warm < WARMUP_MAX:
-                t = time.perf_counter()
+                t = perf_counter()
                 k = rep()
-                cur = (time.perf_counter() - t) / k
+                cur = (perf_counter() - t) / k
                 warm += 1
                 if warm >= WARMUP and prev and abs(cur - prev) <= WARMUP_STABLE * prev:
                     break
@@ -494,17 +499,17 @@ class Runner:
             res["compared_bytes"] = self.compare(inp, dcs if mode != "sync" else dcs[:1])
             extra = 0.0
             if selftest:
-                t = time.perf_counter()
+                t = perf_counter()
                 k = rep()
-                extra = SELFTEST_FRACTION * (time.perf_counter() - t) / k
+                extra = SELFTEST_FRACTION * (perf_counter() - t) / k
                 res["selftest_sleep_s"] = extra
             ts = []
             for _ in range(REPS):
-                t = time.perf_counter()
+                t = perf_counter()
                 k = rep()
                 if extra:
                     time.sleep(extra * k)  # inside the timed interval (selftest only)
-                ts.append((time.perf_counter() - t) / k)
+                ts.append((perf_counter() - t) / k)
             q1, med, q3 = np.percentile(ts, [25, 50, 75])
             res.update(wall_ms=1e3 * med, iqr_ms=1e3 * (q3 - q1), reps=REPS,
                        wall_all_ms=[round(1e3 * x, 4) for x in ts])
@@ -539,7 +544,7 @@ class Runner:
                     self.check(dc, sync_fn(dc, src, n))
                 elif mode == "device":
                     g = Geom(inp.elem, len(inp.want) // nch,
-                             int.from_bytes(bytes(inp.chunks[0][8:12]), "big"))
+                             struct.unpack(">I", inp.chunks[0][8:12])[0])
                     self.check(dc, self.lib.sbz_dctx_bslz4_decompress_device(
                         dc, dev_src, n, inp.spans, nch, ct.byref(g)))
                     self.check(dc, self.lib.sbz_dctx_wait(dc))
@@ -583,10 +588,13 @@ def parse_profile(text, calls):
 
 # ------------------------------------------------------------------ GPU state
 
-def git(*args, root=ROOT):
+def git(*args, **kw):
+    root = kw.pop("root", ROOT)
+    if kw:
+        raise TypeError("git() got unexpected keyword arguments: %s" % ", ".join(sorted(kw)))
     try:
         return subprocess.check_output(["git", "-C", root] + list(args),
-                                       stderr=subprocess.DEVNULL).decode().strip()
+                                       stderr=open(os.devnull, "wb")).decode().strip()
     except Exception:
         return ""
 
@@ -668,7 +676,8 @@ def run_matrix(args, cuda, only, passes=1):
         if kind != "slow":
             raise SystemExit("SLABITZ_GATE_SELFTEST=%s: only 'slow[:CELL]' exists" % st)
         st_cell = c or SELFTEST_CELL
-        print("SELFTEST: 10%% sleep inside the timed loop of %s" % st_cell, flush=True)
+        print("SELFTEST: 10%% sleep inside the timed loop of %s" % st_cell)
+        sys.stdout.flush()
     out = [dict() for _ in range(passes)]
     prim = Prim(cuda)
     runner = Runner(lib, cuda, args.frames)
@@ -685,14 +694,15 @@ def run_matrix(args, cuda, only, passes=1):
                 try:
                     if spec["kind"] == "real":
                         if frames is None:
-                            t = time.perf_counter()
+                            t = perf_counter()
                             frames = cpu_frames_real(spec["data"], spec["dtype"], spec["mask"],
                                                      args.frames)
                             print("# %s_%s_%s: %d frames read in %.1f s" % (
                                 spec["data"], spec["dtype"], spec["mask"], len(frames),
-                                time.perf_counter() - t), flush=True)
+                                perf_counter() - t))
+                            sys.stdout.flush()
                         if spec["codec"] not in inputs:
-                            t = time.perf_counter()
+                            t = perf_counter()
                             fit = frames
                             if spec["fam"] == "zstd" and frames.nbytes > ZSTD_MAX_CALL_BYTES:
                                 fit = frames[:ZSTD_MAX_CALL_BYTES // frames[0].nbytes]
@@ -700,8 +710,8 @@ def run_matrix(args, cuda, only, passes=1):
                             inputs[spec["codec"]] = Input(spec["fam"], chunks,
                                                           frames.dtype.itemsize, fit)
                             print("#   %s encoded in %.1f s" % (spec["codec"],
-                                                               time.perf_counter() - t),
-                                  flush=True)
+                                                               perf_counter() - t))
+                            sys.stdout.flush()
                         inp = inputs[spec["codec"]]
                     elif spec["kind"] == "h5":
                         inp = Input(spec["fam"], *h5_input(spec["path"], args.frames))
@@ -710,7 +720,8 @@ def run_matrix(args, cuda, only, passes=1):
                 except Missing as e:
                     for p in range(passes):
                         out[p][name] = dict(status="missing", why=str(e))
-                    print("%-48s missing: %s" % (name, e), flush=True)
+                    print("%-48s missing: %s" % (name, e))
+                    sys.stdout.flush()
                     continue
                 for p in range(passes):
                     try:
@@ -730,9 +741,11 @@ def run_matrix(args, cuda, only, passes=1):
                             name, r["wall_ms"], r["iqr_ms"],
                             r["output_bytes"] / r["wall_ms"] / 1e6, r["compared_bytes"],
                             ("" if r["frames"] == args.frames else "  (%d frames)" % r["frames"])
-                            + ("" if passes == 1 else "  (pass %d)" % (p + 1))), flush=True)
+                            + ("" if passes == 1 else "  (pass %d)" % (p + 1))))
+                        sys.stdout.flush()
                     else:
-                        print("%-48s FAIL: %s" % (name, r["why"]), flush=True)
+                        print("%-48s FAIL: %s" % (name, r["why"]))
+                        sys.stdout.flush()
             del frames, inputs
     finally:
         runner.close()
@@ -777,7 +790,7 @@ def pac_version():
     src = os.path.dirname(os.path.dirname(p))
     try:
         return subprocess.check_output(["git", "-C", src, "describe", "--always", "--dirty"],
-                                       stderr=subprocess.DEVNULL).decode().strip()
+                                       stderr=open(os.devnull, "wb")).decode().strip()
     except Exception:
         return ""
 
@@ -949,7 +962,8 @@ def main():
     print("gate: %s (%s, %d SMs, driver %s), commit %s%s, kernels %s, %d frames/call, %s" % (
         hdr["gpu"]["name"], hdr["gpu"]["sm"], hdr["gpu"]["sm_count"], hdr["gpu"]["driver"],
         hdr["commit"][:10], " (dirty)" if hdr["commit_dirty"] else "", hdr["kernels_id"],
-        a.frames, hdr["slurm_node"] or hdr["host"]), flush=True)
+        a.frames, hdr["slurm_node"] or hdr["host"]))
+    sys.stdout.flush()
     t0 = time.time()
     passes = run_matrix(a, cuda, a.only, passes=2 if a.noise else 1)
     time.sleep(IDLE_SETTLE_S)
@@ -969,7 +983,7 @@ def main():
     results = [dict(hdr, cells=p) for p in passes]
     now = results[0]
     d = results_dir()
-    os.makedirs(d, exist_ok=True)
+    makedirs(d)
     stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
     path = a.output or os.path.join(d, "%s-%s-%s.json" % (hdr["gpu_slug"], hdr["commit"][:10],
                                                           stamp))
@@ -987,7 +1001,7 @@ def main():
                 hdr.get("not_a_baseline") or "cells not ok: " + ", ".join(bad)))
             return 1
         bpath = os.path.join(HERE, "baselines", hdr["gpu_slug"] + ".json")
-        os.makedirs(os.path.dirname(bpath), exist_ok=True)
+        makedirs(os.path.dirname(bpath))
         with open(bpath, "w") as f:
             json.dump(now, f, indent=1)
         print("wrote baseline %s" % bpath)
@@ -1012,8 +1026,8 @@ def main():
 def rerun_slow(a, cuda, base, now, slow, path):
     """Measures the cells that were over a time limit once more; the gate fails only on
     cells still over a limit in the re-run (plus every non-time failure of the first run)."""
-    print("\nre-run of %d cell(s) over a time limit: %s" % (len(slow), ", ".join(slow)),
-          flush=True)
+    print("\nre-run of %d cell(s) over a time limit: %s" % (len(slow), ", ".join(slow)))
+    sys.stdout.flush()
     names = set(slow)
     again = run_matrix(a, cuda, list(names), passes=1)[0]
     again = {n: r for n, r in again.items() if n in names}
@@ -1067,8 +1081,9 @@ def noise_report(r1, r2):
     if not ratios:
         return 1
     within = sum(1 for w, _ in ratios if w <= 1.03)
+    worst_w, worst_name = max(ratios)
     print("\nnoise: %d of %d cells within 1.03 (%.0f%%); largest %.3f (%s)" % (
-        within, len(ratios), 100.0 * within / len(ratios), *max(ratios)))
+        within, len(ratios), 100.0 * within / len(ratios), worst_w, worst_name))
     return 0
 
 

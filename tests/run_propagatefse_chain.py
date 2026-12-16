@@ -8,6 +8,9 @@ and compares the propagated result to kernels/cpu_ref_propagatefse.py.
 Usage:
     PYTHONPATH=$PWD python3 tests/run_propagatefse_chain.py build/pfi/pfi.cubin
 """
+
+from __future__ import print_function, division
+
 import ctypes as ct
 import struct
 import os
@@ -29,7 +32,7 @@ class Buf(ct.Structure):
 
 def dm(drv, src):
     m = loader.DeviceMemory(drv, len(src) * 4)
-    m.from_host(struct.pack(f"{len(src)}I", *src))
+    m.from_host(struct.pack("{}I".format(len(src)), *src))
     return m
 
 
@@ -52,7 +55,7 @@ def run_gpu(drv, fn, fse_ids, device_count=False):
     kparams.check_args("PropagateFseIndex", args)
     fn(grid=(nb, 1, 1), block=(BLOCK, 1, 1), args=args)
     drv.synchronize()
-    return list(struct.unpack(f"{n}I", idM.to_host(n * 4)))
+    return list(struct.unpack("{}I".format(n), idM.to_host(n * 4)))
 
 
 compared = 0
@@ -66,7 +69,7 @@ def check(name, fse_ids, device_count=False):
     compared += len(fse_ids)
     if device_count:
         name += " (count from Counters)"
-    print(f"  {name}: {'PASS' if not bad else 'FAIL'} ({len(bad)} mismatch)")
+    print("  {}: {} ({} mismatch)".format(name, "PASS" if not bad else "FAIL", len(bad)))
     if bad:
         print("    first few:", bad[:6])
         print("    first block cpu:", cpu[:BLOCK])

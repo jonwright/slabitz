@@ -18,6 +18,9 @@ exactly if the capacities overflowed. Checked here, every output byte-exact:
     size and level vs libzstd (zstd_compat);
   SLABITZ_CHECK_SYNC=1 forces the exact path on a warm context.
 """
+
+from __future__ import print_function, division
+
 import ctypes as ct
 import os
 import sys
@@ -25,6 +28,7 @@ import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "tests"))
+from py23 import temp_dir, default_rng  # noqa: E402
 from run_bshuf_chain import load, read_buf, make_h5, Span, KDIR  # noqa: E402
 
 
@@ -55,15 +59,14 @@ def main():
     lib.sbz_dctx_wait.argtypes = [ct.c_void_p]
     lib.sbz_dctx_decompress_frames.argtypes = [ct.c_void_p, ct.c_char_p, ct.c_size_t,
                                               ct.POINTER(Span), ct.c_uint32]
-    bad = 0
+    bad = [0]
     compared = 0
 
     def check(name, ok, detail=""):
-        nonlocal bad
-        bad += not ok
+        bad[0] += not ok
         print("%s %s%s" % ("ok  " if ok else "FAIL", name, (": " + detail) if detail else ""))
 
-    with tempfile.TemporaryDirectory(dir=os.path.join(ROOT, "build")) as td:
+    with temp_dir(dir=os.path.join(ROOT, "build")) as td:
         # small sparse chunks and bigger, denser ones (more literals and sequences)
         small = make_h5([("s%d" % i, "uint16", 200000, 0, 0, 101 + i) for i in range(3)], td)
         os.makedirs(os.path.join(td, "b"))
@@ -136,7 +139,7 @@ def main():
                 lib.sbz_dctx_destroy(d)
 
         # plain zstd frames, one context, growing size and level
-        rng = np.random.default_rng(5)
+        rng = default_rng(5)
         dc = lib.sbz_dctx_create_cuda(0, KDIR.encode(), err, len(err))
         try:
             for i, (n, lvl) in enumerate([(50000, 3), (50000, 3), (400000, 9), (1500000, 1),
@@ -160,8 +163,8 @@ def main():
         finally:
             lib.sbz_dctx_destroy(dc)
 
-    ok = bad == 0 and compared > 0
-    print("%s: %d B compared, %d failed" % ("PASS" if ok else "FAIL", compared, bad))
+    ok = bad[0] == 0 and compared > 0
+    print("%s: %d B compared, %d failed" % ("PASS" if ok else "FAIL", compared, bad[0]))
     return 0 if ok else 1
 
 

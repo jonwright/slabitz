@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Minimal quickstart: GPU bitshuffle-ZSTD and bitshuffle-LZ4 encode + decode."""
+from __future__ import print_function, division
 
 import os
 import sys
@@ -16,13 +17,13 @@ import slabitz  # noqa: E402
 
 def make_synthetic_detector_frame(shape=(512, 512), dtype=np.uint16, seed=42):
     """Generate a sparse X-ray detector-like frame with a few bright spots."""
-    rng = np.random.default_rng(seed)
+    rng = np.random.RandomState(seed)
     frame = rng.poisson(0.5, size=shape).astype(dtype)
     # Add a few synthetic Bragg-like spots
     for _ in range(25):
-        y = int(rng.integers(8, shape[0] - 8))
-        x = int(rng.integers(8, shape[1] - 8))
-        frame[y - 2 : y + 3, x - 2 : x + 3] += rng.integers(50, 500, size=(5, 5), dtype=dtype)
+        y = int(rng.randint(8, shape[0] - 8))
+        x = int(rng.randint(8, shape[1] - 8))
+        frame[y - 2 : y + 3, x - 2 : x + 3] += rng.randint(50, 500, size=(5, 5), dtype=dtype)
     return frame
 
 
@@ -47,17 +48,18 @@ def main():
             assert (err.get() == 0).all()
 
             decoded = out.get()[0]
-            assert np.array_equal(decoded, frame), f"{name} round-trip mismatch"
+            assert np.array_equal(decoded, frame), "{} round-trip mismatch".format(name)
             compared_bytes += frame.nbytes
 
             ratio = frame.nbytes / len(chunk)
             print(
-                f"{name:4s}: {frame.nbytes} B -> {len(chunk)} B "
-                f"(ratio {ratio:.2f}x, block_bytes={geom.block_bytes}) OK"
+                "{:4s}: {} B -> {} B "
+                "(ratio {:.2f}x, block_bytes={}) OK".format(
+                    name, frame.nbytes, len(chunk), ratio, geom.block_bytes)
             )
 
     assert compared_bytes > 0
-    print(f"PASS: {compared_bytes} bytes verified byte-exact")
+    print("PASS: {} bytes verified byte-exact".format(compared_bytes))
 
 
 if __name__ == "__main__":

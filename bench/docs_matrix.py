@@ -6,10 +6,10 @@ from $SLABITZ_EXAMPLES, runs device-resident GPU encode and decode for LZ4
 (56 KiB blocks) and ZSTD (248 KiB blocks), verifies byte-exact round-trip,
 and prints a Markdown table.
 """
+from __future__ import print_function, division
 
 import argparse
 import os
-import statistics
 import sys
 import time
 
@@ -20,6 +20,8 @@ import numpy as np
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
+sys.path.insert(0, os.path.join(_ROOT, "tests"))
+from py23 import median, perf_counter  # noqa: E402
 
 import slabitz  # noqa: E402
 from slabitz import _backend_drv as drv  # noqa: E402
@@ -89,7 +91,7 @@ def bench_one(dec, frame, nframes, codec, block_bytes, reps):
 
     enc_times = []
     for _ in range(reps):
-        t0 = time.perf_counter()
+        t0 = perf_counter()
         dec.encode_device(
             d_src,
             d_dst,
@@ -100,7 +102,7 @@ def bench_one(dec, frame, nframes, codec, block_bytes, reps):
             stream=stream,
         )
         dec.wait()
-        enc_times.append(time.perf_counter() - t0)
+        enc_times.append(perf_counter() - t0)
 
     # Prepare device decode buffers from the encoded chunks
     c_offs = offs[:nframes].astype(np.uint64)
@@ -122,15 +124,15 @@ def bench_one(dec, frame, nframes, codec, block_bytes, reps):
 
     dec_times = []
     for _ in range(reps):
-        t0 = time.perf_counter()
+        t0 = perf_counter()
         dec.decode_device(
             d_dst, c_offs, c_lens, d_out, codec=codec, geom=geom, err=d_err, stream=stream
         )
         dec.wait()
-        dec_times.append(time.perf_counter() - t0)
+        dec_times.append(perf_counter() - t0)
 
-    enc_s = statistics.median(enc_times)
-    dec_s = statistics.median(dec_times)
+    enc_s = median(enc_times)
+    dec_s = median(dec_times)
     enc_gbs = (raw_bytes / 1e9) / enc_s
     dec_gbs = (raw_bytes / 1e9) / dec_s
     enc_fps = nframes / enc_s
@@ -174,14 +176,17 @@ def main():
             total_compared += b1 + b2
             dt_short = "u16" if dt == np.uint16 else "u32"
             print(
-                f"| `{name}` | `{dt_short}` | `{mode}` | {nframes} | "
-                f"{r_lz4:.1f}x / {r_zst:.1f}x | "
-                f"{le_g:.2f} GB/s ({le_f:,.0f}) | {ld_g:.2f} GB/s ({ld_f:,.0f}) | "
-                f"{ze_g:.2f} GB/s ({ze_f:,.0f}) | {zd_g:.2f} GB/s ({zd_f:,.0f}) |"
+                "| `{}` | `{}` | `{}` | {} | "
+                "{:.1f}x / {:.1f}x | "
+                "{:.2f} GB/s ({:,.0f}) | {:.2f} GB/s ({:,.0f}) | "
+                "{:.2f} GB/s ({:,.0f}) | {:.2f} GB/s ({:,.0f}) |".format(
+                    name, dt_short, mode, nframes, r_lz4, r_zst, le_g, le_f, ld_g, ld_f,
+                    ze_g, ze_f, zd_g, zd_f)
             )
 
     assert total_compared > 0
-    print(f"\nVerified {total_compared:,} bytes byte-exact across {len(cases)} cases.")
+    print("\nVerified {:,} bytes byte-exact across {} cases.".format(
+        total_compared, len(cases)))
 
 
 if __name__ == "__main__":
