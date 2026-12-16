@@ -349,8 +349,8 @@ def run_tests(lib, ctx, drv, pac_path, fast=False):
     if enc is not None:
         pac.pac_free(enc)
     assert total_chunks > 0 and total_bytes > 0
-    print("T18 PASS: %d chunks, %d compressed bytes compared (byte-identical to pac, lz4+bitshuffle, hdf5plugin, slabitz RT, overflow, zero-alloc)" % (
-        total_chunks, total_bytes
+    print("T18 PASS: %d chunks, %d compressed bytes compared (%slz4+bitshuffle, hdf5plugin, slabitz RT, overflow, zero-alloc)" % (
+        total_chunks, total_bytes, "byte-identical to pac, " if pac_ok else ""
     ))
     finish(total_chunks, 0, not_run, "libpac.so missing", unit="chunks")
 
