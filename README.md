@@ -65,9 +65,10 @@ tables.
 
 ### Anywhere: pixi
 
-The checkout is git-only. Pixi, its package cache, build temp files and the
-environment live in a separate workspace (typically a gitignored `workspace/`
-symlink next to the checkout):
+`tools/setup_workspace.sh` keeps pixi, its package cache and build temp files in
+a workspace directory (by default the checkout's parent; put it on a large disk)
+and installs the environment into the checkout's `.pixi/` (gitignored), so
+nothing goes to `$HOME` or `/tmp`:
 
 ```bash
 WS=/path/to/workspace

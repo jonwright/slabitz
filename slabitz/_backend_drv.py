@@ -26,10 +26,8 @@
 """The CUDA calls the GPU/array classes need, on the CUDA driver API alone:
 libcuda is opened at run time (ctypes).  No cupy, NVRTC or CUDA runtime.
 
-Trimmed of the dead vendored bslz4_to_sparse code: the fatbin loader
-(_Module/_Kernel/build_module/_ARG) and the unused copy_rows/device_bytes/
-_CUDA_MEMCPY2D and l2_bytes/max_grid_x/memory_bytes/wait_default/free_pool
-helpers are gone.
+Trimmed to what slabitz uses (the fatbin loader and the helpers that only
+bslz4_to_sparse needs are gone; git history has them).
 
 Uses the device's primary context (shared with cupy, torch, jax).  A kernel runs on the calling
 thread's current stream (Stream.use()), as in cupy.  Every device-to-host copy (.get) waits for its
@@ -117,7 +115,6 @@ cuMemHostAlloc = _sig("cuMemHostAlloc", ctypes.POINTER(_P), _SZ, ctypes.c_uint)
 cuMemFreeHost = _sig("cuMemFreeHost", _P)
 cuMemcpyHtoDAsync = _sig("cuMemcpyHtoDAsync_v2", ctypes.c_uint64, _P, _SZ, _P)
 cuMemcpyDtoHAsync = _sig("cuMemcpyDtoHAsync_v2", _P, ctypes.c_uint64, _SZ, _P)
-cuMemcpy2DAsync = _sig("cuMemcpy2DAsync_v2", _P, _P)
 cuPointerGetAttribute = _sig("cuPointerGetAttribute", _P, ctypes.c_int, ctypes.c_uint64)
 cuMemsetD8Async = _sig("cuMemsetD8Async", ctypes.c_uint64, ctypes.c_ubyte, _SZ, _P)
 cuStreamCreate = _sig("cuStreamCreate", ctypes.POINTER(_P), ctypes.c_uint)

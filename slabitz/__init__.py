@@ -181,8 +181,8 @@ def _alloc_on_stream(cu, shape, dtype, c_stream, stream_obj=None):
     n = int(np.prod(shape_t, dtype=np.int64)) * dt.itemsize
     arr = cu.ndarray(shape_t, dt, cu._Alloc(n, c_stream))
     if c_stream is not None:
-        # also for a raw handle (several calls in flight): the block must not go back to the pool before
-        # the work queued on this stream is done
+        # also for a raw handle: with several calls in flight, the block must not go
+        # back to the pool before the work queued on this stream is done
         arr.record_stream(c_stream)
         if stream_obj is not None:
             arr._alloc._stream_ref = stream_obj
@@ -246,8 +246,7 @@ def _raise_rc(rc, msg, indices=(), codes=None):
 
 def _on_device(method):
     """Run a Decoder method with the Decoder's device current; the caller's current
-    context (or none) is current again afterwards, also on an exception (multi-GPU:
-    the caller's context is restored)."""
+    context (or none) is current again afterwards, also on an exception."""
 
     @functools.wraps(method)
     def wrapper(self, *args, **kwargs):
@@ -304,8 +303,8 @@ class Decoder(object):
         self._chunks_buf = None
         self._chunks_cap = 0
 
-        # Several calls in flight: every call queued since the last wait keeps its inputs, outputs and
-        # err array here until the wait (the C library may decode a call again from
+        # Several calls may be in flight: every call queued since the last wait keeps
+        # its inputs, outputs and err array here until the wait (the C library may decode a call again from
         # its inputs inside sbz_ctx_wait). Entries: (objects to keep, err_ptr, n).
         self._pending = []
         self._pinned_free = []  # page-locked upload buffers, reused after a wait
@@ -513,8 +512,8 @@ class Decoder(object):
         offs = ends - lens
         total_bytes = int(ends[-1])
 
-        # 2.1 (several calls in flight): every chunk must decode to one frame of `shape`; the output is
-        # laid out with that stride
+        # every chunk must decode to one frame of `shape`; the output is laid out
+        # with that stride
         for i, v in enumerate(views):
             if v.size < 12:
                 continue

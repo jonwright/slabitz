@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
-"""RETIRED (T01): a helper module now, not a test.  Its run() is the launcher that
+"""Helper module, not a test: its run() is the ParseCompressedBlocks launcher that
 compare_parse_blocks.py and compare_parse_blocks_cases.py call and check against
-kernels/cpu_ref_pcb.py; nothing compares it directly, so tests/run_kernel_scripts.sh
-runs the compare_parse_blocks* scripts instead.
+kernels/cpu_ref_pcb.py (tests/run_kernel_scripts.sh runs those).
 
 Run the DC ParseCompressedBlocks kernel on a single real compressed block.
 
