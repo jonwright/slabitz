@@ -13,15 +13,21 @@ in `docs/archive/dev/`, with a summary (and for wontfix, the reason) in
 
 ### Before the release, in this order
 
+The 2026-12-16 audit (`release_audit.md`, items A1-D10 with the maintainer's
+decisions) added T30-T34: tests that can fail, cleanup for maintainers,
+correctness fixes, a deliberate public API, and centre + zigzag. T23 is part of
+T30, T28 is part of T33, and T27 Part B is split between T32 and T33.
+
 | # | Task | Executor | Depends on | Status |
 |---|---|---|---|---|
-| T29 | [Every Python file runs on Python 2.7 and 3](T29_py2_py3_subset.md): `tools/lint_py.py`, `sbz lint`, CI `lint.yml`, `tests/py23.py` | Claude + worker | - | in review |
-| T29b | [The test suite runs on Python 2.7](T29b_py27_suite.md): `h5compat`, `bshuf_compat`, `NOT RUN` under 2.7 only | worker + Claude | T29, image `slabitz-py27.sif` | open |
-| T19b | Encoder performance gate: encode cells added to `bench/gate.py` and its L40S baseline (not a separate `encode_gate.py`); also the gate's noise in the LZ4 sync cells (minor item 4) | Claude | T19 | todo (task file to write) |
-| T28 | Encoder API (was minor item 5, `CF-07`): narrow mode as an API parameter instead of `SLABITZ_ENC_NARROW`, `encode_scratch_bytes(...)` in C and Python, `stream=` on `Decoder.encode()` | Claude | T19b (gate covers the encoder before its code moves) | todo (task file to write) |
-| T23 | Test harness speed & relative kernel symlinks (see minor items 1-2) | worker | - | todo (task file to write) |
+| T30 | [Tests that can fail, run everywhere, and run fast](T30_tests_that_fail.md): fuzz and reproducers fail on faults, `run_async_queue` runs, `compared N>0` rule, NOT RUN for missing optional inputs, one suite list, the crunch set in `sbz test`; absorbs T23 | worker + Claude | - | todo |
+| T31 | [Cleanup for human maintainers](T31_maintainer_cleanup.md): delete orphan scripts, ESRF infra to `tools/esrf/`, shared test helpers and paths, dead Python and C code, contradicting comments, dead links | worker + Claude (C) | T30 | todo |
+| T32 | [Correctness fixes](T32_correctness_fixes.md): error messages and codes, lost errors, encoder frees, 4 GiB chunk check, env vars read at create; Python tuple form, slack check, readback size, error detail, validation; examples | Claude | T31 | todo |
+| T19b | [Encoder cells in the gate, and the gate's node and noise problems](T19b_encoder_gate.md): 54 encode cells with a size check, A/B against the T19 merge, the node-dependent LZ4 async cells and noisy LZ4 sync cells (minor item 4), a new baseline | Claude (+ worker for the cells) | T32 | todo |
+| T33 | [The public API](T33_public_api.md): exported list, internals hidden (test build), soname and `make install`, `Codec`, `slabitz.cuda`, exceptions, uncompressed bitshuffle codec, `sbz_options`, non-blocking encoder; absorbs T28 and the header contract | Claude | T32, T19b | todo |
+| T34 | [Centre + zigzag before bitshuffle](T34_zigzag.md) (from neoshuf), experimental API option for every codec | Claude + worker | T33 | todo |
 | ext | External validators built on the ESRF root (minor item 3) | worker | - | todo |
-| T27 | [Release hygiene, header contract, plan-doc refresh, release checks](T27_release_hygiene.md) | worker + Claude (Part B) + user (Part F) | all of the above | todo, last |
+| T27 | [Release hygiene, docs for people, plan docs, CI, release checks](T27_release_hygiene.md) | worker + Claude + user (Part F) | all of the above | todo, last |
 
 ### Release checks (T27 Part F)
 
@@ -41,14 +47,7 @@ in `docs/archive/dev/`, with a summary (and for wontfix, the reason) in
 
 ## Minor debugging & polish items
 
-1. **`tools/sbz.sh` relative symlinks on crunch (`T23`):** `sbz build` links
-   `build/sm_35`, `build/kernels`, and kernel subdirs with `/gpfs/gd/...`
-   absolute paths that dangle on crunch (NFS `/data/...` only). Use relative
-   symlinks.
-2. **Test harness speed (`T23`):** `run_chain_stage01.py`, `run_chain_stage2.py`,
-   and `run_frame_bounds.py` spend ~35 s per case rebuilding inputs in Python
-   (`text()`); `run_bshuf_chain.py` spawns one subprocess per case (168 s). Cache
-   generated inputs once and drop unnecessary subprocesses.
+1. and 2. (relative kernel symlinks, test harness speed): now T30 Part G.
 3. **External validators on ESRF root (`ext`):** build `pac-zstd/build/check_rfc` and
    `build-compat/` (`verify_bshuf_zstd_1.5.2`, `verify_go`) in
    `$SLABITZ_DEV_ROOT/ext/pac-zstd` (without them, `run_zstd_encode.py` needs
@@ -57,14 +56,19 @@ in `docs/archive/dev/`, with a summary (and for wontfix, the reason) in
    which pac-zstd's Makefile takes as its build directory (a stray
    `x86_64-conda-linux-gnu/` made that way was removed on 2026-12-15;
    `tests/slurm/multi_gpu.sbatch` already unsets it).
-4. **Gate noise in the LZ4 sync cells (`T19b`):** single runs of
+4. **Gate noise in the LZ4 cells (`T19b`):** single runs of
    `lz4/*_u32_maskmax-1/sync` and `twin/ceo2_lz4_8k.mask0/sync` vary by up to
    1.33x on one node, beyond the IQR rule (T26 report section 3, A/B table). It
    predates T26. T19b changes the gate anyway: find the cause (host walk timing,
    clocks) and make those cells stable, or widen their limit with the reason.
+   Also node-dependent: on gpu5l40s-02 and -03, `lz4/ceo2_u32_mask0/async`,
+   `lz4/ceo2_u32_maskmax-1/async` and `lz4/thaumatin_u32_maskmax-1/async` fail
+   the +20% other-node limit by x1.31-1.56 on every compare (T29, T29b reports),
+   and pass on the baseline's node (x1.02-1.09). A compare off the baseline's
+   node cannot pass today: fix the cause or give those cells a per-node reason.
 
-The cupy/torch venv check is T27 Part F item 2, the encoder API polish is
-`T28`, and the PR CI is T27 Part E (the lint workflow is T29's). The separate
+The cupy/torch venv check is T27 Part F item 2, the encoder API polish (was
+`T28`) is part of T33, and the PR CI is T27 Part E (the lint workflow is T29's). The separate
 benchmark repo is wontfix (table above).
 
 ## Completed tasks (archived)
