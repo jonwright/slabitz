@@ -3,7 +3,7 @@
 Status: open
 Executor: worker (DeepSeek, script by script) + Claude (the helpers below, review)
 Depends on: T29; the image `$SLABITZ_DEV_ROOT/shared/py27/slabitz-py27.sif`, which
-the maintainer builds from `tools/py27.def` (agents do not download)
+the maintainer builds from `tools/esrf/py27.def` (agents do not download)
 Branch: `t29b-py27-suite`
 
 ## Background
@@ -147,7 +147,7 @@ through `gpu-run`.
      their LZ4 part (the examples do not use the fixture).
 5. A table in the report: compared counts per script under 3 and under 2.7, and
    not-run counts. Every script that runs under 2.7 compares a nonzero count.
-6. If `bench/` changed: `sbatch bench/gate.sbatch --compare` passes.
+6. If `bench/` changed: `sbatch bench/slurm/gate.sbatch --compare` passes.
 
 ## Reviewer checks
 

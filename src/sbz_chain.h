@@ -1,13 +1,16 @@
-/* slabitz device-resident decode chain (P2): the stage logic of DS zstdgpu.cpp
- * ported to C on top of the sbz_backend interface.
+/* slabitz device-resident decode chain: the stage logic of DS zstdgpu.cpp
+ * ported to C on top of the sbz_backend interface (stage 0 + 1: frame and block
+ * parse; stage 2: FSE, Huffman, literals, sequences, execute), plus the
+ * bitshuffle-LZ4 and bitshuffle-zstd chunk paths.
  *
- * Status: Stage 0 + Stage 1 (frame/block parse on the GPU). Stage 2 (FSE,
- * Huffman, literals, sequences, execute) is the next slice.
+ * Internal API (sbz_dctx_*), used by the tests and the benchmarks to run and
+ * inspect single stages; the public API is include/slabitz.h.
  *
- * DS runs in "readback mode" here (zstdgpu_IsReadbackRequired == 1): CUDA has
- * no ExecuteIndirect, so after each stage the Counters struct is read back and
- * the host does what ZstdGpuUpdateDispatchArgs.hlsl does (grid sizes) and what
- * zstdgpu_ResourceInfo_Stage_N_InitSize does (buffer sizes).
+ * CUDA has no ExecuteIndirect, so grid and buffer sizes come from the host:
+ * either from the Counters struct read back after each stage ("exact" mode,
+ * what DS calls readback mode: zstdgpu_IsReadbackRequired == 1), or, in the
+ * default queued mode, from capacities sized on the host and checked once at
+ * the wait (see sbz_dctx_bshuf_decompress_async).
  */
 #ifndef SBZ_CHAIN_H
 #define SBZ_CHAIN_H
@@ -90,7 +93,7 @@ typedef sbz_chunk sbz_frame_span;
 SBZ_API int sbz_dctx_decompress_frames(sbz_dctx *dc, const void *src, size_t srcSize,
                                      const sbz_frame_span *frames, uint32_t nframes);
 
-/* P3: decodes nchunks bitshuffle-zstd chunks (HDF5 filter 32008) held in src
+/* Decodes nchunks bitshuffle-zstd chunks (HDF5 filter 32008) held in src
  * (chunk i = bytes [chunks[i].offs, +chunks[i].size)) with element size elemSize.
  * Output in the device buffer "BshufOutput": the chunks' uncompressed data back to
  * back, in order (chunk i starts at the sum of the header totals of chunks 0..i-1).
@@ -115,7 +118,7 @@ SBZ_API int sbz_dctx_bslz4_decompress(sbz_dctx *dc, const void *src, size_t srcS
                                     const sbz_frame_span *chunks, uint32_t nchunks,
                                     uint32_t elemSize);
 
-/* P4 step 2a: the same decode, queued without waiting for the GPU. Walks the
+/* The same decode, queued without waiting for the GPU. Walks the
  * chunks on the host, queues the uploads, the decode and the unshuffle on the
  * context's stream, and returns. Host-side errors (bad chunk headers, limits) are
  * returned at once; a corrupt LZ4 block is reported by sbz_dctx_wait. Until
@@ -127,23 +130,23 @@ SBZ_API int sbz_dctx_bslz4_decompress_async(sbz_dctx *dc, const void *src, size_
                                           const sbz_frame_span *chunks, uint32_t nchunks,
                                           uint32_t elemSize);
 
-/* P4 step 2b: bitshuffle-zstd, queued as sbz_dctx_bslz4_decompress_async is. On
- * the context's first call (and with SLABITZ_CHECK_SYNC=1) it runs exactly, with
- * the counters read back after each stage; later calls size the literal and
- * sequence buffers from capacities learned before and are checked once by
- * sbz_dctx_wait, which redoes the call exactly if they overflowed or the input
- * is corrupt. So `src` and `chunks` must stay valid until sbz_dctx_wait returns. */
+/* Bitshuffle-zstd, queued as sbz_dctx_bslz4_decompress_async is. The literal and
+ * sequence buffers are sized from capacities learned on earlier calls (from a
+ * default estimate on the first) and checked once by sbz_dctx_wait, which redoes
+ * the call exactly, with the counters read back after each stage, if they
+ * overflowed or the input is corrupt. With SLABITZ_CHECK_SYNC=1 every call runs
+ * exactly. So `src` and `chunks` must stay valid until sbz_dctx_wait returns. */
 SBZ_API int sbz_dctx_bshuf_decompress_async(sbz_dctx *dc, const void *src, size_t srcSize,
                                           const sbz_frame_span *chunks, uint32_t nchunks,
                                           uint32_t elemSize);
 
-/* zstd calls of this context so far that ran exactly (first call, replays,
+/* zstd calls of this context so far that ran exactly (replays,
  * SLABITZ_CHECK_SYNC) and that were replayed, and the current literal-byte and
  * sequence capacities (debug/test/monitoring helper). Any argument may be NULL. */
 SBZ_API int sbz_dctx_zstd_stats(const sbz_dctx *dc, uint32_t *exact_calls, uint32_t *replays,
                               uint32_t *lit_cap, uint32_t *seq_cap);
 
-/* P4 step 2c: sbz_bshuf_geom is defined in slabitz.h (via sbz_backend.h). */
+/* sbz_bshuf_geom is defined in slabitz.h (via sbz_backend.h). */
 
 /* Bitshuffle-LZ4 from device memory, with no host pass over the compressed
  * bytes: `dev_src` (a CUdeviceptr in this context) holds srcSize bytes, and
@@ -185,7 +188,7 @@ SBZ_API int sbz_dctx_counters(const sbz_dctx *dc, sbz_counters *out);
  * decoded by the fused Lz4DecodeUnshuffle kernel (fused) and how many by
  * Lz4DecodeBlocks + the separate unshuffle (unfused). */
 SBZ_API int sbz_dctx_lz4_blocks(const sbz_dctx *dc, uint32_t *fused, uint32_t *unfused);
-/* T24: how many zstd frames of the last bitshuffle-zstd call were unshuffled inside
+/* How many zstd frames of the last bitshuffle-zstd call were unshuffled inside
  * ExecuteSequences (0 with SLABITZ_ZSTD_FUSED=0). Debug/tests. */
 SBZ_API int sbz_dctx_zstd_fused_frames(const sbz_dctx *dc, uint32_t *frames);
 

@@ -10,13 +10,17 @@ from an empty pixel in a sparse file).
 """
 
 import os
+import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))     # tools/synth
 WT = os.path.dirname(os.path.dirname(HERE))           # the checkout
-DEV_ROOT = os.environ.get("SLABITZ_DEV_ROOT") or os.path.dirname(os.path.dirname(WT))
-EXAMPLES = os.environ.get("SLABITZ_EXAMPLES", os.path.join(DEV_ROOT, "data", "real"))
-SYNTH_ROOT = os.environ.get("SLABITZ_SYNTH", os.path.join(DEV_ROOT, "data", "synth", "current"))
-PAC_LIB = os.environ.get("PAC_LIB", os.path.join(DEV_ROOT, "ext", "pac-zstd", "build", "libpac.so"))
+sys.path.insert(0, os.path.join(WT, "tests"))
+from paths import (dev_root, examples, synth, pac_lib)  # noqa: E402
+
+DEV_ROOT = dev_root()
+EXAMPLES = examples()
+SYNTH_ROOT = synth()
+PAC_LIB = pac_lib()
 PARAMS_DIR = os.path.join(HERE, "params")
 
 EIG = "entry_0000/ESRF-ID11/eiger/data"

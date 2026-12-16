@@ -35,6 +35,9 @@ from py23 import temp_dir, as_bytes  # noqa: E402
 from h5compat import read_chunk, zstd_fallback, decode_chunk  # noqa: E402
 from run_bshuf_chain import (load, read_buf, make_h5, Span, KDIR, find_chunked,  # noqa: E402
                              SBZ_ERR_CORRUPT)
+from sbzlib import Geom  # noqa: E402
+from sbzlib import cuda_driver as cuda  # noqa: E402
+from paths import example  # noqa: E402
 from outcome import finish, data_missing  # noqa: E402
 
 
@@ -57,36 +60,9 @@ def py27_fixtures():
         case_h5(k)
 
 
-class Geom(ct.Structure):
-    _fields_ = [("elemSize", ct.c_uint32), ("chunkBytes", ct.c_uint64),
-                ("blockBytes", ct.c_uint32)]
-
-
-def cuda():
-    cu = ct.CDLL("libcuda.so.1")
-    cu.cuInit(0)
-    dev = ct.c_int()
-    cu.cuDeviceGet(ct.byref(dev), 0)
-    ctx = ct.c_void_p()
-    if hasattr(cu, "cuDevicePrimaryCtxRetain"):
-        rc = cu.cuDevicePrimaryCtxRetain(ct.byref(ctx), dev)
-    else:  # driver 340 (CUDA 6.5)
-        rc = cu.cuCtxCreate_v2(ct.byref(ctx), 0, dev)
-    assert rc == 0 and cu.cuCtxSetCurrent(ctx) == 0
-    cu.cuMemAlloc_v2.argtypes = [ct.POINTER(ct.c_uint64), ct.c_size_t]
-    cu.cuMemcpyHtoD_v2.argtypes = [ct.c_uint64, ct.c_char_p, ct.c_size_t]
-    cu.cuMemFree_v2.argtypes = [ct.c_uint64]
-    return cu
-
-
 def main():
     import numpy as np
-    lib = load()
-    lib.sbz_dctx_bshuf_decompress_device.argtypes = [
-        ct.c_void_p, ct.c_uint64, ct.c_size_t, ct.POINTER(Span), ct.c_uint32,
-        ct.POINTER(Geom)]
-    lib.sbz_dctx_wait.argtypes = [ct.c_void_p]
-    lib.sbz_dctx_zstd_stats.argtypes = [ct.c_void_p] + [ct.POINTER(ct.c_uint32)] * 4
+    lib = load()  # sbzlib.load() declares bshuf_decompress_device/wait/zstd_stats
     cu = cuda()
     err = ct.create_string_buffer(512)
     dc = lib.sbz_dctx_create_cuda(0, KDIR.encode(), err, len(err))
@@ -233,9 +209,8 @@ def main():
         print("%s pac/%s: rc=%d, replays=%d, %d B" % ("ok  " if ok else "FAIL", stem, rc, nrep, tot))
 
     # Real zstd files (silicon, CeO2)
-    examples = os.environ.get("SLABITZ_EXAMPLES") or os.path.join(ROOT, "workspace", "examples")
     for name in ("silicon_u16_zstd2_256k.h5", "ceo2_u32_zstd2_256k.h5"):
-        path = os.path.join(examples, name)
+        path = example(name)
         if not os.path.exists(path):
             not_run[0] += data_missing("real data", path)
             continue

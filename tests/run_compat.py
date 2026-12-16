@@ -41,6 +41,7 @@ sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "tests"))
 from py23 import run, from_le  # noqa: E402
 from outcome import finish, data_missing  # noqa: E402
+from sbzlib import load, read_buf, FrameSpan, make_dctx  # noqa: E402
 
 LIB = os.path.join(ROOT, "build", "libslabitz.so")
 KDIR = os.environ.get("SLABITZ_KERNEL_DIR", os.path.join(ROOT, "build"))
@@ -75,47 +76,9 @@ class GpuFault(RuntimeError):
 
 
 # --------------------------------------------------------------------------
-# decoder plumbing
+# decoder plumbing (load/read_buf/make_dctx live in sbzlib.py, the one place
+# that loads libslabitz.so; FrameSpan there is the same struct as Span)
 # --------------------------------------------------------------------------
-class FrameSpan(ct.Structure):
-    _fields_ = [("offs", ct.c_uint64), ("size", ct.c_uint64)]
-
-
-def load():
-    lib = ct.CDLL(LIB)
-    lib.sbz_dctx_create_cuda.restype = ct.c_void_p
-    lib.sbz_dctx_create_cuda.argtypes = [ct.c_int, ct.c_char_p, ct.c_char_p,
-                                         ct.c_size_t]
-    lib.sbz_dctx_destroy.argtypes = [ct.c_void_p]
-    lib.sbz_dctx_error.restype = ct.c_char_p
-    lib.sbz_dctx_error.argtypes = [ct.c_void_p]
-    lib.sbz_dctx_decompress.argtypes = [ct.c_void_p, ct.c_char_p, ct.c_size_t]
-    lib.sbz_dctx_decompress_frames.argtypes = [ct.c_void_p, ct.c_char_p,
-                                               ct.c_size_t, ct.POINTER(FrameSpan),
-                                               ct.c_uint32]
-    lib.sbz_dctx_bshuf_decompress.argtypes = [ct.c_void_p, ct.c_char_p,
-                                              ct.c_size_t, ct.POINTER(FrameSpan),
-                                              ct.c_uint32, ct.c_uint32]
-    lib.sbz_dctx_read_buffer.argtypes = [ct.c_void_p, ct.c_char_p, ct.c_void_p,
-                                         ct.POINTER(ct.c_size_t)]
-    return lib
-
-
-def read_buf(lib, dc, name):
-    n = ct.c_size_t(0)
-    assert lib.sbz_dctx_read_buffer(dc, name.encode(), None, ct.byref(n)) == 0
-    b = ct.create_string_buffer(max(n.value, 1))
-    assert lib.sbz_dctx_read_buffer(dc, name.encode(), b, ct.byref(n)) == 0, \
-        lib.sbz_dctx_error(dc)
-    return b.raw[:n.value]
-
-
-def make_dctx(lib):
-    err = ct.create_string_buffer(512)
-    dc = lib.sbz_dctx_create_cuda(0, KDIR.encode(), err, len(err))
-    if not dc:
-        raise GpuFault("sbz_dctx_create_cuda: %s" % err.value.decode())
-    return dc
 
 
 def decompress_frames(lib, dc, data, spans):
@@ -286,7 +249,7 @@ def worker(args):
              "status": "ok", "reason": ""}
         dc = None
         try:
-            dc = make_dctx(lib)
+            dc = make_dctx(lib, exc=GpuFault)
             if entry["kind"] == "bshuf":
                 rc, got = decompress_bshuf(lib, dc, data, entry["bshuf"]["elem"])
             else:

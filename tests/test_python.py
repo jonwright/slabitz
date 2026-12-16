@@ -22,6 +22,7 @@ if ROOT not in sys.path:
 sys.path.insert(0, os.path.join(ROOT, "tests"))
 from py23 import perf_counter, default_rng, as_bytes  # noqa: E402
 from h5compat import read_chunk, zstd_fallback, decode_chunk, hdf5plugin_decode  # noqa: E402
+from paths import examples as paths_examples  # noqa: E402
 
 import slabitz  # noqa: E402
 try:
@@ -59,7 +60,7 @@ def _load_pac_fixtures():
 
 
 def _read_real_chunks(fname, limit):
-    examples = os.environ.get("SLABITZ_EXAMPLES", "")
+    examples = paths_examples()
     path = os.path.join(examples, fname) if examples else ""
     if not path or not os.path.isfile(path):
         if require_data():

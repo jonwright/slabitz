@@ -40,12 +40,10 @@ run_initresources_chain:InitResources
 run_lit_chain:-
 run_lit_gpu_chain:InitHuffmanTableAndDecompressLiterals
 run_memsetmemcpy_chain:MemsetMemcpy
-run_parse_blocks:ParseCompressedBlocks
 run_prefixsum_chain:PrefixSum
 run_propagatefse_chain:PropagateFseIndex
 run_pso_chain:PrefixSequenceOffsets
 run_seq_gpu_chain:DecompressSequences
-smoke_initfsetable:InitFseTable
 run_dsq_chain:-:DSQ_MULTI=1
 run_e2e_chain:-:DSQ_MULTI=1
 run_exec_gpu_chain:ExecuteSequences:DSQ_MULTI=1
@@ -57,12 +55,14 @@ run_seq_gpu_chain:DecompressSequencesMultiStream:DSQ_SEQMS=1,DSQ_MULTI=1
 "
 # kernel launchers that `sbz test` runs (tools/sbz.sh cmd_test), not this script
 IN_SBZ_TEST="run_unshuffle_slow run_unshuffle_warp"
+# launcher helpers run through the scripts that import them
+HELPERS="parse_blocks_ref"
 
 npass=0 nfail=0 nret=0
 # every kernel launcher in tests/ must be listed here or run by `sbz test`
 for f in $(grep -l "fn(grid=" tests/*.py); do
     b="$(basename "$f" .py)"
-    case " $IN_SBZ_TEST " in *" $b "*) continue ;; esac
+    case " $IN_SBZ_TEST $HELPERS " in *" $b "*) continue ;; esac
     if ! printf '%s\n' $SCRIPTS | grep -q "^$b:"; then
         echo "FAIL     $b (launches a kernel but is not listed in tests/run_kernel_scripts.sh)"
         nfail=$((nfail + 1))

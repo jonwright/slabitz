@@ -35,44 +35,15 @@ import time
 
 from py23 import run, TimeoutExpired, temp_dir, as_bytes, monotonic, default_rng
 from h5compat import read_chunk, bitshuffle_filter
-from outcome import finish, data_missing, NOT_RUN, require_data
+from outcome import finish, data_missing, NOT_RUN, require_data  # noqa: E402
+from sbzlib import load, read_buf, Span  # noqa: E402
+from paths import example  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LIB = os.path.join(ROOT, "build", "libslabitz.so")
 KDIR = os.environ.get("SLABITZ_KERNEL_DIR", os.path.join(ROOT, "build"))  # e.g. build/sm_35
 TIMEOUT = 180
 SBZ_ERR_ARGS, SBZ_ERR_CORRUPT, SBZ_ERR_LIMIT = -3, -5, -6
-
-
-class Span(ct.Structure):
-    _fields_ = [("offs", ct.c_uint64), ("size", ct.c_uint64)]
-
-
-def load():
-    lib = ct.CDLL(LIB)
-    lib.sbz_dctx_create_cuda.restype = ct.c_void_p
-    lib.sbz_dctx_create_cuda.argtypes = [ct.c_int, ct.c_char_p, ct.c_char_p, ct.c_size_t]
-    lib.sbz_dctx_destroy.argtypes = [ct.c_void_p]
-    lib.sbz_dctx_error.restype = ct.c_char_p
-    lib.sbz_dctx_error.argtypes = [ct.c_void_p]
-    lib.sbz_dctx_bslz4_decompress.argtypes = [ct.c_void_p, ct.c_char_p, ct.c_size_t,
-                                             ct.POINTER(Span), ct.c_uint32, ct.c_uint32]
-    lib.sbz_dctx_read_buffer.argtypes = [ct.c_void_p, ct.c_char_p, ct.c_void_p,
-                                        ct.POINTER(ct.c_size_t)]
-    lib.sbz_dctx_lz4_blocks.argtypes = [ct.c_void_p, ct.POINTER(ct.c_uint32),
-                                       ct.POINTER(ct.c_uint32)]
-    lib.sbz_dctx_lz4_blocks.restype = ct.c_int
-    lib.sbz_dctx_bslz4_decompress_async.argtypes = lib.sbz_dctx_bslz4_decompress.argtypes
-    lib.sbz_dctx_wait.argtypes = [ct.c_void_p]
-    return lib
-
-
-def read_buf(lib, dc, name):
-    n = ct.c_size_t(0)
-    assert lib.sbz_dctx_read_buffer(dc, name.encode(), None, ct.byref(n)) == 0
-    b = ct.create_string_buffer(max(n.value, 1))
-    assert lib.sbz_dctx_read_buffer(dc, name.encode(), b, ct.byref(n)) == 0
-    return b.raw[:n.value]
 
 
 def decode(lib, dc, raw_chunks, elem_size):
@@ -711,10 +682,9 @@ def main():
     c, b = run_case(["--async", "two-ctx"], "async two-ctx")
     compared += c
     bad += b
-    examples = os.environ.get("SLABITZ_EXAMPLES") or os.path.join(ROOT, "workspace", "examples")
     paths = []
     for name in ("silicon_lz4.h5", "ceo2_lz4.h5"):
-        path = os.path.join(examples, name)
+        path = example(name)
         if os.path.exists(path):
             paths.append(path)
         else:

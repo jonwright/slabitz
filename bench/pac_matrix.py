@@ -20,28 +20,10 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "tests"))
 from py23 import perf_counter  # noqa: E402
 from h5compat import read_chunk, bitshuffle_filter  # noqa: E402
+from sbzlib import load as load_slabitz, Span, read_buf  # noqa: E402
+from paths import pac_lib as paths_pac_lib, examples as paths_examples  # noqa: E402
 LIB = os.path.join(ROOT, "build", "libslabitz.so")
 KDIR = os.environ.get("SLABITZ_KERNEL_DIR", os.path.join(ROOT, "build"))
-
-
-class Span(ct.Structure):
-    _fields_ = [("offs", ct.c_uint64), ("size", ct.c_uint64)]
-
-
-def load_slabitz():
-    lib = ct.CDLL(LIB)
-    lib.sbz_dctx_create_cuda.restype = ct.c_void_p
-    lib.sbz_dctx_create_cuda.argtypes = [ct.c_int, ct.c_char_p, ct.c_char_p, ct.c_size_t]
-    lib.sbz_dctx_destroy.argtypes = [ct.c_void_p]
-    lib.sbz_dctx_error.restype = ct.c_char_p
-    lib.sbz_dctx_error.argtypes = [ct.c_void_p]
-    lib.sbz_dctx_bshuf_decompress.argtypes = [
-        ct.c_void_p, ct.c_char_p, ct.c_size_t, ct.POINTER(Span), ct.c_uint32, ct.c_uint32
-    ]
-    lib.sbz_dctx_read_buffer.argtypes = [
-        ct.c_void_p, ct.c_char_p, ct.c_void_p, ct.POINTER(ct.c_size_t)
-    ]
-    return lib
 
 
 def load_pac(pac_path):
@@ -92,14 +74,6 @@ def encode_pac_zstd(pac, enc, fr, block_bytes):
     return buf[:m].tobytes()
 
 
-def read_buf(lib, dc, name):
-    n = ct.c_size_t(0)
-    assert lib.sbz_dctx_read_buffer(dc, name.encode(), None, ct.byref(n)) == 0
-    b = ct.create_string_buffer(max(n.value, 1))
-    assert lib.sbz_dctx_read_buffer(dc, name.encode(), b, ct.byref(n)) == 0
-    return b.raw[:n.value]
-
-
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--frames", type=int, default=4)
@@ -107,17 +81,12 @@ def main():
     ap.add_argument("--block-kb", type=int, default=248)
     ap.add_argument("--codec", choices=("both", "pac", "stock"), default="both")
     ap.add_argument("--raw", type=int, default=0, metavar="PCT")
-    ap.add_argument(
-        "--pac-lib",
-        default=os.environ.get(
-            "PAC_LIB", os.path.join(os.path.dirname(ROOT), "pac-zstd", "build", "libpac.so")
-        ),
-    )
+    ap.add_argument("--pac-lib", default=paths_pac_lib())
     ap.add_argument("--only", default="", help="substring filter on case name")
     ap.add_argument("--no-verify", action="store_true")
     a = ap.parse_args()
 
-    ex = os.environ.get("SLABITZ_EXAMPLES", "")
+    ex = paths_examples()
     needed = [
         "silicon_u16_zstd2_256k.h5",
         "ceo2_u32_zstd2_256k.h5",
@@ -126,7 +95,7 @@ def main():
     ]
     if not ex or not all(os.path.isfile(os.path.join(ex, fn)) for fn in needed):
         if os.environ.get("SLABITZ_REQUIRE_DATA") == "1":
-            missing = [fn for fn in needed if not os.path.isfile(os.path.join(ex, fn))]
+            missing = [fn for fn in needed if not (ex and os.path.isfile(os.path.join(ex, fn)))]
             print("FAIL: data required but missing: %s (set SLABITZ_EXAMPLES)" % ", ".join(missing))
             return 1
         print("skip pac_matrix: SLABITZ_EXAMPLES missing required files (%s)" % ex)

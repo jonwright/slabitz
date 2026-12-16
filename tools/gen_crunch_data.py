@@ -46,6 +46,7 @@ from py23 import default_rng, makedirs  # noqa: E402
 from h5compat import read_chunk, bitshuffle_filter  # noqa: E402
 from bshuf_compat import bitshuffle  # noqa: E402  (the package, or its numpy backport)
 from zstd_compat import zstd  # noqa: E402
+from sbzlib import load, Span, Counters  # noqa: E402
 
 
 # ------------------------------------------------------------ data generators
@@ -180,33 +181,10 @@ def main(argv=None):
 
 
 # ------------------------------------------------------------ optional report
-class Counters(ct.Structure):
-    _fields_ = [(n, ct.c_uint32) for n in (
-        "FseHufW FseLLen FseOffs FseMLen DecompressLiteralsGroups HUF_WgtStreams "
-        "Seq_Streams_DecodedItems HUF_Streams_DecodedBytes Seq_Streams HUF_Streams HufLit "
-        "RAW_Streams RLE_Streams Blocks_RAW Blocks_RLE Blocks_CMP BlocksBytes_RAW "
-        "BlocksBytes_RLE Frames Frames_UncompressedByteSize "
-        "Frames_AcceptedUncompressedByteSize Frames_RequestTooLarge").split()]
-
-
-class Span(ct.Structure):
-    _fields_ = [("offs", ct.c_uint64), ("size", ct.c_uint64)]
-
-
 def report(data, names):
     LIB = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "build", "libslabitz.so")
     kdir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "build")
-    lib = ct.CDLL(LIB)
-    lib.sbz_dctx_create_cuda.restype = ct.c_void_p
-    lib.sbz_dctx_create_cuda.argtypes = [ct.c_int, ct.c_char_p, ct.c_char_p, ct.c_size_t]
-    lib.sbz_dctx_destroy.argtypes = [ct.c_void_p]
-    lib.sbz_dctx_error.restype = ct.c_char_p
-    lib.sbz_dctx_error.argtypes = [ct.c_void_p]
-    lib.sbz_dctx_bshuf_decompress.argtypes = [ct.c_void_p, ct.c_char_p, ct.c_size_t,
-                                             ct.POINTER(Span), ct.c_uint32, ct.c_uint32]
-    lib.sbz_dctx_read_buffer.argtypes = [ct.c_void_p, ct.c_char_p, ct.c_void_p,
-                                         ct.POINTER(ct.c_size_t)]
-    lib.sbz_dctx_counters.argtypes = [ct.c_void_p, ct.POINTER(Counters)]
+    lib = load(LIB)  # sbzlib.py declares create_cuda/bshuf_decompress/counters
     err = ct.create_string_buffer(512)
     lines = ["name\te\traw\trle\tcmp\thufStreams\tseqStreams\tfse\tcmpBlocks_tot"]
     failed = compared = 0

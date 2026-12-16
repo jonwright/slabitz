@@ -78,13 +78,13 @@ typedef struct sbz_cuda {
     int prim;     /* 1: ctx is the device's primary context, retained by us */
     CUdevice dev;
     int ordinal;         /* device ordinal of ctx (sbz_ctx_device) */
-    int depth;           /* T26: nesting depth of the enter/leave bracket */
-    CUcontext saved;     /* T26: the caller's context, restored by the outermost leave */
+    int depth;           /* nesting depth of the enter/leave bracket */
+    CUcontext saved;     /* the caller's context, restored by the outermost leave */
     CUstream stream;     /* active stream (own_stream or caller's stream) */
     CUstream own_stream; /* backend's own non-blocking stream */
     CUevent done_ev;     /* event recorded at end of each public API call */
     int has_done_ev;
-    CUevent slot_ev[SBZ_SLOT_EVENTS]; /* T25: staging-slot events (record_slot) */
+    CUevent slot_ev[SBZ_SLOT_EVENTS]; /* staging-slot events (record_slot) */
     int has_slot_ev[SBZ_SLOT_EVENTS];
     uint64_t n_allocs;
     char kernel_dir[1024];
@@ -98,7 +98,7 @@ typedef struct sbz_cuda {
     unsigned long prof_n[SBZK_COUNT + 6];
     /* SLABITZ_TRACE=1: a CUDA event before and after every upload, download,
      * fill and launch on the stream, no syncs; the device timeline is printed
-     * to stderr at destroy, one "gztrace" line per op, in microseconds on a
+     * to stderr at destroy, one "sbztrace" line per op, in microseconds on a
      * clock shared by every context of the process (each context's origin event
      * is aligned to the host clock at create, so lines of several contexts can be
      * merged to within some microseconds). For finding what overlaps. */
@@ -175,6 +175,7 @@ static void trace_add(sbz_cuda *c, int slot, CUevent a)
         }                                                                       \
     } while (0)
 
+static void set_err(sbz_backend *be, const char *fmt, ...) SBZ_PRINTF(2, 3);
 static void set_err(sbz_backend *be, const char *fmt, ...)
 {
     va_list ap;
@@ -324,7 +325,7 @@ static void cuda_destroy(sbz_backend *be)
         fprintf(stderr, "  %-40s %9.3f\n", "total", 1e3 * tot);
     }
     if (c->ctx) {
-        /* T26: the caller's context (saved by an enclosing enter, or current now)
+        /* the caller's context (saved by an enclosing enter, or current now)
          * is restored at the end, unless it is the context this destroys. */
         CUcontext saved = NULL;
         if (c->depth > 0)
@@ -345,7 +346,7 @@ static void cuda_destroy(sbz_backend *be)
                 const int s = c->tr[i].slot;
                 c->cu.EventElapsedTime(&ta, c->trace_origin, c->tr[i].a);
                 c->cu.EventElapsedTime(&tb, c->trace_origin, c->tr[i].b);
-                fprintf(stderr, "gztrace %p %12.1f %12.1f %s\n", (void *)c, off + 1e3 * ta,
+                fprintf(stderr, "sbztrace %p %12.1f %12.1f %s\n", (void *)c, off + 1e3 * ta,
                         off + 1e3 * tb, s < SBZK_COUNT ? sbz_kernel_table[s].name : kProfOps[s - SBZK_COUNT]);
                 c->cu.EventDestroy(c->tr[i].a);
                 c->cu.EventDestroy(c->tr[i].b);
@@ -389,7 +390,7 @@ static void cuda_destroy(sbz_backend *be)
     free(c);
 }
 
-/* T26: the context bracket (sbz_backend.h). The outermost enter saves the
+/* The context bracket (sbz_backend.h). The outermost enter saves the
  * thread's current context and makes ours current (no switch when it already
  * is); the matching leave restores it. Every stream and memory operation below
  * requires the bracket: the exported entry points take it, so the caller's
@@ -583,7 +584,7 @@ static int load_kernel(sbz_cuda *c, int k)
     }
     if (CU(c->cu.ModuleGetFunction(&c->fn[k], c->mod[k], sbz_kernel_table[k].entry),
            "cuModuleGetFunction")) {
-        c->cu.ModuleUnload(c->mod[k]); /* T25 (1.10): do not leak the module */
+        c->cu.ModuleUnload(c->mod[k]); /* do not leak the module */
         c->mod[k] = NULL;
         c->fn[k] = NULL;
         return SBZ_ERR_KERNEL;
@@ -718,7 +719,7 @@ static uint64_t cuda_alloc_count(sbz_backend *be)
     return c->n_allocs;
 }
 
-/* T26: a caller stream of another context would fail part-way through a queued
+/* A caller stream of another context would fail part-way through a queued
  * call (or run on the wrong device): reject it before anything is queued. Only
  * drivers with cuStreamGetCtx (API 9.2+) can tell; driver 340 cannot. */
 static int cuda_check_stream(sbz_backend *be, void *stream)
@@ -839,8 +840,8 @@ sbz_backend *sbz_cuda_create(int device, const char *kernel_dir, char *errbuf, s
         goto fail_msg;
     if (CU(c->cu.CtxGetCurrent(&cur), "cuCtxGetCurrent"))
         goto fail_msg;
-    c->saved = cur; /* T26: restored before returning, on success and failure */
-    /* Which CUDA context (T26):
+    c->saved = cur; /* restored before returning, on success and failure */
+    /* Which CUDA context:
      *   device >= 0: the caller's current context if it is on `device` (borrowed:
      *     the caller's buffers belong to it), else the device's primary context,
      *     retained (shared, refcounted: what cupy, torch and jax use), else, on

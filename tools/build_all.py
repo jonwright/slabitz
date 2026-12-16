@@ -11,7 +11,8 @@ one module/fatbin: the DS headers (zstdgpu_shaders.h) are include-guarded, so a
 combined module compiles the shader entry bodies once under the FIRST kernel's
 macro state (e.g. IS_MULTI_WAVE), silently breaking every later kernel that sets
 its own. Per-kernel cubins, each loaded as its own CUDA module, are the correct
-artifact. (tools/build_cuda_fatbin.py remains only as an experimental note.)
+artifact. (The NVRTC helper once shipped in tools/build_cuda_fatbin.py, an
+experimental fatbin path, now lives in tools/nvrtc.py.)
 
 Tooling (in order): $SLANGC/env/--slangc then third_party/slang/bin/slangc;
 $NVCC/env/--nvcc then `nvcc`. Always run slangc vendored in-repo so results don't

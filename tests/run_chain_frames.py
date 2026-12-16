@@ -26,29 +26,12 @@ import tempfile
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 from py23 import run, TimeoutExpired, as_bytes, default_rng  # noqa: E402
 from h5compat import bshuf_zstd_chunks  # noqa: E402
+from sbzlib import load, read_buf, Span  # noqa: E402
 
 LIB = os.path.join(ROOT, "build", "libslabitz.so")
 KDIR = os.environ.get("SLABITZ_KERNEL_DIR", os.path.join(ROOT, "build"))  # e.g. build/sm_35
 TIMEOUT = 120
 SBZ_ERR_ARGS, SBZ_ERR_CORRUPT = -3, -5
-
-
-class Span(ct.Structure):
-    _fields_ = [("offs", ct.c_uint64), ("size", ct.c_uint64)]
-
-
-def load():
-    lib = ct.CDLL(LIB)
-    lib.sbz_dctx_create_cuda.restype = ct.c_void_p
-    lib.sbz_dctx_create_cuda.argtypes = [ct.c_int, ct.c_char_p, ct.c_char_p, ct.c_size_t]
-    lib.sbz_dctx_destroy.argtypes = [ct.c_void_p]
-    lib.sbz_dctx_error.restype = ct.c_char_p
-    lib.sbz_dctx_error.argtypes = [ct.c_void_p]
-    lib.sbz_dctx_decompress_frames.argtypes = [ct.c_void_p, ct.c_char_p, ct.c_size_t,
-                                              ct.POINTER(Span), ct.c_uint32]
-    lib.sbz_dctx_read_buffer.argtypes = [ct.c_void_p, ct.c_char_p, ct.c_void_p,
-                                        ct.POINTER(ct.c_size_t)]
-    return lib
 
 
 def walk_chunk(chunk, elem):
@@ -91,14 +74,6 @@ def make_chunks():
 def py27_fixtures():
     """tests/make_py27_fixtures.py"""
     list(make_chunks())
-
-
-def read_buf(lib, dc, name):
-    n = ct.c_size_t(0)
-    assert lib.sbz_dctx_read_buffer(dc, name.encode(), None, ct.byref(n)) == 0
-    b = ct.create_string_buffer(max(n.value, 1))
-    assert lib.sbz_dctx_read_buffer(dc, name.encode(), b, ct.byref(n)) == 0
-    return b.raw[:n.value]
 
 
 def run_one(name):

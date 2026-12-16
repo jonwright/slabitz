@@ -30,16 +30,19 @@ sys.path.insert(0, os.path.join(ROOT, "tests"))
 from py23 import perf_counter, default_rng, as_bytes, run, from_le  # noqa: E402
 from h5compat import hdf5plugin_decode, read_dataset  # noqa: E402
 from outcome import finish, data_missing  # noqa: E402
+from sbzlib import load as sbz_load, Chunk, Geom  # noqa: E402
+from sbzlib import PrimaryCuda  # noqa: E402
+from paths import pac_lib as paths_pac_lib, examples as paths_examples, example  # noqa: E402
 import pac_ref  # noqa: E402
 
 LIB = os.path.join(ROOT, "build", "libslabitz.so")
 KDIR = os.environ.get("SLABITZ_KERNEL_DIR", os.path.join(ROOT, "build"))
-_PAC_LIB_ENV = os.environ.get("PAC_LIB", "")
-PAC_ROOT = (
-    os.path.dirname(os.path.dirname(os.path.abspath(_PAC_LIB_ENV)))
-    if _PAC_LIB_ENV
-    else os.path.join(os.path.dirname(ROOT), "pac-zstd")
-)
+# libpac.so (paths.pac_lib: PAC_LIB, else $SLABITZ_DEV_ROOT/ext/pac-zstd/build);
+# its pac-zstd source root holds build/check_rfc and build-compat/verify_* (none
+# without libpac.so: those validators then do not exist and are not run).
+_pac_lib_path = paths_pac_lib()
+PAC_ROOT = (os.path.dirname(os.path.dirname(os.path.abspath(_pac_lib_path)))
+            if _pac_lib_path else "$PAC_LIB")
 CHECK_RFC = os.path.join(PAC_ROOT, "build", "check_rfc")
 VERIFY_152 = os.path.join(PAC_ROOT, "build-compat", "verify_bshuf_zstd_1.5.2")
 VERIFY_GO = os.path.join(PAC_ROOT, "build-compat", "verify_go")
@@ -50,118 +53,19 @@ SBZ_CODEC_ZSTD = 2
 PAC_ZSTD = 2
 
 
-class SbzChunk(ct.Structure):
-    _fields_ = [("offs", ct.c_uint64), ("size", ct.c_uint64)]
-
-
-class SbzBshufGeom(ct.Structure):
-    _fields_ = [
-        ("elemSize", ct.c_uint32),
-        ("chunkBytes", ct.c_uint64),
-        ("blockBytes", ct.c_uint32),
-    ]
-
-
-class PrimaryCuda:
-    """Tiny ctypes wrapper over device 0's context, made current before sbz_ctx_create."""
-
-    def __init__(self):
-        cu = ct.CDLL(os.environ.get("CUDA_DRIVER", "libcuda.so.1"))
-        self.cu = cu
-        cu.cuCtxGetCurrent.argtypes = [ct.POINTER(ct.c_void_p)]
-        cu.cuCtxSetCurrent.argtypes = [ct.c_void_p]
-        self._pctx = ct.c_void_p()
-        assert cu.cuInit(0) == 0, "cuInit failed"
-        rc = cu.cuCtxGetCurrent(ct.byref(self._pctx))
-        assert rc == 0, "cuCtxGetCurrent failed: %d" % rc
-        if not self._pctx.value:
-            # T26: the library leaves no context of its own current, so make device 0's
-            # primary context (driver 340: one of our own) current before sbz_*_create,
-            # which then uses it: our buffers and the library's share a context.
-            d = ct.c_int()
-            assert cu.cuDeviceGet(ct.byref(d), 0) == 0, "cuDeviceGet failed"
-            retain = getattr(cu, "cuDevicePrimaryCtxRetain", None)
-            if retain is not None:
-                retain.argtypes = [ct.POINTER(ct.c_void_p), ct.c_int]
-                rc = retain(ct.byref(self._pctx), d)
-            else:
-                cu.cuCtxCreate_v2.argtypes = [ct.POINTER(ct.c_void_p), ct.c_uint, ct.c_int]
-                rc = cu.cuCtxCreate_v2(ct.byref(self._pctx), 0, d)
-            assert rc == 0 and self._pctx.value, "device 0 context: CUresult %d" % rc
-            cu.cuCtxSetCurrent(self._pctx)
-        self.mem_alloc = cu.cuMemAlloc_v2
-        self.mem_alloc.argtypes = [ct.POINTER(ct.c_uint64), ct.c_size_t]
-        self.mem_free = cu.cuMemFree_v2
-        self.mem_free.argtypes = [ct.c_uint64]
-        self.htod_fn = cu.cuMemcpyHtoD_v2
-        self.htod_fn.argtypes = [ct.c_uint64, ct.c_void_p, ct.c_size_t]
-        self.dtoh_fn = cu.cuMemcpyDtoH_v2
-        self.dtoh_fn.argtypes = [ct.c_void_p, ct.c_uint64, ct.c_size_t]
-
-    def alloc(self, nbytes):
-        self.cu.cuCtxSetCurrent(self._pctx)
-        p = ct.c_uint64(0)
-        rc = self.mem_alloc(ct.byref(p), max(nbytes, 4))
-        assert rc == 0, "cuMemAlloc_v2 failed: %d" % rc
-        return p.value
-
-    def free(self, ptr):
-        if ptr:
-            self.cu.cuCtxSetCurrent(self._pctx)
-            self.mem_free(ptr)
-
-    def htod(self, ptr, data_bytes):
-        self.cu.cuCtxSetCurrent(self._pctx)
-        buf = (ct.c_uint8 * len(data_bytes)).from_buffer_copy(data_bytes)
-        rc = self.htod_fn(ptr, buf, len(data_bytes))
-        assert rc == 0, "cuMemcpyHtoD_v2 failed: %d" % rc
-
-    def dtoh(self, ptr, nbytes):
-        self.cu.cuCtxSetCurrent(self._pctx)
-        buf = (ct.c_uint8 * nbytes)()
-        rc = self.dtoh_fn(buf, ptr, nbytes)
-        assert rc == 0, "cuMemcpyDtoH_v2 failed: %d" % rc
-        return as_bytes(buf)
-
-
 def load_sbz():
-    lib = ct.CDLL(LIB)
-    lib.sbz_ctx_create.argtypes = [ct.c_int, ct.c_char_p, ct.c_char_p, ct.c_size_t]
-    lib.sbz_ctx_create.restype = ct.c_void_p
-    lib.sbz_ctx_destroy.argtypes = [ct.c_void_p]
-    lib.sbz_ctx_error.argtypes = [ct.c_void_p]
-    lib.sbz_ctx_error.restype = ct.c_char_p
-    lib.sbz_ctx_wait.argtypes = [ct.c_void_p]
-    lib.sbz_ctx_wait.restype = ct.c_int
-    lib.sbz_ctx_alloc_count.argtypes = [ct.c_void_p]
-    lib.sbz_ctx_alloc_count.restype = ct.c_uint64
-    lib.sbz_bshuf_encode_bound.argtypes = [ct.c_uint32, ct.c_uint32, ct.c_uint32, ct.c_uint64]
-    lib.sbz_bshuf_encode_bound.restype = ct.c_uint64
-    lib.sbz_bshuf_encode_device.argtypes = [
-        ct.c_void_p, ct.c_int, ct.c_uint32, ct.c_uint32,
-        ct.c_uint64, ct.c_uint32, ct.c_uint64, ct.c_uint64,
-        ct.c_uint64, ct.c_uint64, ct.c_void_p,
-    ]
-    lib.sbz_bshuf_encode_device.restype = ct.c_int
-    lib.sbz_bshuf_decode_device.argtypes = [
-        ct.c_void_p, ct.c_int, ct.POINTER(SbzBshufGeom), ct.c_uint64,
-        ct.POINTER(SbzChunk), ct.c_uint32, ct.c_uint64, ct.c_uint64,
-        ct.c_uint64, ct.c_uint64, ct.c_void_p,
-    ]
-    lib.sbz_bshuf_decode_device.restype = ct.c_int
-    return lib
+    return sbz_load()  # sbzlib.py declares the whole public + internal API
 
 
 def pac_lib():
     """The libpac.so to use, and whether it exists (Part F1: libpac.so is optional).
 
-    $PAC_LIB wins when it points at a real file; when it is unset (or set to a path
-    that does not exist) the default beside pac-zstd is tried. Returns (path, ok)."""
-    p = os.environ.get("PAC_LIB", "")
+    paths.pac_lib() gives PAC_LIB (or a path that does not exist when it is set to
+    one; the caller reports NOT RUN for those cases).  Returns (path, ok)."""
+    p = paths_pac_lib()
     if p:
         return p, os.path.isfile(p)
-    default = os.path.join(os.path.dirname(ROOT), "pac-zstd", "build", "libpac.so")
-    return default, os.path.isfile(default)
+    return "$PAC_LIB", False
 
 
 def load_pac(pac_path):
@@ -197,7 +101,7 @@ def write_pacc_corpus(path, records):
 def load_matrix_cases():
     """(cases, not_run_delta). The matrix dataset cases, or ([], 1) when SLABITZ_EXAMPLES
     is missing (reported through outcome.data_missing)."""
-    ex = os.environ.get("SLABITZ_EXAMPLES", "")
+    ex = paths_examples()
     needed = ["mask.h5", "silicon_u16_zstd2_256k.h5", "ceo2_u32_zstd2_256k.h5", "thaumatin_9_1_000001.h5"]
     if not (ex and all(os.path.isfile(os.path.join(ex, fn)) for fn in needed)):
         print("matrix: not run (SLABITZ_EXAMPLES unset or incomplete)")
@@ -260,11 +164,11 @@ def gpu_decode_verify(lib, ctx, cu, chunks, expected_frames, elem_size, block_by
     nframes = len(chunks)
     frame_bytes = expected_frames[0].nbytes
     blob = b"".join(chunks)
-    c_arr = (SbzChunk * nframes)()
-    geom = SbzBshufGeom(elem_size, frame_bytes, block_bytes)
+    c_arr = (Chunk * nframes)()
+    geom = Geom(elem_size, frame_bytes, block_bytes)
     off = 0
     for i, ch in enumerate(chunks):
-        c_arr[i] = SbzChunk(off, len(ch))
+        c_arr[i] = Chunk(off, len(ch))
         off += len(ch)
     d_in = cu.alloc(max((len(blob) + 15) & ~3, 16))
     d_out = cu.alloc(nframes * frame_bytes)
@@ -590,7 +494,6 @@ def run_bench():
     cu = PrimaryCuda()  # first: sbz_ctx_create uses its context
     ctx = lib.sbz_ctx_create(0, KDIR.encode(), err, len(err))
     assert ctx, "sbz_ctx_create failed: %s" % err.value.decode()
-    ex = os.environ.get("SLABITZ_EXAMPLES", "")
     ncpu = multiprocessing.cpu_count() or 4
     nframes = 16
     blk = 253952
@@ -613,7 +516,7 @@ def run_bench():
             ("silicon_u16", "silicon_u16_zstd2_256k.h5", np.uint16),
             ("ceo2_u32", "ceo2_u32_zstd2_256k.h5", np.uint32),
         ):
-            with h5py.File(os.path.join(ex, fname), "r") as f:
+            with h5py.File(example(fname), "r") as f:
                 arr = read_dataset(f["entry_0000/ESRF-ID11/eiger/data"], 0).astype(dt, copy=False)
             elem = arr.dtype.itemsize
             raw = np.ascontiguousarray(arr).tobytes()

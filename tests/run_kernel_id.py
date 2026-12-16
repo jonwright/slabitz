@@ -20,6 +20,7 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LIB = os.path.join(ROOT, "build", "libslabitz.so")
 BUILD = os.path.join(ROOT, "build")
+from sbzlib import load  # noqa: E402
 
 
 def create(lib, kdir):
@@ -31,10 +32,7 @@ def create(lib, kdir):
 
 
 def main():
-    lib = ct.CDLL(LIB)
-    lib.sbz_dctx_create_cuda.restype = ct.c_void_p
-    lib.sbz_dctx_create_cuda.argtypes = [ct.c_int, ct.c_char_p, ct.c_char_p, ct.c_size_t]
-    lib.sbz_dctx_destroy.argtypes = [ct.c_void_p]
+    lib = load()  # sbzlib.py declares create_cuda/destroy
 
     hdr = open(os.path.join(ROOT, "src", "sbz_kernels_gen.h")).read()
     m = re.search(r'#define SBZ_KERNELS_ID "([0-9a-f]{16})"', hdr)

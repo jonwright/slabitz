@@ -29,9 +29,9 @@ from run_api import (load_lib, cuda, d_alloc, d_to_bytes, d_to_int32s, make_span
                      SBZ_ERR_LIMIT, SBZ_CODEC_LZ4, SBZ_CODEC_ZSTD)
 from run_bshuf_chain import KDIR  # noqa: E402
 from outcome import finish, data_missing  # noqa: E402
+from paths import example  # noqa: E402
 
 SBZ_ERR_RETRY = -9
-EX = os.environ.get("SLABITZ_EXAMPLES", "")
 SMALL = "--small" in sys.argv
 COMPARED = [0]
 FAILED = []
@@ -41,7 +41,7 @@ _REPORTED_MISSING = set()
 
 def path(name):
     """The data file's path, or None if it is missing (a case to not run)."""
-    p = os.path.join(EX, name)
+    p = example(name)
     if not os.path.exists(p):
         return None
     return p
@@ -49,7 +49,7 @@ def path(name):
 
 def _report_missing(fname):
     """Emit a data_missing() line once per missing file; returns its count."""
-    p = os.path.join(EX, fname)
+    p = example(fname)
     if p in _REPORTED_MISSING:
         return 0
     _REPORTED_MISSING.add(p)

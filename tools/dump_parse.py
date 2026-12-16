@@ -19,6 +19,7 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tests"))
 from py23 import as_bytes  # noqa: E402
+from sbzlib import load  # noqa: E402
 
 COUNTERS = ("FseHufW FseLLen FseOffs FseMLen DecompressLiteralsGroups HUF_WgtStreams "
             "Seq_Streams_DecodedItems HUF_Streams_DecodedBytes Seq_Streams HUF_Streams HufLit "
@@ -63,16 +64,10 @@ def main():
     print("input %s: %d frame(s), %d bytes, sizes %s" % (a.chunk, len(spans), len(src),
                                                         [s for _, s in spans]))
 
-    lib = ct.CDLL(a.lib)
-    lib.sbz_dctx_create_cuda.restype = ct.c_void_p
-    lib.sbz_dctx_create_cuda.argtypes = [ct.c_int, ct.c_char_p, ct.c_char_p, ct.c_size_t]
-    lib.sbz_dctx_error.restype = ct.c_char_p
-    lib.sbz_dctx_error.argtypes = [ct.c_void_p]
-    lib.sbz_dctx_parse.argtypes = [ct.c_void_p, ct.c_char_p, ct.c_size_t]
+    lib = load(a.lib)
+    # this reads the counters as a flat u32 array, not as the Counters struct that
+    # sbzlib declares for sbz_dctx_counters, so rebind its second argtype.
     lib.sbz_dctx_counters.argtypes = [ct.c_void_p, ct.c_void_p]
-    lib.sbz_dctx_read_buffer.argtypes = [ct.c_void_p, ct.c_char_p, ct.c_void_p,
-                                        ct.POINTER(ct.c_size_t)]
-    lib.sbz_dctx_destroy.argtypes = [ct.c_void_p]
 
     err = ct.create_string_buffer(512)
     dc = lib.sbz_dctx_create_cuda(a.device, a.kernels.encode(), err, len(err))

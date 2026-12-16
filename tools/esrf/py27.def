@@ -9,7 +9,7 @@
 # libzstd 1.3.3 is older than the versions slabitz supports.
 #
 # The maintainer builds it (it downloads from PyPI; agents do not):
-#   singularity build --fakeroot $SLABITZ_DEV_ROOT/shared/py27/slabitz-py27.sif tools/py27.def
+#   singularity build --fakeroot $SLABITZ_DEV_ROOT/shared/py27/slabitz-py27.sif tools/esrf/py27.def
 # Outside ESRF, point From: at a copy of snakepit-legacy.sif.
 Bootstrap: localimage
 From: /data/id11/jon/hdftest/slabitz/shared/py27/snakepit-legacy.sif

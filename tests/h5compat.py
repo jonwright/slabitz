@@ -2,7 +2,7 @@
 
     from h5compat import bitshuffle_filter, h5_zstd_ok, chunk_coords, read_chunk, NOT_RUN
 
-The 2.7 image (tools/py27.def) has h5py 2.10 on HDF5 1.10.4 and hdf5plugin 2.3.2, the
+The 2.7 image (tools/esrf/py27.def) has h5py 2.10 on HDF5 1.10.4 and hdf5plugin 2.3.2, the
 last releases for Python 2. Four things differ from the Python 3 stack:
 
 - hdf5plugin 2.3.2's Bitshuffle takes (nelems, lz4) and has no zstd. bitshuffle_filter()

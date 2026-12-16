@@ -22,13 +22,14 @@ if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 sys.path.insert(0, os.path.join(_ROOT, "tests"))
 from py23 import median, perf_counter  # noqa: E402
+from paths import examples as paths_examples  # noqa: E402
 
 import slabitz  # noqa: E402
 from slabitz import _backend_drv as drv  # noqa: E402
 
 
 def load_matrix_cases():
-    ex = os.environ.get("SLABITZ_EXAMPLES", "")
+    ex = paths_examples()
     needed = [
         "mask.h5",
         "silicon_u16_zstd2_256k.h5",

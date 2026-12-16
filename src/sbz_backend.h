@@ -1,4 +1,4 @@
-/* slabitz device backend interface (P2).
+/* slabitz device backend interface.
  *
  * The stage logic (sbz_chain.c) talks to the GPU only through this small vtable,
  * so a Vulkan backend can be added later without touching the orchestration.
@@ -21,6 +21,13 @@
 #include <stdint.h>
 
 #include "slabitz.h"
+
+/* printf-style argument checking for the library's error formatters */
+#if defined(__GNUC__) || defined(__clang__)
+#define SBZ_PRINTF(fmt_idx, first_arg) __attribute__((format(printf, fmt_idx, first_arg)))
+#else
+#define SBZ_PRINTF(fmt_idx, first_arg)
+#endif
 
 #ifdef __cplusplus
 extern "C" {
@@ -59,7 +66,7 @@ typedef struct sbz_backend_ops {
      * the stream does not hold the host until the stream reaches it. */
     int (*host_alloc)(sbz_backend *be, size_t bytes, void **out);
     void (*host_free)(sbz_backend *be, void *p);
-    /* P4 step 3: external stream selection, inter-call event ordering, and
+    /* External stream selection, inter-call event ordering, and
      * device allocation counter. */
     int (*set_stream)(sbz_backend *be, void *stream, int use_own);
     int (*wait_prev)(sbz_backend *be);
@@ -67,12 +74,12 @@ typedef struct sbz_backend_ops {
     int (*query_done)(sbz_backend *be);
     int (*sync_done)(sbz_backend *be);
     uint64_t (*alloc_count)(sbz_backend *be);
-    /* T25: numbered events (0 .. SBZ_SLOT_EVENTS-1) recorded on the active stream,
+    /* Numbered events (0 .. SBZ_SLOT_EVENTS-1) recorded on the active stream,
      * for reusing a staging slot only after the copies queued from it have run.
      * sync_slot returns at once for a slot never recorded. */
     int (*record_slot)(sbz_backend *be, int slot);
     int (*sync_slot)(sbz_backend *be, int slot);
-    /* T26: the context bracket. Every operation above runs between enter and
+    /* The context bracket. Every operation above runs between enter and
      * leave (the CUDA backend fails an int-returning op called outside it).
      * enter saves the thread's current context and makes the backend's current;
      * leave restores the saved one. Nested pairs only count: the outermost pair
@@ -81,11 +88,11 @@ typedef struct sbz_backend_ops {
      * around this pair, so every exit path restores the caller's context. */
     int (*enter)(sbz_backend *be);
     void (*leave)(sbz_backend *be);
-    /* T26: SBZ_OK if `stream` (a CUstream, not NULL) belongs to the backend's
+    /* SBZ_OK if `stream` (a CUstream, not NULL) belongs to the backend's
      * context, else SBZ_ERR_ARGS with a message. Returns SBZ_OK when the driver
      * cannot tell (no cuStreamGetCtx before driver API 9.2). Call inside enter. */
     int (*check_stream)(sbz_backend *be, void *stream);
-    /* T26: the device ordinal of the backend's context. */
+    /* The device ordinal of the backend's context. */
     int (*device)(const sbz_backend *be);
 } sbz_backend_ops;
 
@@ -115,7 +122,7 @@ static inline void sbz_be_leave(sbz_backend *be)
  *               primary-context API, a context of the library's own.
  *               -1: the thread's current context (none current is an error).
  *               The thread's current context is the same after the call as
- *               before it (T26).
+ *               before it.
  *   kernel_dir: directory holding the per-kernel cubins at the paths listed in
  *               sbz_kernels_gen.h (normally the repo `build/`). NULL -> $SLABITZ_KERNEL_DIR.
  * Returns NULL on failure and, if errbuf is non-NULL, writes a message there. */

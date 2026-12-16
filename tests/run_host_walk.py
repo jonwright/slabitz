@@ -38,6 +38,7 @@ sys.path.insert(0, os.path.join(ROOT, "tests"))
 from py23 import run, TimeoutExpired, which, from_le, to_le, as_bytes  # noqa: E402
 from outcome import finish  # noqa: E402
 from tools.edu_oracle import run_oracle
+from sbzlib import load, read_buf, Counters  # noqa: E402
 
 LIB = os.path.join(ROOT, "build", "libslabitz.so")
 FUZZ = os.path.join(ROOT, "build", "fuzz_host_walk")
@@ -50,15 +51,6 @@ FUZZ_MUTANTS = 200000
 SBZ_OK, SBZ_ERR_CORRUPT, SBZ_ERR_LIMIT, SBZ_ERR_UNSUPPORTED = 0, -5, -6, -7
 ZSTD_MAGIC = 0xFD2FB528
 BLOCK_MAX = 128 * 1024
-
-
-class Counters(ct.Structure):
-    _fields_ = [(n, ct.c_uint32) for n in (
-        "FseHufW FseLLen FseOffs FseMLen DecompressLiteralsGroups HUF_WgtStreams "
-        "Seq_Streams_DecodedItems HUF_Streams_DecodedBytes Seq_Streams HUF_Streams HufLit "
-        "RAW_Streams RLE_Streams Blocks_RAW Blocks_RLE Blocks_CMP BlocksBytes_RAW "
-        "BlocksBytes_RLE Frames Frames_UncompressedByteSize "
-        "Frames_AcceptedUncompressedByteSize Frames_RequestTooLarge").split()]
 
 
 def _u32(buf, off):
@@ -150,29 +142,6 @@ def _walk(buf, content_size):
                            cmpBlockStart=pre_run_c,
                            rawBlockBytesStart=pre_byter, rleBlockBytesStart=pre_bytel))
     return frames, finfos, raw, rle, cmp
-
-
-def load():
-    lib = ct.CDLL(LIB)
-    lib.sbz_dctx_create_cuda.restype = ct.c_void_p
-    lib.sbz_dctx_create_cuda.argtypes = [ct.c_int, ct.c_char_p, ct.c_char_p, ct.c_size_t]
-    lib.sbz_dctx_destroy.argtypes = [ct.c_void_p]
-    lib.sbz_dctx_error.restype = ct.c_char_p
-    lib.sbz_dctx_error.argtypes = [ct.c_void_p]
-    lib.sbz_dctx_decompress.argtypes = [ct.c_void_p, ct.c_char_p, ct.c_size_t]
-    lib.sbz_dctx_counters.argtypes = [ct.c_void_p, ct.POINTER(Counters)]
-    lib.sbz_dctx_read_buffer.argtypes = [ct.c_void_p, ct.c_char_p, ct.c_void_p,
-                                        ct.POINTER(ct.c_size_t)]
-    return lib
-
-
-def read_buf(lib, dc, name):
-    n = ct.c_size_t(0)
-    assert lib.sbz_dctx_read_buffer(dc, name.encode(), None, ct.byref(n)) == 0
-    b = ct.create_string_buffer(max(n.value, 1))
-    assert lib.sbz_dctx_read_buffer(dc, name.encode(), b, ct.byref(n)) == 0, \
-        lib.sbz_dctx_error(dc)
-    return b.raw[:n.value]
 
 
 def make(lib, err):

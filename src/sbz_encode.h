@@ -1,4 +1,4 @@
-/* Internal host C API for GPU compression stages (T17). */
+/* Internal host C API for the GPU compression stages. */
 #ifndef SBZ_ENCODE_H
 #define SBZ_ENCODE_H
 
@@ -10,9 +10,6 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-
-#define SBZ_ENC_CODEC_LZ4 1
-#define SBZ_ENC_CODEC_ZSTD 2
 
 /* Packed 8-byte sequence:
  *   w0[17:0]  = lit_len (0..131072)

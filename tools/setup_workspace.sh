@@ -112,7 +112,13 @@ export TMPDIR="$SLABITZ_WS/tmp"
 #                     for X in generate, ext, worst; set it to DIR. Unset: those
 #                     cases are not run.
 #   SLABITZ_REQUIRE_DATA=1 turns every "not run" into a failure.
+#   PAC_LIB        the pac-zstd reference library: the workspace's pac-zstd build
+#                  (libpac.so), built in "$SLABITZ_WS/pac-zstd" (exported only
+#                  when it exists)
 if [ -e "$SLABITZ_WS/examples" ]; then export SLABITZ_EXAMPLES="$SLABITZ_WS/examples"; fi
+if [ -e "$SLABITZ_WS/pac-zstd/build/libpac.so" ]; then
+    export PAC_LIB="$SLABITZ_WS/pac-zstd/build/libpac.so"
+fi
 mkdir -p "$TMPDIR"
 case ":$PATH:" in *":$PIXI_HOME/bin:"*) ;; *) export PATH="$PIXI_HOME/bin:$PATH" ;; esac
 EOF

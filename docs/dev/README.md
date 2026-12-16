@@ -21,7 +21,7 @@ T30, T28 is part of T33, and T27 Part B is split between T32 and T33.
 | # | Task | Executor | Depends on | Status |
 |---|---|---|---|---|
 | T30 | [Tests that can fail, run everywhere, and run fast](T30_tests_that_fail.md): fuzz and reproducers fail on faults, `run_async_queue` runs, `compared N>0` rule, NOT RUN for missing optional inputs, one suite list, the crunch set in `sbz test`; absorbs T23 | worker + Claude | - | done ([report](reports/T30.md)) |
-| T31 | [Cleanup for human maintainers](T31_maintainer_cleanup.md): delete orphan scripts, ESRF infra to `tools/esrf/`, shared test helpers and paths, dead Python and C code, contradicting comments, dead links | worker + Claude (C) | T30 | todo |
+| T31 | [Cleanup for human maintainers](T31_maintainer_cleanup.md): delete orphan scripts, ESRF infra to `tools/esrf/`, shared test helpers and paths, dead Python and C code, contradicting comments, dead links | worker + Claude (C) | T30 | done ([report](reports/T31.md)) |
 | T32 | [Correctness fixes](T32_correctness_fixes.md): error messages and codes, lost errors, encoder frees, 4 GiB chunk check, env vars read at create; Python tuple form, slack check, readback size, error detail, validation; examples | Claude | T31 | todo |
 | T19b | [Encoder cells in the gate, and the gate's node and noise problems](T19b_encoder_gate.md): 54 encode cells with a size check, A/B against the T19 merge, the node-dependent LZ4 async cells and noisy LZ4 sync cells (minor item 4), a new baseline | Claude (+ worker for the cells) | T32 | todo |
 | T33 | [The public API](T33_public_api.md): exported list, internals hidden (test build), soname and `make install`, `Codec`, `slabitz.cuda`, exceptions, uncompressed bitshuffle codec, `sbz_options`, non-blocking encoder; absorbs T28 and the header contract | Claude | T32, T19b | todo |
@@ -108,7 +108,7 @@ All completed task files and reports live in `docs/archive/dev/` and
    acceptance and mutation check on an idle GPU (`gpu-run` / Slurm).
 2. **Full suite.** Run `CUDA_ARCH=sm_89 sbz test`, `sbz test-kernels`, and
    (if `kernels/`, `src/` or `tools/transform_ds_for_slang.py` changed)
-   `sbatch bench/gate.sbatch --compare`.
+   `sbatch bench/slurm/gate.sbatch --compare`.
 3. **After merging.** Update this table, add an entry to `docs/history.md`,
    update `AGENTS.md` if a status row changed, and archive completed task files
    to `docs/archive/dev/`.

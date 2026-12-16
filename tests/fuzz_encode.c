@@ -297,7 +297,7 @@ static void check_targeted(void)
     assert(sbz_ectx_encode_zstd_device_async(ec, 2u, 8192u, 1u, 1u, 0u, 1u, 32768u, 0u, NULL) == SBZ_ERR_ARGS);
     assert(sbz_ectx_encode_zstd_device_async(ec, 2u, 8192u, 0u, 1u, 16384u, 1u, 32768u, 0u, NULL) == SBZ_ERR_ARGS);
     assert(sbz_ectx_encode_zstd_device_async(ec, 2u, 8192u, 1u, 1u, 16384u, 0u, 32768u, 0u, NULL) == SBZ_ERR_ARGS);
-    assert(sbz_ectx_transpose_and_parse_device(ec, 0u, 1u, 16384u, 2u, 8192u, SBZ_ENC_CODEC_ZSTD, 0) == SBZ_ERR_ARGS);
+    assert(sbz_ectx_transpose_and_parse_device(ec, 0u, 1u, 16384u, 2u, 8192u, SBZ_CODEC_ZSTD, 0) == SBZ_ERR_ARGS);
 
     /* CF-04c: 6 back-to-back encodes must sync_done before overwriting slot 0,
      * and growing nblocks must sync_done before host_free. */
@@ -376,14 +376,14 @@ static void run_fuzz(void)
         uint64_t src = ((r >> 16) & 7u) ? 1u : 0u;
         uint64_t dst = ((r >> 19) & 7u) ? 1u : 0u;
         uint64_t offs = ((r >> 22) & 1u) ? 1u : 0u;
-        int codec = ((r >> 23) & 1u) ? SBZ_ENC_CODEC_ZSTD : SBZ_ENC_CODEC_LZ4;
+        int codec = ((r >> 23) & 1u) ? SBZ_CODEC_ZSTD : SBZ_CODEC_LZ4;
         uint64_t bound = sbz_bshuf_encode_bound(elem, blk, nf, fb);
         uint64_t cap = ((r >> 24) & 3u) == 0 ? 8u : (bound ? bound : 1ULL << 30);
         int rc;
 
         if ((iter & 3) == 0) {
             rc = sbz_ectx_transpose_and_parse_device(ec, src, nf, fb, elem, blk, codec, (int)((r >> 26) & 1u));
-        } else if (codec == SBZ_ENC_CODEC_ZSTD) {
+        } else if (codec == SBZ_CODEC_ZSTD) {
             rc = sbz_ectx_encode_zstd_device_async(ec, elem, blk, src, nf, fb, dst, cap, offs, NULL);
         } else {
             rc = sbz_ectx_encode_lz4_device_async(ec, elem, blk, src, nf, fb, dst, cap, offs, NULL);

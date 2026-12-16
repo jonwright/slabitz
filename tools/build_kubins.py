@@ -63,7 +63,7 @@ def main(argv=None):
     out = a.out
 
     if a.nvrtc:
-        from build_cuda_fatbin import Nvrtc
+        from nvrtc import Nvrtc
         nv = Nvrtc(a.nvrtc)
         nv.options = nv.options + ["-I" + str(HERE), "-I" + SLANGINC]
         print("NVRTC %d.%d: %s" % (nv.version + (a.nvrtc,)))

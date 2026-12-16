@@ -37,46 +37,10 @@ sys.path.insert(0, HERE)
 from py23 import run  # noqa: E402
 from h5compat import hdf5plugin_decode  # noqa: E402
 from outcome import finish  # noqa: E402
+from sbzlib import load, read_buf, Span, make_dctx  # noqa: E402
 LIB = os.path.join(ROOT, "build", "libslabitz.so")
 KDIR = os.environ.get("SLABITZ_KERNEL_DIR", os.path.join(ROOT, "build"))
 DATA = os.path.join(ROOT, "data", "pac")
-
-
-class Span(ct.Structure):
-    _fields_ = [("offs", ct.c_uint64), ("size", ct.c_uint64)]
-
-
-def load():
-    lib = ct.CDLL(LIB)
-    lib.sbz_dctx_create_cuda.restype = ct.c_void_p
-    lib.sbz_dctx_create_cuda.argtypes = [ct.c_int, ct.c_char_p, ct.c_char_p, ct.c_size_t]
-    lib.sbz_dctx_destroy.argtypes = [ct.c_void_p]
-    lib.sbz_dctx_error.restype = ct.c_char_p
-    lib.sbz_dctx_error.argtypes = [ct.c_void_p]
-    for name in ("sbz_dctx_bshuf_decompress", "sbz_dctx_bslz4_decompress",
-                 "sbz_dctx_bshuf_decompress_async", "sbz_dctx_bslz4_decompress_async"):
-        getattr(lib, name).argtypes = [ct.c_void_p, ct.c_char_p, ct.c_size_t,
-                                       ct.POINTER(Span), ct.c_uint32, ct.c_uint32]
-    lib.sbz_dctx_read_buffer.argtypes = [ct.c_void_p, ct.c_char_p, ct.c_void_p,
-                                         ct.POINTER(ct.c_size_t)]
-    lib.sbz_dctx_wait.argtypes = [ct.c_void_p]
-    return lib
-
-
-def new_ctx(lib):
-    err = ct.create_string_buffer(512)
-    dc = lib.sbz_dctx_create_cuda(0, KDIR.encode(), err, len(err))
-    if not dc:
-        raise SystemExit("FAIL: cannot create the decoder context: %s" % err.value.decode())
-    return dc
-
-
-def read_buf(lib, dc, name):
-    n = ct.c_size_t(0)
-    assert lib.sbz_dctx_read_buffer(dc, name.encode(), None, ct.byref(n)) == 0
-    b = ct.create_string_buffer(max(n.value, 1))
-    assert lib.sbz_dctx_read_buffer(dc, name.encode(), b, ct.byref(n)) == 0
-    return b.raw[:n.value]
 
 
 def frames_spans(index):
@@ -90,7 +54,7 @@ def gpu_decode(lib, case, src, index, async_):
     fn = ("sbz_dctx_bslz4_decompress" if case["codec"] == "lz4" else "sbz_dctx_bshuf_decompress")
     if async_:
         fn += "_async"
-    dc = new_ctx(lib)
+    dc = make_dctx(lib, exc=SystemExit)
     try:
         spans = frames_spans(index)
         rc = getattr(lib, fn)(dc, src, len(src), spans, len(index), e)

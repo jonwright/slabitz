@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""RETIRED (T01): dump only, compares nothing; its run() is the launcher that
+"""Helper module, not a test: its run() is the ParseCompressedBlocks launcher that
 compare_parse_blocks.py and compare_parse_blocks_cases.py call and check against
-kernels/cpu_ref_pcb.py, so tests/run_kernel_scripts.sh runs those instead.
+kernels/cpu_ref_pcb.py (tests/run_kernel_scripts.sh runs those).
 
 Run the DC ParseCompressedBlocks kernel on a single real compressed block.
 
@@ -11,8 +11,8 @@ CompressedBlocks, HufRefs, LitRefs, SeqStream refs, per-block size prefix, and t
 write-side lookback buffers). Validates that the 27-buffer launch + binding works at
 runtime and produces the intermediate metadata that the decompress passes read.
 
-Usage:
-    run_parse_blocks.py <cubin> [--payload-size N] [--compress-level L]
+Usage (imported by the compare_parse_blocks* scripts):
+    parse_blocks_ref.py <cubin> [--payload-size N] [--compress-level L]
 """
 
 from __future__ import print_function, division

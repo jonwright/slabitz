@@ -40,7 +40,7 @@ checked the rule, so it decayed.
    is clean.
 4. `sbz lint` (both interpreters; a missing 2.7 is a failure), `SBZ_PYTHON` for
    `sbz test`/`sbz test-kernels`/`sbz pytest` under another interpreter. The
-   lint uses `$SLABITZ_DEV_ROOT/shared/py27/slabitz-py27.sif` (`tools/py27.def`:
+   lint uses `$SLABITZ_DEV_ROOT/shared/py27/slabitz-py27.sif` (`tools/esrf/py27.def`:
    Python 2.7.17, numpy 1.16.6, h5py 2.10.0, hdf5plugin 2.3.2, pytest 4.6.11,
    user site off) when it is built, else `snakepit-legacy.sif` (the standard
    library is all the lint needs).
@@ -122,7 +122,7 @@ $SLABITZ_DEV_ROOT/shared/py27/snakepit-legacy.sif python2.7"`.
    per script with the cause of each failure (the image's packages, or the
    code). Decided 2026-12-15: making the whole suite pass under 2.7 is T29b;
    here the package passes (acceptance 8, `quickstart.py`).
-7. `sbatch bench/gate.sbatch --compare` (bench code changed): gate pass.
+7. `sbatch bench/slurm/gate.sbatch --compare` (bench code changed): gate pass.
 8. Examples (`quickstart.py`, `hdf5_roundtrip.py`, `bench_simple.py`) pass
    under Python 3; `quickstart.py` passes under 2.7 (the other two need
    hdf5plugin-zstd: T29b).

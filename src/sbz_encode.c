@@ -1,4 +1,4 @@
-/* Host driver for GPU bitshuffle compression (T17-T18). */
+/* Host driver for GPU bitshuffle compression (bitshuffle-LZ4 and bitshuffle-zstd). */
 #include "sbz_encode.h"
 #include "sbz_kernels.h"
 
@@ -40,7 +40,7 @@ struct sbz_ectx {
     size_t stage_cap[4];
     int stage_slot;
     uint32_t queued_since_sync;
-    /* T25: one overflow word per call in a ring of SBZ_ENC_OVF_RING (dev_overflow),
+    /* one overflow word per call in a ring of SBZ_ENC_OVF_RING (dev_overflow),
      * so a later queued call cannot clear an earlier call's overflow. `unchecked`
      * calls since the last check, the newest being call `call_seq - 1`; a found
      * overflow is kept (ovf_call, 1-based) until sbz_ectx_wait_encode reports it. */
@@ -51,6 +51,7 @@ struct sbz_ectx {
     char err[320];
 };
 
+static int fail(sbz_ectx *ec, int code, const char *fmt, ...) SBZ_PRINTF(3, 4);
 static int fail(sbz_ectx *ec, int code, const char *fmt, ...)
 {
     va_list ap;
@@ -346,7 +347,7 @@ static int sbz_ectx_transpose_and_parse_device_impl(sbz_ectx *ec, uint64_t dev_s
         return SBZ_ERR_ARGS;
     if (!encode_args_valid(elem_size, block_bytes, frame_bytes))
         return fail(ec, SBZ_ERR_ARGS, "invalid elem_size/block_bytes/frame_bytes");
-    if (codec != SBZ_ENC_CODEC_LZ4 && codec != SBZ_ENC_CODEC_ZSTD)
+    if (codec != SBZ_CODEC_LZ4 && codec != SBZ_CODEC_ZSTD)
         return fail(ec, SBZ_ERR_ARGS, "invalid codec %d", codec);
 
     if (nframes == 0u || frame_bytes == 0u) {
@@ -402,8 +403,8 @@ static int sbz_ectx_transpose_and_parse_device_impl(sbz_ectx *ec, uint64_t dev_s
                                   ec->dev_transposed.bytes, ec->dev_transposed.bytes, ec->dev_meta.bytes };
         const char *snames[] = { "elemSize", "narrow", "numBlocks", "tgOffset" };
         const uint32_t svals[] = { elem_size, narrow ? 1u : 0u, nblocks, 0u };
-        int rc = launch_checked(ec, SBZK_BitShuffleEncode, nblocks,
-                                bnames, bptrs, bbytes, 5, snames, svals, 4);
+        rc = launch_checked(ec, SBZK_BitShuffleEncode, nblocks,
+                            bnames, bptrs, bbytes, 5, snames, svals, 4);
         if (rc != SBZ_OK)
             return rc;
     }
@@ -416,8 +417,8 @@ static int sbz_ectx_transpose_and_parse_device_impl(sbz_ectx *ec, uint64_t dev_s
                                   ec->dev_sub_meta.bytes };
         const char *snames[] = { "elemSize", "codec", "seqStride", "maxSubs", "numBlocks", "tgOffset" };
         const uint32_t svals[] = { elem_size, (uint32_t)codec, seq_stride, 0u, nblocks, 0u };
-        int rc = launch_checked(ec, SBZK_PacParse, nblocks,
-                                bnames, bptrs, bbytes, 4, snames, svals, 6);
+        rc = launch_checked(ec, SBZK_PacParse, nblocks,
+                            bnames, bptrs, bbytes, 4, snames, svals, 6);
         if (rc != SBZ_OK)
             return rc;
     }
@@ -490,7 +491,7 @@ static int encode_device_async_common(sbz_ectx *ec, int codec, uint32_t elem_siz
         return fail(ec, SBZ_ERR_LIMIT, "max_pieces %u > %u", max_pieces, ENC_MAX_PIECES);
 
     seq_stride = block_bytes / 4u + max_pieces + 2u;
-    if (codec == SBZ_ENC_CODEC_ZSTD) {
+    if (codec == SBZ_CODEC_ZSTD) {
         max_subs = max_pieces;
         slot_stride = block_bytes + max_subs * 256u + 256u;
         lit_scratch_stride = block_bytes;
@@ -533,7 +534,7 @@ static int encode_device_async_common(sbz_ectx *ec, int codec, uint32_t elem_siz
         ensure_buf(ec, &ec->dev_sub_meta,
                    (max_subs ? (size_t)nblocks * max_subs : 1u) * sizeof(sbz_enc_sub_meta)) != SBZ_OK ||
         ensure_buf(ec, &ec->dev_seqs, (size_t)nblocks * seq_stride * sizeof(sbz_enc_seq)) != SBZ_OK ||
-        (codec == SBZ_ENC_CODEC_ZSTD &&
+        (codec == SBZ_CODEC_ZSTD &&
          ensure_buf(ec, &ec->dev_lit_scratch, (size_t)nblocks * lit_scratch_stride) != SBZ_OK) ||
         ensure_buf(ec, &ec->dev_slots, (size_t)nblocks * slot_stride) != SBZ_OK ||
         ensure_buf(ec, &ec->dev_sub_sizes,
@@ -599,7 +600,7 @@ static int encode_device_async_common(sbz_ectx *ec, int codec, uint32_t elem_siz
     }
 
     /* 3. Block encoder */
-    if (codec == SBZ_ENC_CODEC_ZSTD) {
+    if (codec == SBZ_CODEC_ZSTD) {
         if (ec->be->ops->fill32(ec->be, ec->dev_blk_sizes.ptr, 0u, nblocks) != SBZ_OK) {
             rc = fail(ec, SBZ_ERR_BACKEND, "fill32 blk_sizes: %s", ec->be->err);
             goto fail_launch;
@@ -717,7 +718,7 @@ static int sbz_ectx_encode_lz4_device_async_impl(sbz_ectx *ec, uint32_t elem_siz
                                                  uint64_t dev_dst, uint64_t dst_capacity,
                                                  uint64_t dev_chunk_offs, void *stream)
 {
-    return encode_device_async_common(ec, SBZ_ENC_CODEC_LZ4, elem_size, block_bytes,
+    return encode_device_async_common(ec, SBZ_CODEC_LZ4, elem_size, block_bytes,
                                       dev_src, nframes, frame_bytes,
                                       dev_dst, dst_capacity, dev_chunk_offs, stream);
 }
@@ -728,7 +729,7 @@ static int sbz_ectx_encode_zstd_device_async_impl(sbz_ectx *ec, uint32_t elem_si
                                                   uint64_t dev_dst, uint64_t dst_capacity,
                                                   uint64_t dev_chunk_offs, void *stream)
 {
-    return encode_device_async_common(ec, SBZ_ENC_CODEC_ZSTD, elem_size, block_bytes,
+    return encode_device_async_common(ec, SBZ_CODEC_ZSTD, elem_size, block_bytes,
                                       dev_src, nframes, frame_bytes,
                                       dev_dst, dst_capacity, dev_chunk_offs, stream);
 }
@@ -781,7 +782,7 @@ static int sbz_ectx_read_buffer_impl(sbz_ectx *ec, const char *name, void *dst, 
     return SBZ_OK;
 }
 
-/* ---- T26: exported entry points: the context bracket (sbz_backend.h) around
+/* ---- exported entry points: the context bracket (sbz_backend.h) around
  * the implementations above, so the caller's CUDA context is current again on
  * every return. Calls between them nest (only the outermost pair switches). */
 

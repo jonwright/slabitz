@@ -31,6 +31,9 @@ import kparams  # noqa: E402
 import pac_ref  # noqa: E402
 from h5compat import read_dataset  # noqa: E402
 from outcome import finish, data_missing  # noqa: E402
+from sbzlib import load  # noqa: E402
+from sbzlib import PrimaryCuda  # noqa: E402
+from paths import examples as paths_examples, pac_lib as paths_pac_lib  # noqa: E402
 
 LIB = os.path.join(ROOT, "build", "libslabitz.so")
 KDIR = os.environ.get("SLABITZ_KERNEL_DIR", os.path.join(ROOT, "build"))
@@ -60,31 +63,8 @@ class Buf(ct.Structure):
     _fields_ = [("data", ct.c_uint64), ("count", ct.c_uint64)]
 
 
-def load_lib():
-    lib = ct.CDLL(LIB)
-    lib.sbz_ectx_create_cuda.restype = ct.c_void_p
-    lib.sbz_ectx_create_cuda.argtypes = [ct.c_int, ct.c_char_p, ct.c_char_p, ct.c_size_t]
-    lib.sbz_ectx_destroy.argtypes = [ct.c_void_p]
-    lib.sbz_ectx_error.restype = ct.c_char_p
-    lib.sbz_ectx_error.argtypes = [ct.c_void_p]
-    lib.sbz_ectx_transpose_and_parse.argtypes = [
-        ct.c_void_p, ct.c_void_p, ct.c_uint32, ct.c_uint64,
-        ct.c_uint32, ct.c_uint32, ct.c_int, ct.c_int,
-    ]
-    lib.sbz_ectx_transpose_and_parse_device.argtypes = [
-        ct.c_void_p, ct.c_uint64, ct.c_uint32, ct.c_uint64,
-        ct.c_uint32, ct.c_uint32, ct.c_int, ct.c_int,
-    ]
-    lib.sbz_ectx_read_buffer.argtypes = [
-        ct.c_void_p, ct.c_char_p, ct.c_void_p, ct.POINTER(ct.c_size_t),
-    ]
-    lib.sbz_ectx_block_count.restype = ct.c_uint32
-    lib.sbz_ectx_block_count.argtypes = [ct.c_void_p]
-    lib.sbz_ectx_seq_stride.restype = ct.c_uint32
-    lib.sbz_ectx_seq_stride.argtypes = [ct.c_void_p]
-    return lib
-
-
+# read_buf here differs from sbzlib.read_buf: it reads an ENCODE context
+# (sbz_ectx_read_buffer), not a decode context, so it stays local.
 def read_buf(lib, ec, name):
     n = ct.c_size_t(0)
     rc = lib.sbz_ectx_read_buffer(ec, name.encode(), None, ct.byref(n))
@@ -93,100 +73,6 @@ def read_buf(lib, ec, name):
     rc = lib.sbz_ectx_read_buffer(ec, name.encode(), buf, ct.byref(n))
     assert rc == 0, "read_buffer(%s) failed: %s" % (name, lib.sbz_ectx_error(ec).decode())
     return as_bytes(buf[: n.value])
-
-
-class PrimaryCuda:
-    """Tiny ctypes wrapper over device 0's context, made current before sbz_ectx_create_cuda."""
-
-    def __init__(self):
-        cu = ct.CDLL(os.environ.get("CUDA_DRIVER", "libcuda.so.1"))
-        self.cu = cu
-        cu.cuCtxGetCurrent.argtypes = [ct.POINTER(ct.c_void_p)]
-        cu.cuCtxSetCurrent.argtypes = [ct.c_void_p]
-        self._pctx = ct.c_void_p()
-        assert cu.cuInit(0) == 0, "cuInit failed"
-        rc = cu.cuCtxGetCurrent(ct.byref(self._pctx))
-        assert rc == 0, "cuCtxGetCurrent failed: %d" % rc
-        if not self._pctx.value:
-            # T26: the library leaves no context of its own current, so make device 0's
-            # primary context (driver 340: one of our own) current before sbz_*_create,
-            # which then uses it: our buffers and the library's share a context.
-            d = ct.c_int()
-            assert cu.cuDeviceGet(ct.byref(d), 0) == 0, "cuDeviceGet failed"
-            retain = getattr(cu, "cuDevicePrimaryCtxRetain", None)
-            if retain is not None:
-                retain.argtypes = [ct.POINTER(ct.c_void_p), ct.c_int]
-                rc = retain(ct.byref(self._pctx), d)
-            else:
-                cu.cuCtxCreate_v2.argtypes = [ct.POINTER(ct.c_void_p), ct.c_uint, ct.c_int]
-                rc = cu.cuCtxCreate_v2(ct.byref(self._pctx), 0, d)
-            assert rc == 0 and self._pctx.value, "device 0 context: CUresult %d" % rc
-            cu.cuCtxSetCurrent(self._pctx)
-        self.mem_alloc = cu.cuMemAlloc_v2
-        self.mem_alloc.argtypes = [ct.POINTER(ct.c_uint64), ct.c_size_t]
-        self.mem_free = cu.cuMemFree_v2
-        self.mem_free.argtypes = [ct.c_uint64]
-        self.htod_fn = cu.cuMemcpyHtoD_v2
-        self.htod_fn.argtypes = [ct.c_uint64, ct.c_void_p, ct.c_size_t]
-        self.dtoh_fn = cu.cuMemcpyDtoH_v2
-        self.dtoh_fn.argtypes = [ct.c_void_p, ct.c_uint64, ct.c_size_t]
-        cu.cuModuleLoadData.argtypes = [ct.POINTER(ct.c_void_p), ct.c_void_p]
-        cu.cuModuleUnload.argtypes = [ct.c_void_p]
-        cu.cuModuleGetFunction.argtypes = [ct.POINTER(ct.c_void_p), ct.c_void_p, ct.c_char_p]
-        cu.cuLaunchKernel.argtypes = [
-            ct.c_void_p,
-            ct.c_uint, ct.c_uint, ct.c_uint,
-            ct.c_uint, ct.c_uint, ct.c_uint,
-            ct.c_uint, ct.c_void_p,
-            ct.POINTER(ct.c_void_p), ct.POINTER(ct.c_void_p),
-        ]
-        cu.cuCtxSynchronize.argtypes = []
-
-    def alloc(self, nbytes):
-        self.cu.cuCtxSetCurrent(self._pctx)
-        p = ct.c_uint64(0)
-        rc = self.mem_alloc(ct.byref(p), max(nbytes, 4))
-        assert rc == 0, "cuMemAlloc_v2 failed: %d" % rc
-        return p.value
-
-    def free(self, ptr):
-        if ptr:
-            self.cu.cuCtxSetCurrent(self._pctx)
-            self.mem_free(ptr)
-
-    def htod(self, ptr, data_bytes):
-        self.cu.cuCtxSetCurrent(self._pctx)
-        buf = (ct.c_uint8 * len(data_bytes)).from_buffer_copy(data_bytes)
-        rc = self.htod_fn(ptr, buf, len(data_bytes))
-        assert rc == 0, "cuMemcpyHtoD_v2 failed: %d" % rc
-
-    def dtoh(self, ptr, nbytes):
-        self.cu.cuCtxSetCurrent(self._pctx)
-        buf = (ct.c_uint8 * nbytes)()
-        rc = self.dtoh_fn(buf, ptr, nbytes)
-        assert rc == 0, "cuMemcpyDtoH_v2 failed: %d" % rc
-        return as_bytes(buf)
-
-    def load_fn(self, cubin_path, name="main_0"):
-        data = open(cubin_path, "rb").read()
-        mod = ct.c_void_p()
-        rc = self.cu.cuModuleLoadData(ct.byref(mod), data)
-        assert rc == 0, "cuModuleLoadData failed: %d" % rc
-        fn = ct.c_void_p()
-        rc = self.cu.cuModuleGetFunction(ct.byref(fn), mod, name.encode())
-        assert rc == 0, "cuModuleGetFunction failed: %d" % rc
-        return mod, fn
-
-    def launch(self, fn, grid, block, args):
-        ptrs = (ct.c_void_p * len(args))(*[ct.cast(ct.byref(a), ct.c_void_p) for a in args])
-        rc = self.cu.cuLaunchKernel(
-            fn, grid[0], grid[1], grid[2], block[0], block[1], block[2], 0, None, ptrs, None
-        )
-        assert rc == 0, "cuLaunchKernel failed: %d" % rc
-
-    def synchronize(self):
-        rc = self.cu.cuCtxSynchronize()
-        assert rc == 0, "cuCtxSynchronize failed: %d" % rc
 
 
 def gpu_unshuffle_roundtrip(drv, fn_slow, transposed_bytes, frame_bytes, elem_size, block_bytes):
@@ -284,7 +170,7 @@ def test_transpose(lib, ec, drv, fn_slow, fast=False):
 def load_matrix_cases():
     """(cases, not_run_delta). The matrix dataset cases, or ([], 1) when SLABITZ_EXAMPLES
     is missing (reported through outcome.data_missing)."""
-    ex = os.environ.get("SLABITZ_EXAMPLES", "")
+    ex = paths_examples()
     needed = ["silicon_u16_zstd2_256k.h5", "ceo2_u32_zstd2_256k.h5", "thaumatin_9_1_000001.h5", "mask.h5"]
     if not ex or not all(os.path.isfile(os.path.join(ex, fn)) for fn in needed):
         print("matrix: not run (SLABITZ_EXAMPLES unset or incomplete)")
@@ -435,8 +321,8 @@ def test_parse(lib, ec, fast=False):
 
 
 def run_bench(lib, ec, drv):
-    ex = os.environ.get("SLABITZ_EXAMPLES", "")
-    pac_path = os.environ.get("PAC_LIB", os.path.join(os.path.dirname(ROOT), "pac-zstd", "build", "libpac.so"))
+    ex = paths_examples()
+    pac_path = paths_pac_lib()
     pac = pac_ref._load_pac(pac_path)
     import h5py
     import hdf5plugin  # noqa: F401
@@ -534,7 +420,7 @@ def main():
     a = ap.parse_args()
 
     err = ct.create_string_buffer(512)
-    lib = load_lib()
+    lib = load()
     drv = PrimaryCuda()  # first: sbz_ectx_create_cuda uses its context
     ec = lib.sbz_ectx_create_cuda(0, KDIR.encode(), err, len(err))
     if not ec:

@@ -1,6 +1,6 @@
 # T31: Cleanup for human maintainers
 
-Status: todo
+Status: done (report `docs/dev/reports/T31.md`)
 Executor: worker (DeepSeek) for Parts A-D and F-G; Claude for Part E (C runtime) and
 the review
 Depends on: T30 (its tests must show that nothing changed)

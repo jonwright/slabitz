@@ -16,6 +16,7 @@ import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tests"))
 from py23 import default_rng  # noqa: E402
+from paths import pac_lib as paths_pac_lib, examples as paths_examples  # noqa: E402
 
 PAC_LZ4 = 1
 PAC_ZSTD = 2
@@ -361,7 +362,7 @@ def selftest(pac_path):
     cases = []
 
     # 12-case matrix if SLABITZ_EXAMPLES is available
-    ex = os.environ.get("SLABITZ_EXAMPLES", "")
+    ex = paths_examples()
     needed = ["silicon_u16_zstd2_256k.h5", "ceo2_u32_zstd2_256k.h5", "thaumatin_9_1_000001.h5", "mask.h5"]
     if ex and all(os.path.isfile(os.path.join(ex, fn)) for fn in needed):
         import h5py
@@ -427,10 +428,7 @@ def selftest(pac_path):
 def main():
     ap = argparse.ArgumentParser(description="Reference oracle for pac-zstd")
     ap.add_argument("--selftest", action="store_true", help="Compare LZ4 output byte-for-byte against libpac.so")
-    ap.add_argument(
-        "--pac-lib",
-        default=os.environ.get("PAC_LIB", os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "pac-zstd", "build", "libpac.so")),
-    )
+    ap.add_argument("--pac-lib", default=paths_pac_lib())
     a = ap.parse_args()
     if a.selftest:
         selftest(a.pac_lib)
