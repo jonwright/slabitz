@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Benchmark regression gate: the whole decode matrix against a stored baseline.
+"""Benchmark regression gate: the whole decode and encode matrix against a stored baseline.
 
   python3 bench/gate.py --list                 the cells
   python3 bench/gate.py                        measure, write bench/results/<gpu>-<commit>-<date>.json
@@ -13,11 +13,14 @@ Each cell is codec x data x dtype x mask x mode at 16 frames per call (see CELLS
 docs/archive/dev/T03_bench_gate.md). The input of a cell is built once, outside the timed loop. Per
 cell: wall time per call (median and IQR of REPS calls after WARMUP), device time per kernel
 from one extra context with SLABITZ_PROFILE=1, and the decoded bytes compared with the CPU
-decode (must be nonzero). Time only on an idle GPU (gpu-run, or bench/slurm/gate.sbatch); the
+decode (must be nonzero). Encode cells (enc-*, T19b) time sbz_bshuf_encode_device on raw frames
+already on the device, decode their output with slabitz and compare it with the frames, and
+record the compressed size, which --compare checks too (SIZE_LARGER). Time only on an idle GPU (gpu-run, or bench/slurm/gate.sbatch); the
 idle guard refuses a busy GPU unless --force-busy, and the output is then not a baseline.
 
 SLABITZ_GATE_SELFTEST=slow[:CELL] adds a sleep of 10% of the call time inside the timed
-loop of one cell (default SELFTEST_CELL), to check that --compare catches it.
+loop of one cell (default SELFTEST_CELL), to check that --compare catches it; for an encode
+cell: slow:enc-zstd/ceo2_u32_maskmax-1/sync.
 """
 from __future__ import print_function, division
 
@@ -75,6 +78,9 @@ KERNEL_MIN_US = 20.0      # ... and more than 20 us per call slower (the noise r
 # varied by up to 7x between identical runs)
 KERNEL_NOT_GATED = ("alloc", "free", "sync", "total", "upload", "download", "fill32")
 FASTER = 0.95             # improvements listed (refresh the baseline in the same PR)
+# encode cells: the encoder is deterministic for a kernel ID, so its output size is gated
+SIZE_LARGER = 1.001       # compressed bytes more than 0.1% above the baseline's: a failure
+SIZE_SMALLER = 0.999      # ... more than 0.1% below: listed (refresh the baseline in the same PR)
 # A run on another L40S node than the baseline's (any L40S may run the gate, 2026-11-28): nodes
 # differ by 5-16% in many cells (frcrg-gpu5l40s-01 vs gpbm18-34), so the wall check uses the
 # kernel limit instead of WALL_SLOWER, and "faster" is not reported
@@ -96,6 +102,11 @@ REPS = 9
 ASYNC_CALLS = 4           # one async/device repetition: this many calls, two contexts alternated
 PROFILE_CTXS = 5          # fresh SLABITZ_PROFILE=1 contexts per cell; kernel us = median ...
 PROFILE_CALLS = 2         # ... over the contexts of (total / calls) in each
+# encode cells: a call encodes FRAMES frames, or as many whole frames as keep
+# sbz_bshuf_encode_bound within this, so the decode that checks the output (one
+# sbz_bshuf_decode_device call) stays under the zstd decoder's per-call limit too
+ENC_MAX_CALL_BYTES = ZSTD_MAX_CALL_BYTES
+DEV_SLACK = 64            # device input slack past the last chunk (include/slabitz.h)
 # ---- idle guard ----
 IDLE_MAX_UTIL = 5         # percent
 IDLE_MAX_FOREIGN_MB = 1024
@@ -122,6 +133,12 @@ CODECS = {  # name: (family, encoder)
     "lz4": ("lz4", "stock"),
 }
 MODES = {"zstd": ("sync", "async"), "lz4": ("sync", "async", "device")}
+ENC_CODECS = {  # name: (SBZ_CODEC_*, block bytes: the defaults of Decoder.encode)
+    "enc-lz4": (1, PAC_LZ4_BLOCK),
+    "enc-zstd": (2, PAC_ZSTD_BLOCK),
+}
+ENC_MODES = ("sync", "async")
+ENC_WORST = ("random_u16", "all_max_u16", "all_max_u32")  # raw.bin of $SLABITZ_SYNTH/worst
 TWINS = [  # (twin dir, file), from $SLABITZ_SYNTH/twins
     ("silicon", "zstd2_256k.mask0.h5"), ("silicon", "zstd2_256k.maskmax.h5"),
     ("silicon", "lz4_8k.mask0.h5"), ("silicon", "lz4_8k.maskmax.h5"),
@@ -156,6 +173,11 @@ def all_cells():
                 name = "%s/%s_%s_%s/%s" % (codec, data, dt, mask, mode)
                 cells.append((name, dict(kind="real", codec=codec, fam=fam, data=data,
                                          dtype=dt, mask=mask, mode=mode)))
+        for codec in sorted(ENC_CODECS):
+            for mode in ENC_MODES:
+                name = "%s/%s_%s_%s/%s" % (codec, data, dt, mask, mode)
+                cells.append((name, dict(kind="real", codec=codec, fam="enc", data=data,
+                                         dtype=dt, mask=mask, mode=mode)))
     for twin, fn in TWINS:
         fam = "lz4" if fn.startswith("lz4") else "zstd"
         name = "twin/%s_%s/sync" % (twin, fn[:-3])
@@ -169,6 +191,11 @@ def all_cells():
             fam = "lz4" if fn.startswith("lz4") else "zstd"
             name = "worst/%s_%s/sync" % (case, fn[:-3])
             cells.append((name, dict(kind="h5", fam=fam, path=("worst", case, fn), mode="sync")))
+    for case in ENC_WORST:
+        for codec in sorted(ENC_CODECS):
+            name = "%s/worst_%s/sync" % (codec, case)
+            cells.append((name, dict(kind="raw", codec=codec, fam="enc", dtype=case[-3:],
+                                     path=("worst", case, "raw.bin"), mode="sync")))
     return cells
 
 
@@ -190,6 +217,51 @@ class Cuda:
         cu.cuMemAlloc_v2.argtypes = [ct.POINTER(ct.c_uint64), ct.c_size_t]
         cu.cuMemFree_v2.argtypes = [ct.c_uint64]
         cu.cuMemcpyHtoD_v2.argtypes = [ct.c_uint64, ct.c_void_p, ct.c_size_t]
+        cu.cuMemcpyDtoH_v2.argtypes = [ct.c_void_p, ct.c_uint64, ct.c_size_t]
+        cu.cuStreamCreate.argtypes = [ct.POINTER(ct.c_void_p), ct.c_uint]
+        cu.cuStreamDestroy_v2.argtypes = [ct.c_void_p]
+        self.prim = None
+
+    def _cur(self):
+        if self.prim is not None:
+            self.prim.make_current()
+
+    def alloc(self, nbytes):
+        self._cur()
+        d = ct.c_uint64()
+        rc = self.cu.cuMemAlloc_v2(ct.byref(d), max(int(nbytes), 4))
+        if rc != 0:
+            raise RuntimeError("cuMemAlloc_v2(%d) failed: CUresult %d" % (nbytes, rc))
+        return d.value
+
+    def free(self, ptr):
+        if ptr:
+            self._cur()
+            self.cu.cuMemFree_v2(ptr)
+
+    def htod(self, ptr, arr):
+        self._cur()
+        assert self.cu.cuMemcpyHtoD_v2(ptr, arr.ctypes.data, arr.nbytes) == 0
+        assert self.cu.cuCtxSynchronize() == 0
+
+    def dtoh(self, ptr, nbytes):
+        self._cur()
+        out = np.empty(int(nbytes), dtype=np.uint8)
+        rc = self.cu.cuMemcpyDtoH_v2(out.ctypes.data, ptr, out.nbytes)
+        if rc != 0:
+            raise RuntimeError("cuMemcpyDtoH_v2 failed: CUresult %d" % rc)
+        return out
+
+    def stream(self):
+        """A non-blocking stream in the primary context (the library's context)."""
+        self._cur()
+        st = ct.c_void_p()
+        assert self.cu.cuStreamCreate(ct.byref(st), 1) == 0  # CU_STREAM_NON_BLOCKING
+        return st.value
+
+    def stream_destroy(self, st):
+        self._cur()
+        self.cu.cuStreamDestroy_v2(st)
 
     def facts(self):
         cu = self.cu
@@ -361,6 +433,12 @@ class Input:
                                         for w in want])
         self.outbuf = "UnCompressedFramesData" if fam == "zst" else "BshufOutput"
 
+    def record(self, r):
+        r["frames"] = len(self.chunks)
+        r["input_bytes"] = int(len(self.src))
+        r["output_bytes"] = int(len(self.want))
+        r["raw_bytes"] = int(len(self.want))
+
 
 def zst_input(parts, nframes):
     path = synth_path(parts)
@@ -370,6 +448,41 @@ def zst_input(parts, nframes):
 
 
 # ------------------------------------------------------------------ running one cell
+
+def time_reps(rep, selftest, verify):
+    """The timing of one cell: warmup until two repetitions agree, verify(res) once on the
+    warm output (it records compared_bytes), then REPS timed repetitions. rep() does one
+    repetition and returns the number of calls it made; times are per call."""
+    res = dict(status="ok")
+    prev, warm = None, 0
+    while warm < WARMUP_MAX:
+        t = perf_counter()
+        k = rep()
+        cur = (perf_counter() - t) / k
+        warm += 1
+        if warm >= WARMUP and prev and abs(cur - prev) <= WARMUP_STABLE * prev:
+            break
+        prev = cur
+    res["warmup"] = warm
+    verify(res)
+    extra = 0.0
+    if selftest:
+        t = perf_counter()
+        k = rep()
+        extra = SELFTEST_FRACTION * (perf_counter() - t) / k
+        res["selftest_sleep_s"] = extra
+    ts = []
+    for _ in range(REPS):
+        t = perf_counter()
+        k = rep()
+        if extra:
+            time.sleep(extra * k)  # inside the timed interval (selftest only)
+        ts.append((perf_counter() - t) / k)
+    q1, med, q3 = np.percentile(ts, [25, 50, 75])
+    res.update(wall_ms=1e3 * med, iqr_ms=1e3 * (q3 - q1), reps=REPS,
+               wall_all_ms=[round(1e3 * x, 4) for x in ts])
+    return res
+
 
 class Runner:
     def __init__(self, lib, cuda, frames):
@@ -451,7 +564,6 @@ class Runner:
         return self.async_dc
 
     def run(self, name, inp, mode, selftest):
-        res = dict(status="ok")
         dev_src = None
         if mode == "device":
             d = ct.c_uint64()
@@ -463,34 +575,11 @@ class Runner:
         try:
             dcs = self.contexts(mode)
             rep = self.make_call(inp, mode, dcs, dev_src)
-            prev, warm = None, 0
-            while warm < WARMUP_MAX:
-                t = perf_counter()
-                k = rep()
-                cur = (perf_counter() - t) / k
-                warm += 1
-                if warm >= WARMUP and prev and abs(cur - prev) <= WARMUP_STABLE * prev:
-                    break
-                prev = cur
-            res["warmup"] = warm
-            # compared bytes: the output of the warm contexts, against the CPU decode
-            res["compared_bytes"] = self.compare(inp, dcs if mode != "sync" else dcs[:1])
-            extra = 0.0
-            if selftest:
-                t = perf_counter()
-                k = rep()
-                extra = SELFTEST_FRACTION * (perf_counter() - t) / k
-                res["selftest_sleep_s"] = extra
-            ts = []
-            for _ in range(REPS):
-                t = perf_counter()
-                k = rep()
-                if extra:
-                    time.sleep(extra * k)  # inside the timed interval (selftest only)
-                ts.append((perf_counter() - t) / k)
-            q1, med, q3 = np.percentile(ts, [25, 50, 75])
-            res.update(wall_ms=1e3 * med, iqr_ms=1e3 * (q3 - q1), reps=REPS,
-                       wall_all_ms=[round(1e3 * x, 4) for x in ts])
+
+            def verify(res):
+                # compared bytes: the output of the warm contexts, against the CPU decode
+                res["compared_bytes"] = self.compare(inp, dcs if mode != "sync" else dcs[:1])
+            res = time_reps(rep, selftest, verify)
             res["kernels_us"] = self.profile(inp, mode, dev_src)
         finally:
             if dev_src is not None:
@@ -562,6 +651,215 @@ def parse_profile(text, calls):
         if m:
             out[m.group(1)] = round(1e3 * float(m.group(2)) / calls, 2)
     return out
+
+
+# ------------------------------------------------------------------ encode cells
+
+class DevFrames(object):
+    """Raw frames (n, ...) uploaded once to the device, outside every timing."""
+
+    def __init__(self, cuda, frames):
+        self.cuda = cuda
+        self.frames = np.ascontiguousarray(frames)
+        self.ptr = cuda.alloc(self.frames.nbytes)
+        cuda.htod(self.ptr, self.frames)
+
+    def free(self):
+        self.cuda.free(self.ptr)
+        self.ptr = 0
+
+
+class EncInput(object):
+    """One encode cell's input: the first n frames of a DevFrames, n = FRAMES or as many as
+    keep the call's output bound within ENC_MAX_CALL_BYTES."""
+    fam = "enc"
+
+    def __init__(self, lib, codec, dev):
+        self.codec_id, self.block = ENC_CODECS[codec]
+        fr = dev.frames
+        self.elem = fr.dtype.itemsize
+        self.frame_bytes = fr[0].nbytes
+        n = len(fr)
+        while n > 1 and lib.sbz_bshuf_encode_bound(self.elem, self.block, n,
+                                                   self.frame_bytes) > ENC_MAX_CALL_BYTES:
+            n -= 1
+        self.n = n
+        self.bound = lib.sbz_bshuf_encode_bound(self.elem, self.block, n, self.frame_bytes)
+        if not self.bound or self.bound > ENC_MAX_CALL_BYTES:
+            raise RuntimeError("encode bound %d for one frame of %d bytes" % (
+                self.bound, self.frame_bytes))
+        self.dev_src = dev.ptr
+        self.raw_bytes = n * self.frame_bytes
+        self.want = fr[:n].reshape(-1).view(np.uint8)  # a view of the uploaded frames
+
+    def record(self, r):
+        r["frames"] = self.n
+        r["input_bytes"] = int(self.raw_bytes)
+        r["raw_bytes"] = int(self.raw_bytes)
+
+
+def raw_frames(parts, dtype, nframes):
+    """A raw synthetic frame (raw.bin) repeated nframes times."""
+    path = synth_path(parts)
+    one = np.fromfile(path, dtype={"u16": np.uint16, "u32": np.uint32}[dtype])
+    return np.tile(one, (nframes, 1))
+
+
+class EncBuf(object):
+    """One context's output: dst (the call's bound, plus slack for the checking decode) and
+    the chunk offsets."""
+
+    def __init__(self, cuda, inp):
+        self.cuda = cuda
+        self.cap = inp.bound
+        self.dst = cuda.alloc(inp.bound + DEV_SLACK)
+        self.offs = cuda.alloc(8 * (inp.n + 1))
+
+    def free(self):
+        self.cuda.free(self.dst)
+        self.cuda.free(self.offs)
+
+
+class EncRunner(object):
+    """Encode cells through the public entry point, sbz_bshuf_encode_device, with one
+    stream of the gate's per context (sync: one context; async: two, alternated as the
+    decode async cells do). A call is the encode and its sbz_ctx_wait."""
+
+    def __init__(self, lib, cuda):
+        self.lib, self.cuda = lib, cuda
+        self.ctxs = {}  # mode -> [(sbz_ctx, stream)]
+
+    def close(self):
+        for pairs in self.ctxs.values():
+            for ctx, st in pairs:
+                self.lib.sbz_ctx_destroy(ctx)
+                self.cuda.stream_destroy(st)
+        self.ctxs = {}
+
+    def new_ctx(self):
+        err = ct.create_string_buffer(512)
+        ctx = self.lib.sbz_ctx_create(0, KDIR.encode(), err, len(err))
+        if not ctx:
+            raise RuntimeError("sbz_ctx_create: %s" % err.value.decode())
+        return ctx
+
+    def contexts(self, mode):
+        if mode not in self.ctxs:
+            self.ctxs[mode] = [(self.new_ctx(), self.cuda.stream())
+                               for _ in range(1 if mode == "sync" else 2)]
+        return self.ctxs[mode]
+
+    def check(self, ctx, rc, what="encode"):
+        if rc != 0:
+            raise RuntimeError("%s rc=%d: %s" % (what, rc,
+                                                 self.lib.sbz_ctx_error(ctx).decode()))
+
+    def encode(self, inp, ctx, st, buf):
+        return self.lib.sbz_bshuf_encode_device(
+            ctx, inp.codec_id, inp.elem, inp.block, inp.dev_src, inp.n, inp.frame_bytes,
+            buf.dst, buf.cap, buf.offs, st)
+
+    def make_call(self, inp, mode, pairs, bufs):
+        lib = self.lib
+        if mode == "sync":
+            (ctx, st), buf = pairs[0], bufs[0]
+
+            def one():
+                self.check(ctx, self.encode(inp, ctx, st, buf))
+                self.check(ctx, lib.sbz_ctx_wait(ctx), "wait")
+                return 1
+            return one
+
+        def rep():
+            # as Runner.make_call: the call to one context is queued before the other
+            # context's previous call is waited for
+            for i in range(ASYNC_CALLS):
+                ctx, st = pairs[i % 2]
+                if i >= 2:
+                    self.check(ctx, lib.sbz_ctx_wait(ctx), "wait")
+                self.check(ctx, self.encode(inp, ctx, st, bufs[i % 2]))
+            for i in range(ASYNC_CALLS, ASYNC_CALLS + 2):
+                ctx = pairs[i % 2][0]
+                self.check(ctx, lib.sbz_ctx_wait(ctx), "wait")
+            return ASYNC_CALLS
+        return rep
+
+    def verify(self, inp, pairs, bufs, res):
+        """Each context's last output: its chunk offsets, decoded by slabitz
+        (sbz_bshuf_decode_device, same context and stream) and compared with the frames.
+        Records compared_bytes and compressed_bytes (equal in every context)."""
+        cuda, lib = self.cuda, self.lib
+        compared, sizes = 0, []
+        out = cuda.alloc(inp.raw_bytes)
+        err = cuda.alloc(4 * inp.n)
+        try:
+            for (ctx, st), buf in zip(pairs, bufs):
+                offs = cuda.dtoh(buf.offs, 8 * (inp.n + 1)).view(np.uint64).astype(np.int64)
+                lens = np.diff(offs)
+                if offs[0] != 0 or (lens <= 0).any() or offs[-1] > buf.cap:
+                    raise RuntimeError("chunk offsets %s (capacity %d)" % (
+                        offs.tolist(), buf.cap))
+                sizes.append(int(offs[-1]))
+                spans = (Span * inp.n)(*[Span(int(offs[i]), int(lens[i]))
+                                         for i in range(inp.n)])
+                g = Geom(inp.elem, inp.frame_bytes, inp.block)
+                self.check(ctx, lib.sbz_bshuf_decode_device(
+                    ctx, inp.codec_id, ct.byref(g), buf.dst, spans, inp.n, out, 0,
+                    inp.raw_bytes, err, st), "decode")
+                self.check(ctx, lib.sbz_ctx_wait(ctx), "decode wait")
+                codes = cuda.dtoh(err, 4 * inp.n).view(np.int32)
+                if codes.any():
+                    raise RuntimeError("decode of the encoded chunks: dev_err %s" %
+                                       codes.tolist())
+                got = cuda.dtoh(out, inp.raw_bytes)
+                if not np.array_equal(got, inp.want):
+                    bad = int(np.argmax(got != inp.want))
+                    raise RuntimeError("encoded then decoded bytes differ from the frames at "
+                                       "byte %d" % bad)
+                compared += inp.raw_bytes
+        finally:
+            cuda.free(out)
+            cuda.free(err)
+        if len(set(sizes)) != 1:
+            raise RuntimeError("the contexts' outputs differ in size: %s" % sizes)
+        res["compared_bytes"] = compared
+        res["compressed_bytes"] = sizes[0]
+
+    def run(self, name, inp, mode, selftest):
+        pairs = self.contexts(mode)
+        bufs = []
+        try:
+            for _ in pairs:
+                bufs.append(EncBuf(self.cuda, inp))
+            rep = self.make_call(inp, mode, pairs, bufs)
+            res = time_reps(rep, selftest, lambda r: self.verify(inp, pairs, bufs, r))
+            res["kernels_us"] = self.profile(inp, bufs[0])
+        finally:
+            for b in bufs:
+                b.free()
+        return res
+
+    def profile(self, inp, buf):
+        """As Runner.profile: the median over PROFILE_CTXS fresh SLABITZ_PROFILE=1 contexts
+        (each with a stream of its own) of the mean over PROFILE_CALLS encodes."""
+        runs = []
+        for _ in range(PROFILE_CTXS):
+            os.environ["SLABITZ_PROFILE"] = "1"
+            try:
+                ctx = self.new_ctx()
+            finally:
+                del os.environ["SLABITZ_PROFILE"]
+            st = self.cuda.stream()
+            try:
+                for _ in range(PROFILE_CALLS):
+                    self.check(ctx, self.encode(inp, ctx, st, buf))
+                    self.check(ctx, self.lib.sbz_ctx_wait(ctx), "wait")
+            finally:
+                text = capture_stderr(lambda: self.lib.sbz_ctx_destroy(ctx))
+                self.cuda.stream_destroy(st)
+            runs.append(parse_profile(text, PROFILE_CALLS))
+        keys = sorted(set().union(*runs))
+        return {k: round(float(np.median([r.get(k, 0.0) for r in runs])), 2) for k in keys}
 
 
 # ------------------------------------------------------------------ GPU state
@@ -659,6 +957,7 @@ def run_matrix(args, cuda, only, passes=1):
     out = [dict() for _ in range(passes)]
     prim = Prim(cuda)
     runner = Runner(lib, cuda, args.frames)
+    enc_runner = EncRunner(lib, cuda)
     pac_holder = [None]
     try:
         groups = {}
@@ -667,10 +966,14 @@ def run_matrix(args, cuda, only, passes=1):
                    else name)
             groups.setdefault(key, []).append((name, spec))
         for key, members in groups.items():
-            frames, inputs = None, {}
+            frames, inputs, dev = None, {}, []
             for name, spec in members:
                 try:
-                    if spec["kind"] == "real":
+                    if spec["kind"] == "raw":
+                        dev.append(DevFrames(cuda, raw_frames(spec["path"], spec["dtype"],
+                                                              args.frames)))
+                        inp = EncInput(lib, spec["codec"], dev[-1])
+                    elif spec["kind"] == "real":
                         if frames is None:
                             t = perf_counter()
                             frames = cpu_frames_real(spec["data"], spec["dtype"], spec["mask"],
@@ -679,6 +982,10 @@ def run_matrix(args, cuda, only, passes=1):
                                 spec["data"], spec["dtype"], spec["mask"], len(frames),
                                 perf_counter() - t))
                             sys.stdout.flush()
+                        if spec["fam"] == "enc" and spec["codec"] not in inputs:
+                            if not dev:  # one upload of the group's frames, for both codecs
+                                dev.append(DevFrames(cuda, frames))
+                            inputs[spec["codec"]] = EncInput(lib, spec["codec"], dev[0])
                         if spec["codec"] not in inputs:
                             t = perf_counter()
                             fit = frames
@@ -701,32 +1008,37 @@ def run_matrix(args, cuda, only, passes=1):
                     print("%-48s missing: %s" % (name, e))
                     sys.stdout.flush()
                     continue
+                run = enc_runner if spec["fam"] == "enc" else runner
                 for p in range(passes):
                     try:
-                        r = runner.run(name, inp, spec["mode"], selftest=(name == st_cell))
+                        r = run.run(name, inp, spec["mode"], selftest=(name == st_cell))
                     except Exception as e:  # a failing cell is recorded, the matrix goes on
-                        runner.close()
+                        run.close()
                         r = dict(status="fail", why="%s: %s" % (type(e).__name__, e))
                         if os.environ.get("SLABITZ_GATE_DEBUG"):
                             import traceback
                             traceback.print_exc()
-                    r["frames"] = len(inp.chunks)
-                    r["input_bytes"] = int(len(inp.src))
-                    r["output_bytes"] = int(len(inp.want))
+                    inp.record(r)
                     out[p][name] = r
                     if r["status"] == "ok":
+                        size = r.get("compressed_bytes")
                         print("%-48s %9.3f ms  iqr %7.3f  %8.2f GB/s  compared %d%s" % (
                             name, r["wall_ms"], r["iqr_ms"],
-                            r["output_bytes"] / r["wall_ms"] / 1e6, r["compared_bytes"],
-                            ("" if r["frames"] == args.frames else "  (%d frames)" % r["frames"])
+                            r["raw_bytes"] / r["wall_ms"] / 1e6, r["compared_bytes"],
+                            ("" if size is None else "  size %d (x%.2f)" % (
+                                size, r["raw_bytes"] / float(size)))
+                            + ("" if r["frames"] == args.frames else "  (%d frames)" % r["frames"])
                             + ("" if passes == 1 else "  (pass %d)" % (p + 1))))
                         sys.stdout.flush()
                     else:
                         print("%-48s FAIL: %s" % (name, r["why"]))
                         sys.stdout.flush()
-            del frames, inputs
+            for d in dev:
+                d.free()
+            del frames, inputs, dev
     finally:
         runner.close()
+        enc_runner.close()
         if pac_holder[0] is not None:
             for enc in pac_holder[0].enc.values():
                 pac_holder[0].lib.pac_free(enc)
@@ -778,7 +1090,7 @@ def pac_version():
 def compare(base, now, allow_missing=False, out=sys.stdout, slow=None):
     """Prints the table; returns the list of failures (strings). Cells that failed only on
     a time limit (wall or kernel) are also appended to `slow` (a list), for a re-run."""
-    fails, faster = [], []
+    fails, faster, smaller = [], [], []
     bnode = base.get("slurm_node") or base.get("host")
     nnode = now.get("slurm_node") or now.get("host")
     cross = bnode != nnode
@@ -835,6 +1147,18 @@ def compare(base, now, allow_missing=False, out=sys.stdout, slow=None):
                 fails.append("%s: kernel %s %.1f -> %.1f us (x%.2f)" % (name, k, bus, nus,
                                                                        nus / bus))
                 timed_out = True
+        bs, ns = b.get("compressed_bytes"), n.get("compressed_bytes")
+        if bs:  # an encode cell: its output size (not a time limit: no re-run)
+            if not ns:
+                notes.append("NO SIZE")
+                fails.append("%s: no compressed size recorded" % name)
+            elif ns > SIZE_LARGER * bs:
+                notes.append("LARGER (size %d -> %d bytes, +%.2f%%)" % (
+                    bs, ns, 100.0 * (ns - bs) / bs))
+                fails.append("%s: size %d -> %d bytes (x%.4f)" % (name, bs, ns, ns / float(bs)))
+            elif ns < SIZE_SMALLER * bs:
+                notes.append("smaller (size %.2f%%)" % (100.0 * (ns - bs) / bs))
+                smaller.append(name)
         if timed_out and slow is not None:
             slow.append(name)
         print("%-48s %10.3f %10.3f %7.3f  %s" % (name, b["wall_ms"], n["wall_ms"], ratio,
@@ -843,6 +1167,11 @@ def compare(base, now, allow_missing=False, out=sys.stdout, slow=None):
         print("\n%d cells more than %d%% faster: refresh the baseline in the same PR "
               "(--write-baseline):" % (len(faster), round(100 * (1 - FASTER))), file=out)
         for name in faster:
+            print("  " + name, file=out)
+    if smaller:
+        print("\n%d encode cells more than %.1f%% smaller: refresh the baseline in the same PR "
+              "(--write-baseline):" % (len(smaller), 100 * (1 - SIZE_SMALLER)), file=out)
+        for name in smaller:
             print("  " + name, file=out)
     return fails
 
