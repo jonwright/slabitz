@@ -4,10 +4,12 @@
 #   pixi run build          # kernels (Slang -> CUDA -> cubin) + build/libslabitz.so
 #   pixi run test           # main regression tests (needs an NVIDIA GPU + driver)
 #
-# Everything is installed into .pixi/ inside the checkout. The NVIDIA driver
-# (libcuda.so.1) comes from the host and must support CUDA 12.x. Set
-# CUDA_ARCH for your card before building, e.g. CUDA_ARCH=sm_50 for a GTX 960M
-# (default sm_89).
+# The checkout is git-only: pixi, its package cache, build temp files and the
+# environment live in a separate workspace (typically a gitignored `workspace/`
+# symlink next to the checkout), so .pixi/ is not inside this checkout. See
+# tools/setup_workspace.sh. The NVIDIA driver (libcuda.so.1) comes from the host
+# and must support CUDA 12.x. Set CUDA_ARCH for your card before building, e.g.
+# CUDA_ARCH=sm_50 for a GTX 960M (default sm_89).
 
 [workspace]
 name = "slabitz"
@@ -31,7 +33,7 @@ curl = "*"
 cuda-version = "12.6.*"
 cuda-nvcc = "*"
 cuda-nvrtc = "*"
-# test and tool dependencies of the planned tasks (T02 pytest, T18 lz4)
+# test and tool dependencies (pytest, lz4)
 pytest = "*"
 lz4 = "*"
 

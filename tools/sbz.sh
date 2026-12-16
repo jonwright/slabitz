@@ -10,7 +10,7 @@
 #   sbz build-fatbins            one fatbin per kernel into build/kernels
 #   sbz test                     the main regression tests (each under timeout)
 #   sbz test-kernels             every per-kernel script (tests/run_kernel_scripts.sh)
-#   sbz pytest | gate            (added by tasks T02, T03)
+#   sbz pytest | gate
 #   sbz lint [FILE ...]          the py2/py3 subset (tools/lint_py.py) under Python 3 and 2.7
 #                                (2.7 from $SLABITZ_PY27_SIF, default $SLABITZ_DEV_ROOT/shared/py27/)
 #   sbz where [--kernels DIR]    root, worktree, source key, kernel dirs, data paths
@@ -30,7 +30,7 @@
 # $SLABITZ_DEV_ROOT/kernels/<srckey>/{<arch>,sm_35,kernels}, write-once.
 # Local mode (no SLABITZ_DEV_ROOT, e.g. a pixi shell or a plain clone): no
 # cache, everything is built in this checkout's build/.
-# See docs/dev/T-1_agent_root.md.
+# See docs/archive/dev/T-1_agent_root.md.
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -360,7 +360,7 @@ cmd_where() {
     echo "slangc:    $(readlink -f third_party/slang 2>/dev/null || echo '<not set up>')"
 }
 
-optional() {  # optional <task> <script> [args]: tasks added later
+optional() {  # optional <task> <script> [args]: build the kernels, then run a one-off script (e.g. gate)
     local task="$1" script="$2"; shift 2
     [ -f "$script" ] || die "'$task' is not available yet: $script does not exist (see docs/dev/README.md)"
     cmd_build

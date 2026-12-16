@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # dev-root: administer the shared agent root $SLABITZ_DEV_ROOT (for the user or Claude
-# as reviewer; workers do not run it). Design: docs/dev/T-1_agent_root.md.
+# as reviewer; workers do not run it). Design: docs/archive/dev/T-1_agent_root.md.
 #
 #   dev-root init [--from REPO] [--main-ref REF] [--old-ws DIR] [--ext-src DIR]
 #                                create or complete the root (idempotent)
@@ -263,7 +263,7 @@ exec srun --partition=low-gpu --gres=gpu:nvidia_l40s:1 --time="$T" --chdir="$PWD
 EOF
     cat > "$ROOT/bin/dev-root" <<'EOF'
 #!/usr/bin/env bash
-# dev-root: administration of the shared root (see docs/dev/T-1_agent_root.md)
+# dev-root: administration of the shared root (see docs/archive/dev/T-1_agent_root.md)
 [ -n "${SLABITZ_DEV_ROOT:-}" ] || { echo "dev-root: run  . <root>/env.sh  first" >&2; exit 2; }
 exec bash "$SLABITZ_DEV_ROOT/main/tools/esrf/dev_root.sh" "$@"
 EOF

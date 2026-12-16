@@ -10,7 +10,7 @@
   python3 bench/gate.py --burn 30              keep the GPU busy for 30 s (to test the guard)
 
 Each cell is codec x data x dtype x mask x mode at 16 frames per call (see CELLS below and
-docs/dev/T03_bench_gate.md). The input of a cell is built once, outside the timed loop. Per
+docs/archive/dev/T03_bench_gate.md). The input of a cell is built once, outside the timed loop. Per
 cell: wall time per call (median and IQR of REPS calls after WARMUP), device time per kernel
 from one extra context with SLABITZ_PROFILE=1, and the decoded bytes compared with the CPU
 decode (must be nonzero). Time only on an idle GPU (gpu-run, or bench/gate.sbatch); the
@@ -58,7 +58,7 @@ LIB = os.environ.get("SLABITZ_LIB") or os.path.join(ROOT, "build", "libslabitz.s
 LIB_ROOT = os.path.dirname(os.path.dirname(os.path.realpath(LIB)))
 KDIR = os.environ.get("SLABITZ_KERNEL_DIR", os.path.dirname(os.path.realpath(LIB)))
 
-# ---- thresholds (docs/dev/T03_bench_gate.md, "Compare") ----
+# ---- thresholds (docs/archive/dev/T03_bench_gate.md, "Compare") ----
 WALL_SLOWER = 1.05        # wall median more than 5% slower ...
 WALL_IQR_FACTOR = 3.0     # ... and the difference above 3x the larger IQR
 KERNEL_SLOWER = 1.20      # a kernel more than 20% slower ... (the task said 10%: on one node

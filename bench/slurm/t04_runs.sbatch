@@ -1,5 +1,5 @@
 #!/bin/bash
-# T04 measurements (docs/dev/T04_perf_open_questions.md, docs/dev/reports/T04.md): the gate
+# T04 measurements (docs/archive/dev/T04_perf_open_questions.md, docs/archive/dev/reports/T04.md): the gate
 # harness of this checkout run against other commits' libraries and kernels (SLABITZ_LIB), two
 # pac-zstd versions (PAC_LIB) and SLABITZ_LZ4_FUSED, rounds interleaved so that slow drift on
 # the GPU hits every configuration alike. Submit from the worktree, on the baseline's node:

@@ -1,5 +1,5 @@
 #!/bin/bash
-# Benchmark gate on an idle L40S (docs/dev/T03_bench_gate.md). Submit from the worktree:
+# Benchmark gate on an idle L40S (docs/archive/dev/T03_bench_gate.md). Submit from the worktree:
 #   sbatch bench/slurm/gate.sbatch                measure, write the baseline, then --noise
 #   sbatch bench/slurm/gate.sbatch --compare      any gate.py arguments instead; --compare
 #                                                 runs on any L40S (another node than the
