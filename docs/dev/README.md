@@ -7,15 +7,15 @@ and summarized in `docs/history.md`.
 ## Remaining tasks
 
 Scope decided 2026-12-13: the open technical tasks are resolved first, then
-T27 (release cleanup) closes the release. Tasks marked wontfix are archived
-by T27 Part D with the reason in `docs/history.md`.
+T27 (release cleanup) closes the release. Merged and wontfix tasks are archived
+in `docs/archive/dev/`, with a summary (and for wontfix, the reason) in
+`docs/history.md`.
 
 ### Before the release, in this order
 
 | # | Task | Executor | Depends on | Status |
 |---|---|---|---|---|
-| T26 | [Multi-GPU: restore the caller's context, honour `device`](T26_multi_gpu_context.md) | Claude | T25 | todo; design settled 2026-12-13 (test node: `low-p9gpu`, 2x V100) |
-| T19b | Encoder performance gate: encode cells added to `bench/gate.py` and its L40S baseline (not a separate `encode_gate.py`) | Claude | T19 | todo (task file to write) |
+| T19b | Encoder performance gate: encode cells added to `bench/gate.py` and its L40S baseline (not a separate `encode_gate.py`); also the gate's noise in the LZ4 sync cells (minor item 4) | Claude | T19 | todo (task file to write) |
 | T28 | Encoder API (was minor item 5, `CF-07`): narrow mode as an API parameter instead of `SLABITZ_ENC_NARROW`, `encode_scratch_bytes(...)` in C and Python, `stream=` on `Decoder.encode()` | Claude | T19b (gate covers the encoder before its code moves) | todo (task file to write) |
 | T23 | Test harness speed & relative kernel symlinks (see minor items 1-2) | worker | - | todo (task file to write) |
 | ext | External validators built on the ESRF root (minor item 3) | worker | - | todo |
@@ -29,19 +29,11 @@ by T27 Part D with the reason in `docs/history.md`.
 | T15 | [bslz4_to_sparse decoder hook (other repo)](T15_bslz4_to_sparse_hook.md) | implemented on `bslz4_to_sparse` branch `slabitz-decoder` (`c483f9e`); merge once checked against the release-candidate wheel |
 | T05 | [Portable kernels and old cards re-check](T05_old_cards.md) | sm_35 (crunch) and sm_61 (1050 Ti) rerun at the current kernel ID; sm_50 (960M) waits for the hardware and does not block the release |
 
-### Merged, to archive (T27 Part D)
-
-| # | Task | Status |
-|---|---|---|
-| T25 | [Correct results with several calls in flight](T25_async_api_correctness.md) | merged (PR #43) |
-| T24 | [Why nvCOMP zstd is faster; fused-kernel test](T24_zstd_vs_nvcomp.md) | merged (PR #44) |
-| T11b | [GPU faults on corrupt Huffman, FSE and sequence data](T11b_gpu_faults_corrupt_blocks.md) | merged (PR #46) |
-
-### Wontfix (decided 2026-12-13; T27 Part D archives them)
+### Wontfix (decided 2026-12-13)
 
 | # | Task | Reason |
 |---|---|---|
-| T21 | [Other decoder performance items](T21_perf_other.md), items 1, 2, 3, 7 (4-6 merged as `T21d`/`e`/`f`) | None is where the time goes. At 248 KiB (T24 Part 1 table): small kernels 120-380 us per call (about 2 % to gain), DecompressSequences about 10 % of the call (about 2 % to gain), the zstd unshuffle already runs at about 75 % of L40S DRAM peak, CUDA graphs save at most 0.2 ms per call and need a second path for driver 340. The cost is ExecuteSequences' serial chain (T24). New performance work starts from a fresh gate profile as a new task. |
+| T21 | [Other decoder performance items](../archive/dev/T21_perf_other.md), items 1, 2, 3, 7 (4-6 merged as `T21d`/`e`/`f`) | None is where the time goes. At 248 KiB (T24 Part 1 table): small kernels 120-380 us per call (about 2 % to gain), DecompressSequences about 10 % of the call (about 2 % to gain), the zstd unshuffle already runs at about 75 % of L40S DRAM peak, CUDA graphs save at most 0.2 ms per call and need a second path for driver 340. The cost is ExecuteSequences' serial chain (T24). New performance work starts from a fresh gate profile as a new task. |
 | T10p2 | Plain `.zst` streams without `Frame_Content_Size` | Bitshuffle-zstd chunks without an FCS already decode at no cost: the chunk header gives each frame's size (T10 part 1). A plain stream has no outside size, so decoding one needs a mid-call readback or worst-case slots and compaction. Kept as a documented v1 limit (`SBZ_ERR_UNSUPPORTED`, "no content size"). |
 | bench repo | Separate `slabitz-bench` repo for nvCOMP comparisons (from minor item 6) | Out of scope; `bench/` and the T24 harness cover it. |
 
@@ -58,24 +50,30 @@ by T27 Part D with the reason in `docs/history.md`.
 3. **External validators on ESRF root (`ext`):** build `pac-zstd/build/check_rfc` and
    `build-compat/` (`verify_bshuf_zstd_1.5.2`, `verify_go`) in
    `$SLABITZ_DEV_ROOT/ext/pac-zstd` (without them, `run_zstd_encode.py` needs
-   `SLABITZ_SKIP_EXTERNAL=1`). Not built as of 2026-12-13.
-4. **Python `cupy`/`torch` venv check (`T14`), now T27 Part F (user: agents
-   do not run pip):** verify `tests/test_python.py` in a fresh venv with
-   `cupy` and `torch` installed so those two skipped interop tests execute
-   without skipping.
-5. **Encoder API polish (`CF-07`):** now task `T28` (table above).
-6. **Online docs CI:** the Pages and release workflows exist; the PR workflow
-   is T27 Part E. The separate benchmark repo is wontfix (table above).
+   `SLABITZ_SKIP_EXTERNAL=1`). Not built as of 2026-12-15. Build with
+   `make BUILD=build`: `env.sh` exports the conda `BUILD=x86_64-conda-linux-gnu`,
+   which pac-zstd's Makefile takes as its build directory (a stray
+   `x86_64-conda-linux-gnu/` made that way was removed on 2026-12-15;
+   `tests/slurm/multi_gpu.sbatch` already unsets it).
+4. **Gate noise in the LZ4 sync cells (`T19b`):** single runs of
+   `lz4/*_u32_maskmax-1/sync` and `twin/ceo2_lz4_8k.mask0/sync` vary by up to
+   1.33x on one node, beyond the IQR rule (T26 report section 3, A/B table). It
+   predates T26. T19b changes the gate anyway: find the cause (host walk timing,
+   clocks) and make those cells stable, or widen their limit with the reason.
+
+The cupy/torch venv check is T27 Part F item 2, the encoder API polish is
+`T28`, and the PR CI is T27 Part E (the lint workflow is T29's). The separate
+benchmark repo is wontfix (table above).
 
 ## Completed tasks (archived)
 
 All completed task files and reports live in `docs/archive/dev/` and
 `docs/archive/dev/reports/`:
 - **Environment, data & harness:** `T-1`, `T00`, `T01`, `T02`, `T03`, `T04`, `T04a`
-- **Decoder correctness & hardening:** `T06`, `T07`, `T08` (`pac-zstd` PR #8 `cfb73b8`), `T09`, `T10` (part 1), `T11`, `T11a`
-- **APIs & Python package:** `T12` (zstd device walk), `T13` (`include/slabitz.h`), `T14` (`slabitz/`)
+- **Decoder correctness & hardening:** `T06`, `T07`, `T08` (`pac-zstd` PR #8 `cfb73b8`), `T09`, `T10` (part 1), `T11`, `T11a`, `T11b` (no GPU faults on corrupt blocks)
+- **APIs & Python package:** `T12` (zstd device walk), `T13` (`include/slabitz.h`), `T14` (`slabitz/`), `T25` (several calls in flight), `T26` (caller's context restored, `device` honoured)
 - **GPU encoders:** `T17` (bitshuffle + plane-aware parse), `T18` (LZ4), `T19` (zstd + CF-01..CF-06 hardening + `sm_35` runtime)
-- **Performance & portability:** `T20` (closed, no kernel change), `T21d`/`T21e`/`T21f`, `T22` (Slang target surveys)
+- **Performance & portability:** `T20` (closed, no kernel change), `T21d`/`T21e`/`T21f`, `T21` (wontfix, items 4-6 merged), `T22` (Slang target surveys), `T24` (batched ExecuteSequences, fused unshuffle for small blocks)
 
 ## How to execute a task (for the agent doing it)
 

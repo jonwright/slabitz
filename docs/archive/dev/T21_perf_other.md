@@ -1,6 +1,6 @@
 # T21: Other decoder performance items
 
-Status: todo
+Status: wontfix (2026-12-13) for items 1, 2, 3 and 7; items 4-6 merged as `T21d`/`T21e`/`T21f`. Reason in `docs/history.md`
 Executor: Claude
 Depends on: T03 (gate); best after T20
 Branch: one per item, `t21a-...`, `t21b-...`

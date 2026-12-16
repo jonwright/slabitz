@@ -1,6 +1,6 @@
 # T16: Wheel
 
-Status: review (`sm_61` fresh-install + `test_python.py` + corrupt-ID check passed 2026-11-29; L40S / `crunch` wheel install pending)
+Status: released v0.0.1 (PyPI, 2026-11-29; `sm_61` fresh-install + `test_python.py` + corrupt-ID check passed); the L40S and `crunch` fresh-venv install of the release-candidate wheel is T27 Part F item 1
 Executor: worker (DeepSeek), reviewed by Claude
 Depends on: T05 (the kernel sets verified on old cards), T14
 Branch: `t16-wheel`
