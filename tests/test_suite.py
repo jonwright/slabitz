@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
 """The pytest entry point over every slabitz test script (T02).
 
-One parametrized test per script in `sbz test` (the `run_t tests/*.py` lines of
+One parametrized test per script in `sbz test` (the `run_each tests/*.py` lines of
 cmd_test in tools/sbz.sh) and per non-retired script in `sbz test-kernels` (the
 SCRIPTS table of tests/run_kernel_scripts.sh, skipping RETIRED ones).  The lists
 are parsed from those two files at collection time, so they cannot drift from
 what the underlying runners actually execute.
 
 Each test runs the script as a subprocess under a timeout and fails on a nonzero
-exit, printing the script's output.  A script is marked `gpu` when it needs a
+exit, printing the script's output. Exit code 3 (tests/h5compat.py NOT_RUN: every case
+needs something the Python 2.7 image lacks) is a skip under Python 2 and a failure
+under Python 3 (T29b).  A script is marked `gpu` when it needs a
 CUDA device (every `sbz test` script, and the kernel scripts that take a cubin);
 a script marked `slow` took more than 60 s when measured (the set is hard-coded
 here with the measured time in a comment).  When SLABITZ_EXAMPLES is set the
@@ -29,6 +31,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TESTS = os.path.join(ROOT, "tests")
 sys.path.insert(0, TESTS)
 from py23 import run
+from h5compat import NOT_RUN, not_run_allowed
 
 # Scripts that take more than 60 s, measured once on the login node's L40S
 # (shared GPU); listed so `sbz pytest -m "not slow"` can skip them.
@@ -39,7 +42,7 @@ from py23 import run
 SLOW = frozenset({"run_chain_stage01", "run_chain_stage2", "run_roundtrip",
                   "run_gpu_corrupt"})
 
-# T06/T11 scripts that are not part of `sbz test` (so sbz.sh has no run_t line
+# T06/T11 scripts that are not part of `sbz test` (so sbz.sh has no run_each line
 # for them) but must still be exercised by the pytest entry point.  run_features
 # is in sbz test (parsed from sbz.sh); run_roundtrip is the T06 slow soak,
 # run_gpu_corrupt the T11 corrupt-block fuzz.
@@ -79,6 +82,9 @@ class Spec:
             env[k] = v
         cmd = [sys.executable, os.path.join(TESTS, self.script + ".py")] + list(self.argv)
         p = run(cmd, env=env, capture=True, text=True, timeout=self.timeout)
+        if p.returncode == NOT_RUN and not_run_allowed():
+            why = [l for l in p.stdout.splitlines() if l.startswith("not run:")]
+            pytest.skip("%s: %s" % (self.id, why[-1] if why else "not run (exit 3)"))
         if p.returncode != 0:
             raise AssertionError(
                 "%s failed rc=%d\n--- STDOUT ---\n%s\n--- STDERR ---\n%s"
@@ -87,11 +93,11 @@ class Spec:
 
 
 def sbz_test_scripts():
-    """The `run_t tests/*.py` lines of cmd_test in tools/sbz.sh."""
+    """The `run_each tests/*.py` lines of cmd_test in tools/sbz.sh."""
     text = open(os.path.join(ROOT, "tools", "sbz.sh")).read()
-    names = re.findall(r"^\s*run_t tests/([A-Za-z0-9_]+)\.py", text, re.M)
+    names = re.findall(r"^\s*run_each tests/([A-Za-z0-9_]+)\.py", text, re.M)
     if not names:
-        raise RuntimeError("sbz.sh: no run_t tests/ lines found")
+        raise RuntimeError("sbz.sh: no run_each tests/ lines found")
     return names
 
 
@@ -117,7 +123,7 @@ def kernel_scripts():
 def is_retired(script):
     try:
         head = open(os.path.join(TESTS, script + ".py")).read().splitlines()[:5]
-    except OSError:
+    except (IOError, OSError):     # IOError: open() on Python 2
         return False
     return any(l.startswith('"""RETIRED (T01):') for l in head)
 
