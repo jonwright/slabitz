@@ -326,7 +326,7 @@ def run_tests(fast=False):
         cases.append(("small_tail_u32", rng.integers(0, 1000, size=5, dtype=np.uint32), 8192, False))
 
         # CF-05 adversarial: dense 4-byte matches at plane offset P with 1-byte random literals
-        import bitshuffle
+        from bshuf_compat import bitshuffle  # the package, or its numpy backport (Python 2)
         def make_adversarial_dense_match(dt, blk):
             e = np.dtype(dt).itemsize
             plane = blk // (8 * e)

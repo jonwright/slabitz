@@ -17,7 +17,7 @@ import os
 import sys
 import time
 
-import bitshuffle
+from bshuf_compat import bitshuffle  # the package, or its numpy backport (Python 2)
 import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

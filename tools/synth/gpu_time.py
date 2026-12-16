@@ -19,6 +19,7 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(ROOT, "tests"))
 from py23 import median, perf_counter  # noqa: E402
+from h5compat import read_chunk  # noqa: E402
 KDIR = os.environ.get("SLABITZ_KERNEL_DIR", os.path.join(ROOT, "build"))
 
 
@@ -32,7 +33,7 @@ def time_file(path, nframes, reps):
         lz4 = bool(opts and opts[4] == 2)
         n = min(nframes, ds.shape[0])
         es = ds.dtype.itemsize
-        raw = [ds.id.read_direct_chunk((i,) + (0,) * (ds.ndim - 1))[1].tobytes() for i in range(n)]
+        raw = [read_chunk(ds.id, (i,) + (0,) * (ds.ndim - 1)) for i in range(n)]
         want = ds[0:n].tobytes()
     if lz4:
         from run_bslz4_chain import load, read_buf, Span

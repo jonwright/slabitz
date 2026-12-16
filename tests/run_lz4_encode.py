@@ -19,13 +19,14 @@ import sys
 import threading
 import time
 
-import bitshuffle
+from bshuf_compat import bitshuffle  # the package, or its numpy backport (Python 2)
 import h5py
 import hdf5plugin  # noqa: F401
 from lz4_compat import lz4_block  # lz4.block, or its ctypes backport
 import numpy as np
 
 from py23 import perf_counter, as_bytes, default_rng
+from h5compat import bitshuffle_filter
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "tools"))
@@ -169,7 +170,7 @@ def decode_chunk_hdf5plugin(chunk_bytes, shape, dtype, block_bytes):
     with h5py.File("mem_t18.h5", "w", driver="core", backing_store=False) as f:
         ds = f.create_dataset(
             "d", shape=shape, dtype=dtype, chunks=shape,
-            **hdf5plugin.Bitshuffle(nelems=block_bytes // e, cname="lz4")
+            **bitshuffle_filter(block_bytes // e, "lz4")
         )
         ds.id.write_direct_chunk((0,) * len(shape), chunk_bytes)
         return ds[:].view(np.uint8).tobytes()

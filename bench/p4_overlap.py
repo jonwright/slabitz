@@ -34,6 +34,7 @@ ROOT = os.environ["GZROOT"]
 sys.path.insert(0, os.path.join(ROOT, "tests"))
 from run_bslz4_chain import load, find_chunked, Span  # noqa: E402
 from py23 import perf_counter, Barrier  # noqa: E402
+from h5compat import read_chunk  # noqa: E402
 import h5py, hdf5plugin  # noqa: E402,F401
 
 path = sys.argv[1]
@@ -44,7 +45,7 @@ KDIR = os.environ["SLABITZ_KERNEL_DIR"].encode()
 with h5py.File(path, "r") as f:
     ds = find_chunked(f)
     e = ds.dtype.itemsize
-    raw = [ds.id.read_direct_chunk((i, 0, 0))[1] for i in range(BATCH)]
+    raw = [read_chunk(ds.id, (i, 0, 0)) for i in range(BATCH)]
     fb = ds.shape[1] * ds.shape[2] * e
 src = b"".join(raw)
 offs = [0]

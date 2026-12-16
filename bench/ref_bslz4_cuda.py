@@ -30,6 +30,7 @@ import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tests"))
 from py23 import perf_counter  # noqa: E402
+from h5compat import read_chunk  # noqa: E402
 import bslz4_to_sparse.cuda as bc
 
 
@@ -84,7 +85,7 @@ def main():
         name = find_ds(f)
         ds = f[name]
         nmax = max(int(x) for x in a.frames.split(","))
-        chunks = [np.frombuffer(ds.id.read_direct_chunk((i, 0, 0))[1], np.uint8) for i in range(nmax)]
+        chunks = [np.frombuffer(read_chunk(ds.id, (i, 0, 0)), np.uint8) for i in range(nmax)]
         ref = ds[:nmax] if a.check else None
         shape, dtype = ds.shape, ds.dtype
     fbytes = shape[1] * shape[2] * dtype.itemsize

@@ -29,6 +29,7 @@ import time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "tests"))
 from py23 import perf_counter, run, as_bytes, default_rng  # noqa: E402
+from h5compat import read_chunk  # noqa: E402
 from run_bshuf_chain import (LIB, KDIR, find_chunked, data_required)  # noqa: E402
 
 SBZ_OK = 0
@@ -166,7 +167,7 @@ def read_h5_frames(path, max_frames=16):
         wants = []
         for i in range(n):
             idx = (i,) + (0,) * (ds.ndim - 1)
-            _, raw = ds.id.read_direct_chunk(idx)
+            raw = read_chunk(ds.id, idx)
             raws.append(raw)
             wants.append(ds[i].tobytes())
     return raws, wants, elem_size
@@ -341,7 +342,7 @@ def main():
             timing_samples[codec] = (raws, g, wants)
 
     # 4. Unaligned stride (frame_bytes + elem_size)
-    import bitshuffle
+    from bshuf_compat import bitshuffle  # the package, or its numpy backport (Python 2)
     arr = (np.arange(10000, dtype=np.uint16) * 13 + 7).reshape(1, 100, 100)
     c_lz4 = bitshuffle.compress_lz4(arr[0], block_size=0).tobytes()
     raw_u = struct.pack(">QI", arr[0].nbytes, 8192) + c_lz4

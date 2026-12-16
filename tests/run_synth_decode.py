@@ -33,6 +33,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 from py23 import run, as_bytes  # noqa: E402
+from h5compat import read_chunk  # noqa: E402
 DATA = os.path.join(HERE, "data", "synth")
 LIB = os.path.join(ROOT, "build", "libslabitz.so")
 KDIR = os.environ.get("SLABITZ_KERNEL_DIR", os.path.join(ROOT, "build"))
@@ -103,7 +104,7 @@ def chunks_of(ds):
     out = []
     for k in range(ds.id.get_num_chunks()):
         info = ds.id.get_chunk_info(k)
-        _, raw = ds.id.read_direct_chunk(info.chunk_offset)
+        raw = read_chunk(ds.id, info.chunk_offset)
         sel = tuple(slice(o, min(o + c, s)) for o, c, s in zip(info.chunk_offset, ds.chunks, ds.shape))
         out.append((as_bytes(raw), np.ascontiguousarray(ds[sel]).tobytes()))
     return out

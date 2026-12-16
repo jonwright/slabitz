@@ -30,6 +30,7 @@ import time
 import math
 
 from py23 import run, TimeoutExpired, temp_dir, monotonic, as_bytes, default_rng
+from h5compat import read_chunk, bitshuffle_filter
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LIB = os.path.join(ROOT, "build", "libslabitz.so")
@@ -100,7 +101,7 @@ def make_h5(specs, dirpath):
             a = (rng.poisson(3, n) + (np.arange(n) % 97 == 0) * 500).astype(dt)
             chunk = (ces,) if ces else (n,)
             f.create_dataset(name, data=a, chunks=chunk,
-                             **hdf5plugin.Bitshuffle(nelems=nel, cname="zstd"))
+                             **bitshuffle_filter(nel, "zstd"))
     out = []
     with h5py.File(fn, "r") as f:
         for name, dt, n, nel, ces, seed in specs:
@@ -109,7 +110,7 @@ def make_h5(specs, dirpath):
             nch = int(math.ceil(n / csz))
             raw = []
             for i in range(nch):
-                _, chunk = ds.id.read_direct_chunk((i,))
+                chunk = read_chunk(ds.id, (i,))
                 raw.append(as_bytes(chunk))
             out.append((name, dt, raw, ds[()].tobytes(), csz, n))
     return out
@@ -347,7 +348,7 @@ def run_h5(path, frames):
         nchunks = int(np.ceil(ds.shape[0] / ds.chunks[0]))
         raw = []
         for i in range(min(nframes, nchunks)):
-            _, chunk = ds.id.read_direct_chunk(tuple([i] + [0] * (ds.ndim - 1)))
+            chunk = read_chunk(ds.id, tuple([i] + [0] * (ds.ndim - 1)))
             raw.append(as_bytes(chunk))
         nout = sum(struct.unpack(">Q", r[0:8])[0] for r in raw)
         if nout == 0:

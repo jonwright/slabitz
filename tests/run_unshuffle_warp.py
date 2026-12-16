@@ -15,7 +15,7 @@ import ctypes as ct
 import os
 import sys
 
-import bitshuffle
+from bshuf_compat import bitshuffle  # the package, or its numpy backport (Python 2)
 import numpy as np
 
 from py23 import default_rng  # noqa: E402

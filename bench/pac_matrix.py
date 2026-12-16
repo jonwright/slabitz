@@ -19,6 +19,7 @@ import time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "tests"))
 from py23 import perf_counter  # noqa: E402
+from h5compat import read_chunk, bitshuffle_filter  # noqa: E402
 LIB = os.path.join(ROOT, "build", "libslabitz.so")
 KDIR = os.environ.get("SLABITZ_KERNEL_DIR", os.path.join(ROOT, "build"))
 
@@ -70,8 +71,8 @@ def encode_stock(fr, block_bytes, cname, clevel):
     if cname == "zstd":
         kw["clevel"] = clevel
     with h5py.File("mem.h5", "w", driver="core", backing_store=False) as f:
-        ds = f.create_dataset("d", data=fr, chunks=fr.shape, **hdf5plugin.Bitshuffle(**kw))
-        _, raw = ds.id.read_direct_chunk((0,) * fr.ndim)
+        ds = f.create_dataset("d", data=fr, chunks=fr.shape, **bitshuffle_filter(**kw))
+        raw = read_chunk(ds.id, (0,) * fr.ndim)
         return raw  # bytes (str on 2.7): no conversion needed
 
 

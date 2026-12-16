@@ -48,6 +48,7 @@ sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(ROOT, "tests"))
 import pac_matrix as pm  # noqa: E402
 from py23 import perf_counter, makedirs  # noqa: E402
+from h5compat import read_chunk  # noqa: E402
 
 # SLABITZ_LIB=<checkout>/build/libslabitz.so measures another commit's library and kernels
 # with this harness (T04: commits from before the gate; the C API is unchanged since the root
@@ -357,7 +358,7 @@ def h5_input(parts, nframes):
         for i in range(nframes):
             k = i % nch
             off = (k * ds.chunks[0],) + (0,) * (ds.ndim - 1)
-            chunks.append(ds.id.read_direct_chunk(off)[1])
+            chunks.append(read_chunk(ds.id, off))
             want.append(np.ascontiguousarray(ds[k * ds.chunks[0]:(k + 1) * ds.chunks[0]]))
         return chunks, ds.dtype.itemsize, want
 

@@ -25,6 +25,7 @@ import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 from py23 import run, TimeoutExpired, temp_dir, as_bytes, default_rng  # noqa: E402
+from h5compat import read_chunk, bitshuffle_filter  # noqa: E402
 
 LIB = os.path.join(ROOT, "build", "libslabitz.so")
 KDIR = os.environ.get("SLABITZ_KERNEL_DIR", os.path.join(ROOT, "build"))  # e.g. build/sm_35
@@ -70,7 +71,7 @@ def walk_chunk(chunk, elem):
 def make_chunks():
     """Yields (name, chunk bytes, elem size) from hdf5plugin-written datasets."""
     import h5py
-    import hdf5plugin
+    import hdf5plugin  # noqa: F401  (registers the filters)
     import numpy as np
 
     rng = default_rng(7)
@@ -88,10 +89,10 @@ def make_chunks():
                 # detector-like: mostly small counts, some structure
                 a = (rng.poisson(3, n) + (np.arange(n) % 97 == 0) * 500).astype(dt)
                 f.create_dataset(name, data=a, chunks=(n,),
-                                 **hdf5plugin.Bitshuffle(nelems=nel, cname="zstd"))
+                                 **bitshuffle_filter(nel, "zstd"))
         with h5py.File(fn, "r") as f:
             for name, dt, n, nel in specs:
-                _, chunk = f[name].id.read_direct_chunk((0,))
+                chunk = read_chunk(f[name].id, (0,))
                 yield name, as_bytes(chunk), np.dtype(dt).itemsize
 
 

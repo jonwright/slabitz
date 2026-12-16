@@ -21,6 +21,7 @@ if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "tests"))
 from py23 import perf_counter, default_rng, as_bytes  # noqa: E402
+from h5compat import read_chunk  # noqa: E402
 
 import slabitz  # noqa: E402
 try:
@@ -73,7 +74,7 @@ def _read_real_chunks(fname, limit):
         ref = np.asarray(ds[:n])
         raw_chunks = []
         for i in range(n):
-            _, buf = ds.id.read_direct_chunk((i,) + (0,) * (ds.ndim - 1))
+            buf = read_chunk(ds.id, (i,) + (0,) * (ds.ndim - 1))
             raw_chunks.append(as_bytes(buf))
     return raw_chunks, dtype, frame_shape, ref
 
