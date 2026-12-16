@@ -1076,7 +1076,7 @@ def header(cuda, args):
         kernels_id=kernels_id(), kernel_dir=os.path.realpath(KDIR),
         host=socket.gethostname(), cpu=cpu_model(), slurm_node=os.environ.get("SLURMD_NODENAME", ""),
         slurm_job=os.environ.get("SLURM_JOB_ID", ""),
-        date=datetime.datetime.now().isoformat(timespec="seconds"),
+        date=datetime.datetime.now().replace(microsecond=0).isoformat(),
         frames_per_call=args.frames, warmup=WARMUP, warmup_max=WARMUP_MAX, reps=REPS, async_calls=ASYNC_CALLS,
         profile_calls=PROFILE_CALLS, profile_contexts=PROFILE_CTXS, pac=pac_version(),
         selftest=os.environ.get("SLABITZ_GATE_SELFTEST", ""),
