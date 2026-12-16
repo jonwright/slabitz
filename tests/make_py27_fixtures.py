@@ -9,7 +9,7 @@ stored in DIR, one HDF5 file per key (plain datasets: no filter is needed to rea
 Under Python 2 the same calls read them back. Needs Python 3 with hdf5plugin-zstd; no GPU.
 `sbz test`, `sbz pytest` and `sbz test-kernels` run it first when SBZ_PYTHON is a Python 2.
 """
-from __future__ import print_function
+from __future__ import print_function, division
 
 import importlib
 import os
