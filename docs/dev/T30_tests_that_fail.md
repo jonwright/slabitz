@@ -1,6 +1,6 @@
 # T30: Tests that can fail, run everywhere, and run fast
 
-Status: todo, first of the pre-release tasks (the others rely on these tests)
+Status: done (report `docs/dev/reports/T30.md`), first of the pre-release tasks (the others rely on these tests)
 Executor: worker (DeepSeek) for Parts A-G, script by script; Claude writes the
 `run_each` rule (Part C1) and reviews
 Depends on: T29b (merged `cc86728`)
