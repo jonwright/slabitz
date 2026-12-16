@@ -87,6 +87,9 @@ typedef struct sbz_cuda {
     CUevent slot_ev[SBZ_SLOT_EVENTS]; /* staging-slot events (record_slot) */
     int has_slot_ev[SBZ_SLOT_EVENTS];
     uint64_t n_allocs;
+    /* SLABITZ_FAIL_ALLOC=<k> (tests, read at create): device allocation k of this
+     * backend (counted from 1, successful or not) fails with SBZ_ERR_NOMEM */
+    uint64_t n_alloc_tries, fail_alloc_at;
     char kernel_dir[1024];
     CUmodule mod[SBZK_COUNT];
     CUfunction fn[SBZK_COUNT];
@@ -442,6 +445,10 @@ static int cuda_alloc(sbz_backend *be, size_t bytes, sbz_devptr *out)
     if (bytes == 0)
         return SBZ_OK;
     NEED_BRACKET(c, "alloc");
+    if (++c->n_alloc_tries == c->fail_alloc_at) {
+        set_err(be, "cuMemAlloc(%zu) failed by SLABITZ_FAIL_ALLOC", bytes);
+        return SBZ_ERR_NOMEM;
+    }
     {
         PROF_BEGIN;
         r = c->cu.MemAlloc(&p, bytes);
@@ -461,9 +468,15 @@ static int cuda_alloc(sbz_backend *be, size_t bytes, sbz_devptr *out)
 static int cuda_host_alloc(sbz_backend *be, size_t bytes, void **out)
 {
     sbz_cuda *c = (sbz_cuda *)be;
+    CUresult r;
     *out = NULL;
     NEED_BRACKET(c, "host_alloc");
-    return CU(c->cu.MemHostAlloc(out, bytes, 0), "cuMemHostAlloc");
+    r = c->cu.MemHostAlloc(out, bytes, 0);
+    if (r == 2 /* CUDA_ERROR_OUT_OF_MEMORY */) {
+        set_err(be, "cuMemHostAlloc(%zu) out of memory", bytes);
+        return SBZ_ERR_NOMEM;
+    }
+    return CU(r, "cuMemHostAlloc");
 }
 
 /* The two frees have no status to fail with: outside the bracket they take it
@@ -828,7 +841,11 @@ sbz_backend *sbz_cuda_create(int device, const char *kernel_dir, char *errbuf, s
         return NULL;
     }
     c->base.ops = &cuda_ops;
-    c->prof = getenv("SLABITZ_PROFILE") && atoi(getenv("SLABITZ_PROFILE")) > 0;
+    c->prof = sbz_env_int("SLABITZ_PROFILE", 0) > 0;
+    {
+        const int k = sbz_env_int("SLABITZ_FAIL_ALLOC", 0);
+        c->fail_alloc_at = k > 0 ? (uint64_t)k : 0u;
+    }
     strcpy(c->kernel_dir, kernel_dir);
     if (check_kernels_id(kernel_dir, errbuf, errlen)) {
         free(c);
@@ -912,7 +929,7 @@ sbz_backend *sbz_cuda_create(int device, const char *kernel_dir, char *errbuf, s
     if (CU(c->cu.StreamCreate(&c->own_stream, CU_STREAM_NON_BLOCKING), "cuStreamCreate"))
         goto fail_msg;
     c->stream = c->own_stream;
-    if (getenv("SLABITZ_TRACE") && atoi(getenv("SLABITZ_TRACE")) > 0 &&
+    if (sbz_env_int("SLABITZ_TRACE", 0) > 0 &&
         c->cu.EventCreate(&c->trace_origin, 0) == 0) {
         c->cu.EventRecord(c->trace_origin, c->stream);
         c->cu.EventSynchronize(c->trace_origin);

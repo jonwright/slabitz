@@ -73,13 +73,27 @@ def main():
     compared = [0]
     not_run = [0]
 
-    def stats():
+    def stats(ctx):
         v = [ct.c_uint32() for _ in range(4)]
-        lib.sbz_dctx_zstd_stats(dc, *[ct.byref(x) for x in v])
+        lib.sbz_dctx_zstd_stats(ctx, *[ct.byref(x) for x in v])
         return tuple(x.value for x in v)
 
+    def new_dctx(env):
+        """a context created with the environment switches `env` set (the library
+        reads them at create)"""
+        for k, v in env.items():
+            os.environ[k] = v
+        try:
+            ctx = lib.sbz_dctx_create_cuda(0, KDIR.encode(), err, len(err))
+        finally:
+            for k in env:
+                os.environ.pop(k, None)
+        assert ctx, err.value.decode()
+        return ctx
+
     def run(name, raws, want, e, chunk_bytes, block_bytes, expect_rc=0, expect_replay=0,
-            wipe_host=False, check_exact_inc=False):
+            wipe_host=False, check_exact_inc=False, ctx=None):
+        dc_ = ctx or dc
         src = b"".join(raws)
         offs = [0]
         for r in raws:
@@ -100,24 +114,24 @@ def main():
             assert cu.cuMemcpyHtoD_v2(d.value, src, len(src)) == 0
             assert cu.cuCtxSynchronize() == 0
         g = Geom(e, chunk_bytes, block_bytes)
-        e0, r0 = stats()[:2]
-        rc = lib.sbz_dctx_bshuf_decompress_device(dc, d.value, len(src), spans, len(raws),
+        e0, r0 = stats(dc_)[:2]
+        rc = lib.sbz_dctx_bshuf_decompress_device(dc_, d.value, len(src), spans, len(raws),
                                                  ct.byref(g))
         if rc == 0:
-            rc = lib.sbz_dctx_wait(dc)
-        e1, r1 = stats()[:2]
+            rc = lib.sbz_dctx_wait(dc_)
+        e1, r1 = stats(dc_)[:2]
         nrep = r1 - r0
         ok = rc == expect_rc and nrep == expect_replay
         if check_exact_inc:
             ok = ok and (e1 - e0 == 1)
         detail = "rc=%d (want %d), replays %d (want %d)" % (rc, expect_rc, nrep, expect_replay)
         if rc == 0:
-            got = read_buf(lib, dc, "BshufOutput")[:len(want)]
+            got = read_buf(lib, dc_, "BshufOutput")[:len(want)]
             ok = ok and got == want and len(want) > 0
             compared[0] += len(want)
             detail += ", %d B %s" % (len(want), "match" if got == want else "DIFFER")
         else:
-            detail += ": " + lib.sbz_dctx_error(dc).decode()
+            detail += ": " + lib.sbz_dctx_error(dc_).decode()
         cu.cuMemFree_v2(d.value)
         bad[0] += not ok
         print("%s %s: %s" % ("ok  " if ok else "FAIL", name, detail))
@@ -131,20 +145,25 @@ def main():
             block = struct.unpack(">I", raws[0][8:12])[0]
             run(name, raws, want, e, n * e, block, wipe_host=(k == 0))
             if k == 0:
-                # forced overflow: stage 1 (block caps = 1) and stage 2 (lit/seq caps = 1)
+                # forced overflow of a context's first call: stage 1 (block caps = 1)
+                # and stage 2 (lit/seq caps = 1); its second call is not forced
                 for ov in (1, 2):
-                    os.environ["SLABITZ_FORCE_OVERFLOW"] = str(ov)
-                    run("u16 8k, forced overflow %d" % ov, raws, want, e, n * e, block,
-                        expect_replay=1)
-                    os.environ.pop("SLABITZ_FORCE_OVERFLOW")
-                    run("u16 8k, after overflow %d" % ov, raws, want, e, n * e, block,
-                        expect_replay=0)
+                    fdc = new_dctx({"SLABITZ_FORCE_OVERFLOW": "%d@0" % ov})
+                    try:
+                        run("u16 8k, forced overflow %d" % ov, raws, want, e, n * e, block,
+                            expect_replay=1, ctx=fdc)
+                        run("u16 8k, after overflow %d" % ov, raws, want, e, n * e, block,
+                            expect_replay=0, ctx=fdc)
+                    finally:
+                        lib.sbz_dctx_destroy(fdc)
 
                 # SLABITZ_CHECK_SYNC=1 on device input
-                os.environ["SLABITZ_CHECK_SYNC"] = "1"
-                run("u16 8k, SLABITZ_CHECK_SYNC=1", raws, want, e, n * e, block,
-                    expect_replay=0, check_exact_inc=True)
-                os.environ.pop("SLABITZ_CHECK_SYNC")
+                xdc = new_dctx({"SLABITZ_CHECK_SYNC": "1"})
+                try:
+                    run("u16 8k, SLABITZ_CHECK_SYNC=1", raws, want, e, n * e, block,
+                        expect_replay=0, check_exact_inc=True, ctx=xdc)
+                finally:
+                    lib.sbz_dctx_destroy(xdc)
 
                 # stated geometry wrong (block size): the walk flags every chunk, the wait
                 # replays on the host, the output is still right
@@ -187,12 +206,12 @@ def main():
         assert cu.cuMemcpyHtoD_v2(d.value, src, len(src)) == 0
         assert cu.cuCtxSynchronize() == 0
         g = Geom(e, chunk_bytes, block_bytes)
-        r0 = stats()[1]
+        r0 = stats(dc)[1]
         rc = lib.sbz_dctx_bshuf_decompress_device(dc, d.value, len(src), spans, len(raws),
                                                  ct.byref(g))
         if rc == 0:
             rc = lib.sbz_dctx_wait(dc)
-        nrep = stats()[1] - r0
+        nrep = stats(dc)[1] - r0
         ok = (rc == 0 and nrep == 0)
         tot = sum(frm["decoded_bytes"] for frm in case["frames"])
         if rc == 0:

@@ -79,11 +79,14 @@ def compare(cu, name, d_dst, wants, stride=None):
     return not bad
 
 
-def set_force(v):
-    if v is None:
-        os.environ.pop("SLABITZ_FORCE_OVERFLOW", None)
-    else:
-        os.environ["SLABITZ_FORCE_OVERFLOW"] = str(v)
+def ctx_forced(lib, force):
+    """A context whose call `force` = "<mode>@<k>" overflows (SLABITZ_FORCE_OVERFLOW,
+    read by the library at create)."""
+    os.environ["SLABITZ_FORCE_OVERFLOW"] = force
+    try:
+        return lib.sbz_ctx_create(0, KDIR.encode(), None, 0)
+    finally:
+        os.environ.pop("SLABITZ_FORCE_OVERFLOW")
 
 
 class Data(object):
@@ -109,7 +112,7 @@ def upload(cu, data, slack=0):
 
 def case_host_overflow(lib, cu, si, ce):
     """1.1: host path, a call that needs more scratch than learned so far"""
-    ctx = lib.sbz_ctx_create(0, KDIR.encode(), None, 0)
+    ctx = ctx_forced(lib, "2@1")  # literal/sequence capacity 1 in the second call
     d_dst = d_alloc(cu, ce.out)
     d_err = d_alloc(cu, 4 * ce.n)
     try:
@@ -117,10 +120,8 @@ def case_host_overflow(lib, cu, si, ce):
         rc = lib.sbz_bshuf_decode(ctx, SBZ_CODEC_ZSTD, si.elem, one_src, 0, one_sp, 1,
                                   d_dst, 0, ce.out, d_err, None)
         check("1.1 warm-up call", rc == SBZ_OK and lib.sbz_ctx_wait(ctx) == SBZ_OK)
-        set_force(2)  # literal/sequence capacity 1 (fixed library); main overflows anyway
         rc = lib.sbz_bshuf_decode(ctx, SBZ_CODEC_ZSTD, ce.elem, ce.src, 0, ce.spans, ce.n,
                                   d_dst, 0, ce.out, d_err, None)
-        set_force(None)
         check("1.1 queue", rc == SBZ_OK, lib.sbz_ctx_error(ctx))
         rc = lib.sbz_ctx_wait(ctx)
         check("1.1 wait", rc == SBZ_OK, "rc %d %s" % (rc, lib.sbz_ctx_error(ctx)))
@@ -128,7 +129,6 @@ def case_host_overflow(lib, cu, si, ce):
         errs = d_to_int32s(cu, d_err, ce.n)
         check("1.1 dev_err all 0", errs == [0] * ce.n, str(errs))
     finally:
-        set_force(None)
         cu.cuMemFree_v2(d_dst)
         cu.cuMemFree_v2(d_err)
         lib.sbz_ctx_destroy(ctx)
@@ -137,7 +137,7 @@ def case_host_overflow(lib, cu, si, ce):
 def case_queued_overflow(lib, cu, si, ce, device):
     """1.2: three calls queued, the first overflows; one wait"""
     tag = "1.2 %s" % ("device" if device else "host")
-    ctx = lib.sbz_ctx_create(0, KDIR.encode(), None, 0)
+    ctx = ctx_forced(lib, "2@0")
     stream = ct.c_void_p()
     assert cu.cuStreamCreate(ct.byref(stream), 1) == 0
     jobs = [ce, si, ce]
@@ -146,7 +146,6 @@ def case_queued_overflow(lib, cu, si, ce, device):
     d_errs = [d_alloc(cu, 4 * j.n) for j in jobs]
     try:
         for k, j in enumerate(jobs):
-            set_force(2 if k == 0 else None)
             if device:
                 rc = lib.sbz_bshuf_decode_device(ctx, SBZ_CODEC_ZSTD, ct.byref(j.geom), d_srcs[k],
                                                  j.spans, j.n, d_dsts[k], 0, j.out, d_errs[k],
@@ -154,7 +153,6 @@ def case_queued_overflow(lib, cu, si, ce, device):
             else:
                 rc = lib.sbz_bshuf_decode(ctx, SBZ_CODEC_ZSTD, j.elem, j.src, d_srcs[k], j.spans,
                                           j.n, d_dsts[k], 0, j.out, d_errs[k], stream)
-            set_force(None)
             check("%s queue %d" % (tag, k), rc == SBZ_OK, lib.sbz_ctx_error(ctx))
         assert cu.cuStreamSynchronize(stream) == 0
         errs0 = d_to_int32s(cu, d_errs[0], jobs[0].n)
@@ -168,7 +166,6 @@ def case_queued_overflow(lib, cu, si, ce, device):
             check("%s dev_err %d all 0 after the wait" % (tag, k), errs == [0] * j.n,
                   str(errs[:4]))
     finally:
-        set_force(None)
         for p in d_srcs + d_dsts + d_errs:
             cu.cuMemFree_v2(p)
         cu.cuStreamDestroy_v2(stream)

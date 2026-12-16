@@ -511,6 +511,7 @@ def main():
 
     assert compared > 0
     test_encode_api(lib, cu)
+    test_error_reports(lib, cu)
     print("PASS: {} B compared, 0 failed".format(compared))
     finish(compared, 0, not_run, "real data missing", unit="bytes")
 
@@ -608,6 +609,161 @@ def test_encode_api(lib, cu):
     assert r.returncode == 0, "fuzz_encode failed (rc={}):\n{}\n{}".format(
         r.returncode, r.stdout, r.stderr)
     print(r.stdout.strip())
+
+
+def ctx_with_env(lib, env):
+    """An sbz_ctx created with the environment switches `env` set (read at create)."""
+    saved = dict((k, os.environ.get(k)) for k in env)
+    os.environ.update(env)
+    try:
+        errbuf = ct.create_string_buffer(512)
+        ctx = lib.sbz_ctx_create(0, KDIR.encode(), errbuf, len(errbuf))
+        assert ctx, errbuf.value.decode()
+        return ctx
+    finally:
+        for k, v in saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+
+def test_error_reports(lib, cu):
+    """Error codes and messages of the public calls (T32 Part A): every argument
+    error names its argument (A1), an encoder allocation failure is SBZ_ERR_NOMEM
+    (A2), zstd frame-list and size checks and a wait where both chains fail (A9),
+    a chunk claiming more than 4 GiB (A11)."""
+    import numpy as np
+    from zstd_compat import zstd
+    SBZ_ERR_NOMEM = -2
+    ctx = lib.sbz_ctx_create(0, KDIR.encode(), None, 0)
+    assert ctx
+    n_checks = [0]
+
+    def expect(name, rc, want_rc, *words):
+        msg = lib.sbz_ctx_error(ctx).decode()
+        assert rc == want_rc, "{}: rc {} (want {}): {}".format(name, rc, want_rc, msg)
+        for w in words:
+            assert w in msg, "{}: message {!r} lacks {!r}".format(name, msg, w)
+        n_checks[0] += 1
+        print("  ok  {}: rc {}, {!r}".format(name, rc, msg))
+
+    rng = np.random.RandomState(32)
+    frame = rng.randint(0, 300, size=4096).astype(np.uint16)
+    fb, blk = frame.nbytes, 8192
+    cap = lib.sbz_bshuf_encode_bound(2, blk, 1, fb)
+    d_src = d_alloc(cu, fb)
+    d_dst = d_alloc(cu, cap)
+    d_offs = d_alloc(cu, 16)
+    d_out = d_alloc(cu, fb)
+    d_err = d_alloc(cu, 8)
+    try:
+        assert cu.cuMemcpyHtoD_v2(d_src, frame.tobytes(), fb) == 0
+        assert lib.sbz_bshuf_encode_device(ctx, SBZ_CODEC_ZSTD, 2, blk, d_src, 1, fb, d_dst,
+                                           cap, d_offs, None) == SBZ_OK
+        assert lib.sbz_ctx_wait(ctx) == SBZ_OK
+        offs = struct.unpack("<2Q", d_to_bytes(cu, d_offs, 16))
+        chunk = d_to_bytes(cu, d_dst, offs[1])
+        g = Geom(2, fb, blk)
+        sp = Chunk(0, len(chunk))
+
+        # A1: an argument error after a failing call names the new argument
+        rc = lib.sbz_bshuf_decode_device(ctx, 99, ct.byref(g), d_dst, ct.byref(sp), 1, d_out,
+                                         0, fb, 0, None)
+        expect("A1 unknown codec", rc, SBZ_ERR_ARGS, "unknown codec 99")
+        rc = lib.sbz_bshuf_decode_device(ctx, SBZ_CODEC_ZSTD, None, d_dst, ct.byref(sp), 1,
+                                         d_out, 0, fb, 0, None)
+        expect("A1 decode_device geom NULL", rc, SBZ_ERR_ARGS, "geom")
+        rc = lib.sbz_bshuf_decode_device(ctx, SBZ_CODEC_ZSTD, ct.byref(g), d_dst, ct.byref(sp),
+                                         0, d_out, 0, fb, 0, None)
+        expect("A1 decode_device n 0", rc, SBZ_ERR_ARGS, "n is 0")
+        rc = lib.sbz_bshuf_decode(ctx, SBZ_CODEC_ZSTD, 2, None, 0, ct.byref(sp), 1, d_out, 0, fb,
+                                  0, None)
+        expect("A1 decode host_src NULL", rc, SBZ_ERR_ARGS, "host_src")
+        rc = lib.sbz_bshuf_decode(ctx, SBZ_CODEC_ZSTD, 2, chunk, 0, ct.byref(sp), 1, 0, 0, fb,
+                                  0, None)
+        expect("A1 decode dev_dst 0", rc, SBZ_ERR_ARGS, "dev_dst")
+        zf = zstd.compress(b"slabitz " * 1000)
+        rc = lib.sbz_zstd_decode(ctx, zf, len(zf), 0, None, 0, 0, 8000, 0, None)
+        expect("A1 zstd_decode dev_dst 0", rc, SBZ_ERR_ARGS, "dev_dst")
+
+        # A9: a frame list of length 0 is an argument error (as in sbz_zstd_frame_sizes)
+        zsp = Chunk(0, len(zf))
+        rc = lib.sbz_zstd_decode(ctx, zf, len(zf), 0, ct.byref(zsp), 0, d_out, fb, 0, None)
+        expect("A9 zstd_decode frames, n 0", rc, SBZ_ERR_ARGS, "n is 0")
+        cnt, tot = ct.c_uint32(), ct.c_uint64()
+        assert lib.sbz_zstd_frame_sizes(zf, len(zf), ct.byref(zsp), 0, None, ct.byref(cnt),
+                                        ct.byref(tot)) == SBZ_ERR_ARGS
+        # A9: over 4 GiB of input is SBZ_ERR_LIMIT for both (the size is checked first:
+        # nothing past the 8000 bytes is read)
+        big = (5 << 30)
+        rc = lib.sbz_zstd_frame_sizes(zf, big, None, 0, None, ct.byref(cnt), ct.byref(tot))
+        assert rc == SBZ_ERR_LIMIT, "A9 frame_sizes 5 GiB: rc {}".format(rc)
+        print("  ok  A9 zstd_frame_sizes 5 GiB: rc {}".format(rc))
+        n_checks[0] += 1
+        rc = lib.sbz_zstd_decode(ctx, zf, big, 0, None, 0, d_out, fb, 0, None)
+        expect("A9 zstd_decode 5 GiB", rc, SBZ_ERR_LIMIT, "4 GiB")
+
+        # A11: a chunk whose header claims more than 4 GiB
+        huge = struct.pack(">QI", 5 << 30, blk) + struct.pack(">I", 4) + b"\0" * 48
+        hsp = Chunk(0, len(huge))
+        nb = ct.c_uint64()
+        rc = lib.sbz_bshuf_output_bytes(huge, ct.byref(hsp), 1, ct.byref(nb))
+        assert rc == SBZ_ERR_LIMIT, "A11 output_bytes: rc {} ({} bytes)".format(rc, nb.value)
+        print("  ok  A11 bshuf_output_bytes 5 GiB chunk: rc {}".format(rc))
+        n_checks[0] += 1
+        rc = lib.sbz_bshuf_decode(ctx, SBZ_CODEC_ZSTD, 2, huge, 0, ct.byref(hsp), 1, d_out, 0, fb,
+                                  d_err, None)
+        expect("A11 decode 5 GiB chunk", rc, SBZ_ERR_LIMIT, "chunk 0", "4 GiB")
+
+        # A9: encode overflow and corrupt decode in one wait: the encode's code, both messages
+        bad = bytearray(chunk)
+        bad[12:16] = struct.pack(">I", len(bad))  # first block record past the chunk's end
+        d_bad = d_alloc(cu, len(bad) + 64)
+        try:
+            assert cu.cuMemcpyHtoD_v2(d_bad, as_bytes(bad), len(bad)) == 0
+            assert lib.sbz_bshuf_encode_device(ctx, SBZ_CODEC_ZSTD, 2, blk, d_src, 1, fb, d_dst,
+                                               8, d_offs, None) == SBZ_OK
+            bsp = Chunk(0, len(bad))
+            assert lib.sbz_bshuf_decode_device(ctx, SBZ_CODEC_ZSTD, ct.byref(g), d_bad,
+                                               ct.byref(bsp), 1, d_out, 0, fb, d_err,
+                                               None) == SBZ_OK
+            rc = lib.sbz_ctx_wait(ctx)
+            expect("A9 wait, encode and decode failed", rc, SBZ_ERR_LIMIT, "encode: ",
+                   "dst_capacity", "; decode: ")
+            # the next call reports its own message again
+            rc = lib.sbz_bshuf_decode_device(ctx, SBZ_CODEC_ZSTD, None, d_dst, ct.byref(sp), 1,
+                                             d_out, 0, fb, 0, None)
+            expect("A1 after the double error", rc, SBZ_ERR_ARGS, "geom")
+        finally:
+            cu.cuMemFree_v2(d_bad)
+    finally:
+        for p in (d_src, d_dst, d_offs, d_out, d_err):
+            cu.cuMemFree_v2(p)
+        lib.sbz_ctx_destroy(ctx)
+
+    # A2: an encoder allocation failure is SBZ_ERR_NOMEM (SLABITZ_FAIL_ALLOC=1: the
+    # context's first device allocation, the encoder's first buffer, fails); the context
+    # still encodes afterwards
+    ctx = ctx_with_env(lib, {"SLABITZ_FAIL_ALLOC": "1"})
+    d_src = d_alloc(cu, fb)
+    d_dst = d_alloc(cu, cap)
+    try:
+        assert cu.cuMemcpyHtoD_v2(d_src, frame.tobytes(), fb) == 0
+        rc = lib.sbz_bshuf_encode_device(ctx, SBZ_CODEC_ZSTD, 2, blk, d_src, 1, fb, d_dst, cap,
+                                         0, None)
+        expect("A2 encoder allocation failure", rc, SBZ_ERR_NOMEM, "SLABITZ_FAIL_ALLOC")
+        rc = lib.sbz_bshuf_encode_device(ctx, SBZ_CODEC_ZSTD, 2, blk, d_src, 1, fb, d_dst, cap,
+                                         0, None)
+        assert rc == SBZ_OK and lib.sbz_ctx_wait(ctx) == SBZ_OK, lib.sbz_ctx_error(ctx)
+        print("  ok  A2 the next encode on the context: rc 0")
+        n_checks[0] += 1
+    finally:
+        cu.cuMemFree_v2(d_src)
+        cu.cuMemFree_v2(d_dst)
+        lib.sbz_ctx_destroy(ctx)
+    assert n_checks[0] == 15, n_checks[0]
+    print("error codes and messages ({} checks): PASS".format(n_checks[0]))
 
 
 if __name__ == "__main__":
