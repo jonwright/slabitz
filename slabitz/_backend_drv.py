@@ -26,9 +26,10 @@
 """The CUDA calls the GPU/array classes need, on the CUDA driver API alone:
 libcuda is opened at run time (ctypes).  No cupy, NVRTC or CUDA runtime.
 
-Trimmed (T31): the vendored bslz4_to_sparse fatbin loader (_Module/_Kernel/
-build_module/_ARG) and the unused copy_rows/device_bytes/_CUDA_MEMCPY2D and
-l2_bytes/max_grid_x/memory_bytes/wait_default/free_pool helpers are gone.
+Trimmed of the dead vendored bslz4_to_sparse code: the fatbin loader
+(_Module/_Kernel/build_module/_ARG) and the unused copy_rows/device_bytes/
+_CUDA_MEMCPY2D and l2_bytes/max_grid_x/memory_bytes/wait_default/free_pool
+helpers are gone.
 
 Uses the device's primary context (shared with cupy, torch, jax).  A kernel runs on the calling
 thread's current stream (Stream.use()), as in cupy.  Every device-to-host copy (.get) waits for its
@@ -219,8 +220,8 @@ def device_id():
 
 
 def current_device():
-    """The device of the current context, or 0 with none current (T26: unlike
-    device_id, nothing is made current)."""
+    """The device of the current context, or 0 with none current (multi-GPU:
+    unlike device_id, nothing is made current)."""
     c = _P()
     _check(cuCtxGetCurrent(ctypes.byref(c)))
     if not c.value:
@@ -318,7 +319,7 @@ class _Alloc(object):
         self.dev = device_id()
         self.ctx, p = _context(self.dev), ctypes.c_uint64()
         self.pool = _pool(self.dev)
-        with device(self.dev):  # T26: in self.ctx, also when another context is current
+        with device(self.dev):  # multi-GPU: in self.ctx, also when another context is current
             if self.pool is None:
                 _check(cuMemAlloc(ctypes.byref(p), max(int(nbytes), 1)))
             else:
@@ -438,7 +439,7 @@ class ndarray(object):
         if host.nbytes > self.nbytes:
             raise ValueError("%d bytes into a %d-byte device array" % (host.nbytes, self.nbytes))
         h = stream.handle if stream is not None else _current_stream()
-        with device(self._alloc.dev):  # T26: the array's device, whatever is current
+        with device(self._alloc.dev):  # multi-GPU: the array's device, whatever is current
             _check(cuMemcpyHtoDAsync(self.ptr, host.ctypes.data, host.nbytes, h))
 
     def get(self, out=None, stream=None):
@@ -448,7 +449,7 @@ class ndarray(object):
         if out.nbytes != self.nbytes or not out.flags.c_contiguous:
             raise ValueError("out must be C-contiguous with %d bytes" % self.nbytes)
         h = stream.handle if stream is not None else _current_stream()
-        with device(self._alloc.dev):  # T26: the array's device, whatever is current
+        with device(self._alloc.dev):  # multi-GPU: the array's device, whatever is current
             _check(cuMemcpyDtoHAsync(out.ctypes.data, self.ptr, self.nbytes, h))
             _check(cuStreamSynchronize(h))
         return out
@@ -467,7 +468,7 @@ class ndarray(object):
     def fill(self, byte, stream=None):
         """Every byte set to `byte`; returns once done."""
         h = stream.handle if stream is not None else _current_stream()
-        with device(self._alloc.dev):  # T26: the array's device, whatever is current
+        with device(self._alloc.dev):  # multi-GPU: the array's device, whatever is current
             _check(cuMemsetD8Async(self.ptr, byte, self.nbytes, h))
             _check(cuStreamSynchronize(h))
 
