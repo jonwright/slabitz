@@ -40,6 +40,7 @@ BAD = [
     ('import pathlib\n', 'LIB', 'LIB'),
     ('from statistics import median\n', 'LIB', 'LIB'),
     ('n = int.from_bytes(b"ab", "little")\n', 'LIB', 'LIB'),
+    ('p = "a b c".split(maxsplit=1)\n', 'LIB', 'LIB'),
     ('import numpy\nb = bytes(numpy.zeros(4))\n', 'LIB', 'LIB'),
     ('b = bytes([1, 2])\n', 'LIB', 'LIB'),
     ('x = 1\nok = isinstance(x, (int, float))\n', 'LIB', 'LIB'),
@@ -53,6 +54,7 @@ BAD = [
 ]
 
 GOOD = [
+    'import re\np = re.split(" ", "a b c", maxsplit=1)\nq = "a b".split(None, 1)\n',
     'from __future__ import print_function, division\nprint(1 / 2)\n',
     'try:\n    from time import perf_counter\nexcept ImportError:\n'
     '    from time import time as perf_counter\n',

@@ -905,7 +905,7 @@ def _collect(proc, jp):
         return ("crash", proc.returncode, (err or "")[:300])
     line = out.strip().splitlines()[-1]
     if line.startswith("RESULT "):
-        parts = line.split(maxsplit=2)
+        parts = line.split(None, 2)
         kind = parts[1]
         rc = parts[2] if len(parts) > 2 else ""
         return (kind, rc, line)
