@@ -133,6 +133,8 @@ def write_fixture():
         for name, data, chunks, cname in _fixture_datasets():
             kw = h5compat.bitshuffle_filter(0, cname) if cname else {}
             ds = f.create_dataset(name, data=data, chunks=chunks, **kw)
+            if cname:
+                f[name + "_plain"] = data   # unfiltered copy: the reference on any stack
             for off in h5compat.chunk_coords(ds):
                 raw = h5compat.read_chunk(ds.id, off)
                 lines.append("%s %s %d %s" % (name, ",".join(str(v) for v in off), len(raw),
@@ -164,8 +166,11 @@ def test_read_chunk_fixture():
             name, off, n, digest = line.split()
             want[(name, tuple(int(v) for v in off.split(",")))] = (int(n), digest)
     got = {}
+    decoded = [0]
     with h5py.File(os.path.join(FIXTURE, "chunks.h5"), "r") as f:
         for name in f:
+            if name.endswith("_plain"):
+                continue
             ds = f[name]
             coords = h5compat.chunk_coords(ds)
             grid = sorted(h5compat._grid_coords(ds))
@@ -179,10 +184,91 @@ def test_read_chunk_fixture():
             if name == "lz4_u16":     # decode one chunk here; the filter decodes on every stack
                 assert _decode_bslz4(h5compat.read_chunk(ds, (4, 20, 0)), ds.dtype) == \
                     ds[4:5, 20:40, :].tobytes()
+            if name + "_plain" in f:  # decode_chunk on every chunk, zstd too, any Python
+                plain = f[name + "_plain"][()]
+                for off in coords:
+                    sl = tuple(slice(o, o + c) for o, c in zip(off, ds.chunks))
+                    dec = h5compat.decode_chunk(h5compat.read_chunk(ds, off), ds.dtype)
+                    assert dec == np.ascontiguousarray(plain[sl]).tobytes(), (name, off)
+                    decoded[0] += len(dec)
     assert got == want, sorted(set(got.items()) ^ set(want.items()))[:4]
-    print("read_chunk: %d chunks, %d bytes compared (sha256)" % (
-        len(got), sum(n for n, _ in got.values())))
-    assert len(got) > 0
+    print("read_chunk: %d chunks, %d bytes compared (sha256); decode_chunk: %d bytes compared"
+          % (len(got), sum(n for n, _ in got.values()), decoded[0]))
+    assert len(got) > 0 and decoded[0] > 0
+
+
+def test_decode_chunk_vs_hdf5plugin():
+    """decode_chunk (each backend) against hdf5plugin, where hdf5plugin has zstd."""
+    import h5py
+    if not h5compat.h5_zstd_ok():
+        print("decode_chunk vs hdf5plugin: no hdf5plugin-zstd here (the fixture test covers it)")
+        return
+    rng = np.random.RandomState(3)
+    compared = 0
+    old = os.environ.get("SLABITZ_DECODE_BACKPORT")
+    try:
+        for backport in ("1", "0"):
+            os.environ["SLABITZ_DECODE_BACKPORT"] = backport
+            for dt in DTYPES:
+                for n, nel in ((1, 0), (7, 0), (5000, 0), (40003, 1000), (70000, 2048 + 8)):
+                    a = (rng.poisson(4, n) + (rng.rand(n) < 0.02) * 120).astype(dt)
+                    for cname in ("lz4", "zstd"):
+                        with h5py.File("dc.h5", "w", driver="core", backing_store=False) as f:
+                            ds = f.create_dataset("d", data=a, chunks=(n,),
+                                                  **h5compat.bitshuffle_filter(nel, cname))
+                            got = h5compat.decode_chunk(h5compat.read_chunk(ds, (0,)), dt)
+                            assert got == a.tobytes(), (backport, dt, n, nel, cname)
+                            compared += len(got)
+    finally:
+        if old is None:
+            os.environ.pop("SLABITZ_DECODE_BACKPORT", None)
+        else:
+            os.environ["SLABITZ_DECODE_BACKPORT"] = old
+    print("decode_chunk vs hdf5plugin: %d bytes compared" % compared)
+    assert compared > 0
+
+
+def test_bshuf_zstd_fixture_roundtrip():
+    """bshuf_zstd_chunks: record (Python 3, hdf5plugin-zstd), then replay as Python 2 does."""
+    if not h5compat.h5_zstd_ok():
+        print("bshuf_zstd_chunks: no hdf5plugin-zstd here: replay only (the suite covers it)")
+        return
+    import tempfile
+    import shutil
+    d = tempfile.mkdtemp(prefix="sbz_fixture_")
+    env = dict(os.environ)
+    ok_fn = h5compat.h5_zstd_ok
+    try:
+        os.environ["SLABITZ_PY27_FIXTURES"] = d
+        os.environ["SLABITZ_PY27_FIXTURES_WRITE"] = "1"
+        a = (np.arange(30011) % 251).astype(np.uint16)
+        raws, ref = h5compat.bshuf_zstd_chunks("t/case 1", a, (10000,), 0)
+        assert len(raws) == 4 and ref.tobytes() == a.tobytes()
+        os.environ.pop("SLABITZ_PY27_FIXTURES_WRITE")
+        h5compat.h5_zstd_ok = lambda: False         # as on Python 2
+        raws2, ref2 = h5compat.bshuf_zstd_chunks("t/case 1", None, (10000,), 0)
+        assert raws2 == raws and ref2.tobytes() == a.tobytes() and ref2.dtype == a.dtype
+        for k, r in enumerate(raws2):
+            want = a[k * 10000:(k + 1) * 10000].tobytes()   # HDF5 pads the last chunk
+            assert h5compat.decode_chunk(r, ref2.dtype)[:len(want)] == want, k
+        try:
+            h5compat.bshuf_zstd_chunks("t/absent", None, (10000,), 0)
+        except IOError:
+            pass
+        else:
+            raise AssertionError("a missing fixture did not fail")
+        try:
+            h5compat.bshuf_zstd_chunks("t/case 1", None, (5000,), 0)
+        except IOError:
+            pass
+        else:
+            raise AssertionError("a fixture for other parameters was accepted")
+    finally:
+        h5compat.h5_zstd_ok = ok_fn
+        os.environ.clear()
+        os.environ.update(env)
+        shutil.rmtree(d, ignore_errors=True)
+    print("bshuf_zstd_chunks: recorded, replayed, %d chunks compared" % len(raws))
 
 
 def test_bitshuffle_filter():
@@ -206,5 +292,7 @@ if __name__ == "__main__":
         sys.exit(0)
     test_bshuf_backport()
     test_read_chunk_fixture()
+    test_decode_chunk_vs_hdf5plugin()
+    test_bshuf_zstd_fixture_roundtrip()
     test_bitshuffle_filter()
     print("PASS")

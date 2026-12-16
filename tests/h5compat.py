@@ -24,7 +24,8 @@ import sys
 
 
 __all__ = ["NOT_RUN", "ZSTD_REASON", "bitshuffle_filter", "h5_zstd_ok", "not_run_allowed",
-           "chunk_coords", "read_chunk", "finish"]
+           "chunk_coords", "read_chunk", "decode_chunk", "bshuf_zstd_chunks", "fixture_dir",
+           "recording", "finish"]
 
 NOT_RUN = 3          # exit code: nothing compared, some cases not run (Python 2 only)
 ZSTD_REASON = "hdf5plugin-zstd: this hdf5plugin has no bitshuffle-zstd"
@@ -146,6 +147,154 @@ def read_chunk(dsid, offsets):
         if lib.H5Dread_chunk(dsid.id, 0, off, ctypes.byref(mask), buf) < 0:  # 0: H5P_DEFAULT
             raise IOError("read_chunk: H5Dread_chunk failed at %r" % (tuple(offsets),))
     return buf.raw
+
+
+# ------------------------------------------------------------------ decode_chunk
+ZSTD_MAGIC = b"\x28\xb5\x2f\xfd"
+
+
+def _decode_chunk_py(chunk, dtype):
+    """One bitshuffle-LZ4 or -zstd chunk (filter 32008: BE uint64 total bytes, BE uint32
+    block bytes, per block a BE uint32 size and an LZ4 block or a zstd frame, then the
+    raw tail) to its bytes, with lz4_compat / zstd_compat and bshuf_compat."""
+    import struct
+    import numpy as np
+    from bshuf_compat import bitshuffle, _blocks
+    e = np.dtype(dtype).itemsize
+    total, block_bytes = struct.unpack_from(">QI", chunk, 0)
+    if total % e or block_bytes % e:
+        raise ValueError("decode_chunk: %d / %d bytes are not whole %d-byte elements"
+                         % (total, block_bytes, e))
+    bs = block_bytes // e
+    blocks, tail = _blocks(total // e, bs)
+    out, pos = [], 12
+    for _, n in blocks:
+        c = struct.unpack_from(">I", chunk, pos)[0]
+        blk = chunk[pos + 4:pos + 4 + c]
+        if len(blk) != c:
+            raise ValueError("decode_chunk: block record past the end of the chunk")
+        if blk[:4] == ZSTD_MAGIC:
+            from zstd_compat import zstd
+            d = zstd.decompress(blk)
+        else:
+            from lz4_compat import lz4_block
+            d = lz4_block.decompress(blk, uncompressed_size=n * e)
+        if len(d) != n * e:
+            raise ValueError("decode_chunk: a block decoded to %d bytes, not %d" % (len(d), n * e))
+        out.append(d)
+        pos += 4 + c
+    rest = chunk[pos:]
+    if len(rest) != total - tail * e:
+        raise ValueError("decode_chunk: raw tail of %d bytes, want %d" % (len(rest), total - tail * e))
+    t = np.frombuffer(b"".join(out) + rest, dtype=np.dtype(dtype).newbyteorder("="))
+    return bitshuffle.bitunshuffle(t, bs).tobytes()
+
+
+def decode_chunk(chunk, dtype):
+    """The decoded bytes of one bitshuffle-LZ4/-zstd HDF5 chunk, on the CPU and on any
+    Python: bslz4_to_sparse.decompress where it imports (0.0.23 decodes zstd on Python 2
+    too), else lz4_compat / zstd_compat with bshuf_compat. The reference decoder for
+    chunks a test did not write itself, where hdf5plugin has no zstd (Python 2).
+    SLABITZ_DECODE_BACKPORT=1 forces the second."""
+    import os
+    import numpy as np
+    chunk = chunk if isinstance(chunk, bytes) else bytes(bytearray(chunk))
+    if os.environ.get("SLABITZ_DECODE_BACKPORT") != "1":
+        try:
+            import bslz4_to_sparse
+        except ImportError:
+            bslz4_to_sparse = None
+        if bslz4_to_sparse is not None and hasattr(bslz4_to_sparse, "decompress"):
+            return bslz4_to_sparse.decompress([chunk], np.dtype(dtype)).tobytes()
+    return _decode_chunk_py(chunk, dtype)
+
+
+# ------------------------------------------------------------ the py27 fixture
+def fixture_dir():
+    """Where the Python 3 fixture for Python 2 runs lives: SLABITZ_PY27_FIXTURES, else
+    build/py27_fixtures in this checkout."""
+    import os
+    d = os.environ.get("SLABITZ_PY27_FIXTURES")
+    if d:
+        return d
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    return os.path.join(root, "build", "py27_fixtures")
+
+
+def _fixture_path(key):
+    import os
+    import re
+    safe = re.sub(r"[^A-Za-z0-9_.-]", "_", key)
+    return os.path.join(fixture_dir(), safe + ".h5")
+
+
+def recording():
+    """True while tests/make_py27_fixtures.py writes the fixture (Python 3)."""
+    import os
+    return os.environ.get("SLABITZ_PY27_FIXTURES_WRITE") == "1"
+
+
+def bshuf_zstd_chunks(key, data, chunks, nelems=0, clevel=None):
+    """Write `data` as a bitshuffle-zstd dataset (chunk shape `chunks`, `nelems` per
+    block, hdf5plugin's clevel if given) and return (raw chunks in C order over the chunk
+    grid, the data as an array).
+
+    With hdf5plugin-zstd (Python 3) it writes with hdf5plugin, in memory; while the
+    fixture is recorded it also stores both under `key`. Without it (Python 2) it reads
+    them back from the fixture, `data` unused: a test takes the returned array as its
+    reference (Python 2's random numbers differ). A missing fixture raises IOError: a
+    failure, never a skip."""
+    import h5py
+    import numpy as np
+    if h5_zstd_ok():
+        import hdf5plugin  # noqa: F401  (registers the filters)
+        a = np.ascontiguousarray(data)
+        with h5py.File("bshuf_zstd_%d.h5" % id(a), "w", driver="core", backing_store=False) as f:
+            ds = f.create_dataset("d", data=a, chunks=tuple(chunks),
+                                  **bitshuffle_filter(nelems, "zstd", clevel))
+            coords = _grid_coords(ds)
+            raws = [read_chunk(ds.id, c) for c in coords]
+        if recording():
+            _write_fixture(key, a, raws, coords, chunks, nelems, clevel)
+        return raws, a
+    path = _fixture_path(key)
+    try:
+        f = h5py.File(path, "r")
+    except (IOError, OSError):
+        raise IOError("py27 fixture %s missing (%s): run python3 tests/make_py27_fixtures.py"
+                      % (key, path))
+    with f:
+        a = f["data"][()]
+        blob = f["blob"][()].tobytes()
+        lengths = f["lengths"][()]
+        if tuple(f.attrs["chunks"]) != tuple(chunks) or int(f.attrs["nelems"]) != nelems:
+            raise IOError("py27 fixture %s was written for other parameters: rerun "
+                          "tests/make_py27_fixtures.py" % key)
+    raws, pos = [], 0
+    for n in lengths:
+        raws.append(blob[pos:pos + int(n)])
+        pos += int(n)
+    return raws, a
+
+
+def _write_fixture(key, a, raws, coords, chunks, nelems, clevel):
+    import os
+    import h5py
+    import numpy as np
+    path = _fixture_path(key)
+    d = os.path.dirname(path)
+    if not os.path.isdir(d):
+        os.makedirs(d)
+    with h5py.File(path, "w", libver=("earliest", "v108")) as f:
+        f["data"] = a                                    # plain (unfiltered) datasets only
+        f["blob"] = np.frombuffer(b"".join(raws), dtype=np.uint8)
+        f["lengths"] = np.array([len(r) for r in raws], dtype=np.int64)
+        f["coords"] = np.array(coords, dtype=np.int64)
+        f.attrs["chunks"] = np.array(chunks, dtype=np.int64)
+        f.attrs["nelems"] = nelems
+        f.attrs["clevel"] = -1 if clevel is None else clevel
+        f.attrs["key"] = key
+
 
 
 def finish(compared, failed, not_run=0, reason=ZSTD_REASON, what="compared"):
