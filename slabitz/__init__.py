@@ -37,6 +37,7 @@ ZSTD = _lib.SBZ_CODEC_ZSTD
 DEFAULT_BLOCK_BYTES = 8192
 
 _ZSTD_MAGIC = b"\x28\xb5\x2f\xfd"
+_ZSTD_READ_SLACK = 64  # bytes the zstd decoder may read past the input (include/slabitz.h)
 _CHUNK_DTYPE = np.dtype([("offs", "<u8"), ("size", "<u8")])
 
 Geom = collections.namedtuple("Geom", ("elem_size", "chunk_bytes", "block_bytes"))
@@ -55,27 +56,35 @@ def _cu():
 
 
 class SlabitzError(RuntimeError):
-    """Base exception for slabitz errors."""
+    """Base exception for slabitz errors.
+
+    `call`: raised by wait() or query(), the failing call's position among the
+    calls queued on the Decoder since the last wait (decode, decode_device and
+    encode_device each count), from 0; None when the error came from no single
+    call's per-chunk status."""
+
+    call = None
 
 
-class CorruptChunk(SlabitzError):
-    """One or more compressed chunks are corrupt or truncated."""
+class _ChunkError(SlabitzError):
+    """An error with per-chunk status: `indices` of the chunks that failed in the
+    call, `codes` the call's whole int32 status array (None if not read)."""
 
     def __init__(self, message, indices=(), codes=None):
-        super(CorruptChunk, self).__init__(message)
+        super(_ChunkError, self).__init__(message)
         self.indices = tuple(int(i) for i in indices)
         self.codes = codes
 
 
-class Unsupported(SlabitzError):
+class CorruptChunk(_ChunkError):
+    """One or more compressed chunks are corrupt or truncated."""
+
+
+class Unsupported(_ChunkError):
     """Valid compressed data uses a feature not supported by slabitz."""
 
-    def __init__(self, message, indices=()):
-        super(Unsupported, self).__init__(message)
-        self.indices = tuple(int(i) for i in indices)
 
-
-class LimitError(SlabitzError):
+class LimitError(_ChunkError):
     """Input or output exceeds decoder limits."""
 
 
@@ -145,8 +154,8 @@ def geom_from_chunk(buf, dtype):
     if block_bytes == 0:
         block_bytes = DEFAULT_BLOCK_BYTES
     elem_size = int(np.dtype(dtype).itemsize)
-    if elem_size <= 0 or elem_size > 8:
-        raise ValueError("unsupported element size %d" % elem_size)
+    if elem_size not in (1, 2, 4, 8):
+        raise ValueError("element size must be 1, 2, 4 or 8 bytes, got %d" % elem_size)
     if total % elem_size:
         raise ValueError("chunk bytes %d not a multiple of elem_size %d" % (total, elem_size))
     if block_bytes % elem_size or (block_bytes // elem_size) % 8:
@@ -154,6 +163,11 @@ def geom_from_chunk(buf, dtype):
             "block_bytes %d not a multiple of 8 * elem_size (%d)" % (block_bytes, elem_size)
         )
     return Geom(elem_size, int(total), int(block_bytes))
+
+
+def _default_block_bytes(codec):
+    """encode's block size when block_bytes is None (pac's defaults)."""
+    return 57344 if codec == LZ4 else 253952
 
 
 def _coerce_codec(codec):
@@ -165,13 +179,22 @@ def _coerce_codec(codec):
 
 
 def _coerce_geom(geom):
+    """A ctypes sbz_bshuf_geom, range-checked first (ctypes would wrap a negative or
+    oversized value silently)."""
     if isinstance(geom, _lib.Geom):
-        return geom
-    if isinstance(geom, Geom):
-        return _lib.Geom(int(geom.elem_size), int(geom.chunk_bytes), int(geom.block_bytes))
-    if len(geom) == 3:
-        return _lib.Geom(int(geom[0]), int(geom[1]), int(geom[2]))
-    raise TypeError("geom must be a Geom or (elem_size, chunk_bytes, block_bytes) tuple")
+        vals = (geom.elemSize, geom.chunkBytes, geom.blockBytes)
+    elif isinstance(geom, Geom) or len(geom) == 3:
+        vals = tuple(int(v) for v in geom)
+    else:
+        raise TypeError("geom must be a Geom or (elem_size, chunk_bytes, block_bytes) tuple")
+    elem, chunk, block = vals
+    if elem not in (1, 2, 4, 8):
+        raise ValueError("geom elem_size must be 1, 2, 4 or 8, got %d" % elem)
+    if chunk < 0 or chunk > 0xFFFFFFFF:
+        raise ValueError("geom chunk_bytes must be in 0..2**32-1, got %d" % chunk)
+    if block <= 0 or block > 0xFFFFFFFF:
+        raise ValueError("geom block_bytes must be in 1..2**32-1, got %d" % block)
+    return _lib.Geom(elem, chunk, block)
 
 
 def _alloc_on_stream(cu, shape, dtype, c_stream, stream_obj=None):
@@ -232,16 +255,17 @@ def _cai_ptr_nbytes(obj, name, writable=False, cu=None, dev=None, c_stream=None)
     return ptr, nbytes
 
 
-def _raise_rc(rc, msg, indices=(), codes=None):
-    if rc == _lib.SBZ_ERR_CORRUPT:
-        raise CorruptChunk(msg, indices=indices, codes=codes)
-    if rc == _lib.SBZ_ERR_UNSUPPORTED:
-        raise Unsupported(msg, indices=indices)
-    if rc == _lib.SBZ_ERR_LIMIT:
-        raise LimitError(msg)
+def _raise_rc(rc, msg, indices=(), codes=None, call=None):
     if rc == _lib.SBZ_ERR_ARGS:
         raise ValueError(msg)
-    raise SlabitzError("%s (rc=%d)" % (msg, rc))
+    cls = {_lib.SBZ_ERR_CORRUPT: CorruptChunk, _lib.SBZ_ERR_UNSUPPORTED: Unsupported,
+           _lib.SBZ_ERR_LIMIT: LimitError}.get(rc)
+    if cls is not None:
+        exc = cls(msg, indices=indices, codes=codes)
+    else:
+        exc = SlabitzError("%s (rc=%d)" % (msg, rc))
+    exc.call = call
+    raise exc
 
 
 def _on_device(method):
@@ -308,6 +332,9 @@ class Decoder(object):
         # its inputs inside sbz_ctx_wait). Entries: (objects to keep, err_ptr, n).
         self._pending = []
         self._pinned_free = []  # page-locked upload buffers, reused after a wait
+        # (pinned, device) input buffers of decode() calls that failed after their
+        # upload was queued: kept, not reused, until the next wait
+        self._held = []
 
     @property
     def device(self):
@@ -344,7 +371,12 @@ class Decoder(object):
         err=None,
         stream=None,
     ):
-        """Queue decode of chunks already in GPU memory without syncing or hot-path allocs."""
+        """Queue decode of chunks already in GPU memory without syncing or hot-path allocs.
+
+        `src` is a device array (__cuda_array_interface__) holding the chunks at
+        `offsets` (bytes) with `lengths`. For ZSTD the decoder may read up to 64
+        bytes past the last chunk: `src` must hold at least
+        max(offsets + lengths) + 64 bytes, else ValueError."""
         if not self._ctx:
             raise SlabitzError("Decoder is closed")
         if codec is None:
@@ -381,6 +413,13 @@ class Decoder(object):
         n = int(offs.shape[0])
         if n > 0 and (np.any(offs > _src_bytes) or np.any(lens > _src_bytes - offs)):
             raise ValueError("chunk span exceeds src buffer (%d bytes)" % _src_bytes)
+        if n > 0 and c_codec == ZSTD:
+            need = int((offs + lens).max()) + _ZSTD_READ_SLACK
+            if _src_bytes < need:
+                raise ValueError(
+                    "src (%d bytes) must extend %d bytes past the last zstd chunk (%d bytes "
+                    "needed): the decoder reads up to %d bytes ahead"
+                    % (_src_bytes, _ZSTD_READ_SLACK, need, _ZSTD_READ_SLACK))
 
         err_ptr = 0
         if err is not None:
@@ -436,9 +475,12 @@ class Decoder(object):
     ):
         """Upload host chunks via pinned staging and queue GPU decode onto `stream`.
 
-        `chunks` may be a sequence of bytes-like chunks, a `(buf, offsets, lengths)`
-        3-tuple, or a single buffer `buf` with `offsets` and `lengths` arguments.
-        Returns `(out, err)` device arrays without synchronizing.
+        `chunks` is a sequence (list or tuple) of bytes-like chunks, or a single
+        buffer with the `offsets` and `lengths` arguments. Returns `(out, err)`
+        device arrays without synchronizing.
+
+        Changed in v0.0.2: a 3-tuple `(buf, offsets, lengths)` is no longer read as
+        a buffer and its spans: like any tuple, it is three chunks.
         """
         if not self._ctx:
             raise SlabitzError("Decoder is closed")
@@ -451,22 +493,6 @@ class Decoder(object):
             buf_view = _as_u8_view(chunks)
             offs_arr = np.asarray(offsets, dtype=np.int64).ravel()
             lens_arr = np.asarray(lengths, dtype=np.int64).ravel()
-            if offs_arr.shape[0] != lens_arr.shape[0]:
-                raise ValueError("offsets and lengths must have the same length")
-            views = []
-            for o, l in zip(offs_arr, lens_arr):
-                o_i, l_i = int(o), int(l)
-                if o_i < 0 or l_i < 0 or o_i + l_i > buf_view.size:
-                    raise ValueError("chunk slice [%d:%d] out of range (%d)" % (o_i, o_i + l_i, buf_view.size))
-                views.append(buf_view[o_i : o_i + l_i])
-        elif (
-            isinstance(chunks, tuple)
-            and len(chunks) == 3
-            and isinstance(chunks[0], (bytes, bytearray, memoryview, np.ndarray))
-        ):
-            buf_view = _as_u8_view(chunks[0])
-            offs_arr = np.asarray(chunks[1], dtype=np.int64).ravel()
-            lens_arr = np.asarray(chunks[2], dtype=np.int64).ravel()
             if offs_arr.shape[0] != lens_arr.shape[0]:
                 raise ValueError("offsets and lengths must have the same length")
             views = []
@@ -523,24 +549,7 @@ class Decoder(object):
                     "chunk %d decodes to %d bytes, not one frame of shape %s %s (%d bytes)"
                     % (i, tot_i, frame_shape, dt.name, frame_bytes))
 
-        h_slab = self._take_pinned(total_bytes)
-        if total_bytes > 0:
-            dst_arr = np.frombuffer(h_slab, np.uint8, total_bytes)
-            for v, o, l in zip(views, offs, lens):
-                o_i, l_i = int(o), int(l)
-                if l_i:
-                    dst_arr[o_i : o_i + l_i] = v
-
-        # this call's own device copy of the input, kept until the wait; 64 bytes of
-        # read slack behind it (include/slabitz.h)
-        d_slab = _alloc_on_stream(cu, (total_bytes + 64,), np.uint8, c_stream)
-        if total_bytes > 0:
-            cu._check(
-                cu.cuMemcpyHtoDAsync(
-                    d_slab.ptr, ctypes.addressof(h_slab), total_bytes, c_stream
-                )
-            )
-
+        # every check of the caller's arguments comes before the upload is queued
         if out is None:
             out = _alloc_on_stream(cu, (n,) + frame_shape, dt, c_stream, stream_obj=stream_obj)
             dst_ptr, dst_cap = out.ptr, out.nbytes
@@ -555,6 +564,37 @@ class Decoder(object):
         err = _alloc_on_stream(cu, (n,), np.int32, c_stream, stream_obj=stream_obj)
         err_ptr = err.ptr
 
+        h_slab = self._take_pinned(total_bytes)
+        if total_bytes > 0:
+            dst_arr = np.frombuffer(h_slab, np.uint8, total_bytes)
+            for v, o, l in zip(views, offs, lens):
+                o_i, l_i = int(o), int(l)
+                if l_i:
+                    dst_arr[o_i : o_i + l_i] = v
+
+        # this call's own device copy of the input, kept until the wait; 64 bytes of
+        # read slack behind it (include/slabitz.h)
+        d_slab = _alloc_on_stream(cu, (total_bytes + _ZSTD_READ_SLACK,), np.uint8, c_stream)
+        if total_bytes > 0:
+            cu._check(
+                cu.cuMemcpyHtoDAsync(
+                    d_slab.ptr, ctypes.addressof(h_slab), total_bytes, c_stream
+                )
+            )
+        try:
+            self._queue_decode(c_codec, dt, frame_bytes, views, offs, lens, n, d_slab, h_slab,
+                               total_bytes, dst_ptr, dst_cap, err_ptr, c_stream)
+        except Exception:
+            # the queued upload may still read h_slab: it is not freed (nor reused)
+            # before the next wait
+            self._held.append((h_slab, d_slab))
+            raise
+        self._pending.append(((h_slab, d_slab, out, err, views), err_ptr, n))
+        return out, err
+
+    def _queue_decode(self, c_codec, dt, frame_bytes, views, offs, lens, n, d_slab, h_slab,
+                      total_bytes, dst_ptr, dst_cap, err_ptr, c_stream):
+        """decode(): the C call, once the upload is queued."""
         cbuf = self._ensure_chunks(n)
         cbuf["offs"][:n] = offs
         cbuf["size"][:n] = lens
@@ -613,9 +653,6 @@ class Decoder(object):
             if rc != _lib.SBZ_OK:
                 _raise_rc(rc, self._ctx_err() or "sbz_bshuf_decode failed")
 
-        self._pending.append(((h_slab, d_slab, out, err, views), err_ptr, n))
-        return out, err
-
     @_on_device
     def encode_device(
         self,
@@ -630,13 +667,20 @@ class Decoder(object):
         stream=None,
         dst_capacity=None,
     ):
-        """Queue GPU bitshuffle-LZ4 or -ZSTD encode of `nframes` device frames without syncing."""
+        """Queue GPU bitshuffle-LZ4 or -ZSTD encode of `nframes` device frames without syncing.
+
+        `elem_size` is the size in bytes of one element of the data being
+        compressed, the unit bitshuffle transposes. By default it is the itemsize
+        of `src`'s dtype, which is right only if that dtype is the data's: for a
+        uint8 view of uint16 frames, pass elem_size=2. It is required when `src`
+        is a raw pointer. `block_bytes=None` takes the default (57344 for LZ4,
+        253952 for ZSTD); 0 or a negative value is a ValueError."""
         if not self._ctx:
             raise SlabitzError("Decoder is closed")
 
         c_codec = _coerce_codec(codec)
-        if not block_bytes:
-            block_bytes = 57344 if c_codec == LZ4 else 253952
+        if block_bytes is None:
+            block_bytes = _default_block_bytes(c_codec)
         blk_i = int(block_bytes)
         if blk_i <= 0 or blk_i > 0xFFFFFFFF:
             raise ValueError("block_bytes out of range: %d" % blk_i)
@@ -725,7 +769,9 @@ class Decoder(object):
 
     @_on_device
     def encode(self, frames, codec=ZSTD, block_bytes=None):
-        """Encode a numpy array (or sequence of same-shape/dtype arrays) into bitshuffle chunk bytes."""
+        """Encode a numpy array (or sequence of same-shape/dtype arrays) into bitshuffle chunk bytes.
+
+        `block_bytes=None` takes the default (57344 for LZ4, 253952 for ZSTD)."""
         if not self._ctx:
             raise SlabitzError("Decoder is closed")
 
@@ -749,8 +795,8 @@ class Decoder(object):
             raise ValueError("all frames in a batch must have the same dtype and byte size")
 
         c_codec = _coerce_codec(codec)
-        if not block_bytes:
-            block_bytes = 57344 if c_codec == LZ4 else 253952
+        if block_bytes is None:
+            block_bytes = _default_block_bytes(c_codec)
 
         nframes = len(arrs)
         bound = encode_bound(dt.itemsize, block_bytes, nframes, fb)
@@ -778,7 +824,8 @@ class Decoder(object):
 
         offs = [int(x) for x in d_offs.get()]
         total_out = offs[nframes]
-        blob = d_dst.get()[:total_out].tobytes() if total_out > 0 else b""
+        # only the bytes written come back, not the worst-case bound
+        blob = d_dst[:total_out].get().tobytes() if total_out > 0 else b""
         chunks = [blob[offs[i] : offs[i + 1]] for i in range(nframes)]
         return chunks[0] if single else chunks
 
@@ -794,10 +841,11 @@ class Decoder(object):
 
     def _release_pending(self):
         """After a wait: every queued call is done; reuse the upload buffers."""
-        for keep, _ptr, _n in self._pending:
+        for keep in [p[0] for p in self._pending] + self._held:
             if keep and isinstance(keep[0], ctypes.Array):
                 self._pinned_free.append(keep[0])
         self._pending = []
+        self._held = []
         self._pinned_free.sort(key=len)
         del self._pinned_free[:-4]  # keep the 4 largest
 
@@ -806,7 +854,7 @@ class Decoder(object):
         msg = self._ctx_err() or ("slabitz wait failed (rc=%d)" % rc)
         if rc in (_lib.SBZ_ERR_CORRUPT, _lib.SBZ_ERR_UNSUPPORTED, _lib.SBZ_ERR_LIMIT):
             cu = self._cu
-            for _keep, err_ptr, n in self._pending:
+            for call, (_keep, err_ptr, n) in enumerate(self._pending):
                 if not err_ptr or n <= 0:
                     continue
                 host_err = np.empty(n, dtype=np.int32)
@@ -814,7 +862,7 @@ class Decoder(object):
                 cu._check(cu.cuStreamSynchronize(None))
                 bad = [int(i) for i in np.flatnonzero(host_err != 0)]
                 if bad:
-                    _raise_rc(rc, msg, indices=bad, codes=host_err)
+                    _raise_rc(rc, msg, indices=bad, codes=host_err, call=call)
         _raise_rc(rc, msg)
 
     @_on_device
@@ -863,6 +911,7 @@ class Decoder(object):
             self._ctx = None
         # sbz_ctx_destroy waited for the queued work: the inputs may go
         self._pending = []
+        self._held = []
         self._pinned_free = []
 
     def __enter__(self):

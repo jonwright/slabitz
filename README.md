@@ -102,7 +102,7 @@ gpu-run sbz test                 # run on an idle Slurm L40S
 ```bash
 pixi run -e kepler build-sm35    # sm_35 cubins (NVRTC 11.8)
 pixi run build-fatbins           # one .fatbin per kernel in build/kernels/
-SLABITZ_KERNEL_DIR=$PWD/build/kernels python3 examples/quickstart.py
+SLABITZ_KERNEL_DIR=$PWD/build/kernels PYTHONPATH=. python3 examples/quickstart.py
 ```
 
 ### Without pixi

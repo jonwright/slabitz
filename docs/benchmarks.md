@@ -42,7 +42,7 @@ All numbers below are measured on real Dectris Eiger detector frames across the
 SLABITZ_EXAMPLES=/path/to/examples python3 bench/docs_matrix.py --reps 5
 
 # Quick synthetic self-contained check
-python3 examples/bench_simple.py --frames 8 --shape 1024 1024 --reps 5
+python3 examples/bench_simple.py --frames 8 --shape 1024 1024 --reps 5   # PYTHONPATH=. in a checkout
 ```
 
 ---

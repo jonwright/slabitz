@@ -6,13 +6,16 @@ dataset with `write_direct_chunk`, reading them back on CPU via `hdf5plugin`,
 and reading raw chunks back to decode on GPU via both `decode()` and
 `decode_device()`.
 
+With an installed slabitz wheel, run it as it is; from a built checkout, run it
+with PYTHONPATH=. (the repository root). --input takes a 3-D dataset (frames,
+rows, columns).
+
 Runs on Python 2.7 too. There hdf5plugin 2.3.2 has no bitshuffle-zstd, so only the LZ4
 part runs.
 """
 from __future__ import print_function, division
 
 import argparse
-import os
 import sys
 import tempfile
 
@@ -20,12 +23,8 @@ import h5py
 import hdf5plugin
 import numpy as np
 
-_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-if _ROOT not in sys.path:
-    sys.path.insert(0, _ROOT)
-
-import slabitz  # noqa: E402
-from slabitz import _backend_drv as drv  # noqa: E402
+import slabitz
+from slabitz import _backend_drv as drv
 
 
 def bitshuffle_filter(nelems, cname):
@@ -75,12 +74,18 @@ def make_frames(nframes=4, shape=(512, 512), dtype=np.uint16, seed=123):
 
 
 def load_frames_from_h5(path, max_frames):
+    """The first frames of the first 3-D dataset (frames, rows, columns) at the top of
+    the file: each frame is written back as one chunk (i, 0, 0)."""
+    others = []
     with h5py.File(path, "r") as f:
         for name in f:
             obj = f[name]
-            if isinstance(obj, h5py.Dataset) and obj.ndim >= 3:
-                return np.asarray(obj[:max_frames])
-        raise RuntimeError("No >=3D dataset found in {}".format(path))
+            if isinstance(obj, h5py.Dataset):
+                if obj.ndim == 3:
+                    return np.asarray(obj[:max_frames])
+                others.append("{} {}".format(name, obj.shape))
+    raise SystemExit("{}: no 3-D dataset (frames, rows, columns) at the top level{}".format(
+        path, "; found " + ", ".join(others) if others else ""))
 
 
 def roundtrip_codec(dec, frames, codec, codec_name, block_bytes):
@@ -128,7 +133,8 @@ def roundtrip_codec(dec, frames, codec, codec_name, block_bytes):
         offs = np.zeros(nframes, dtype=np.uint64)
         if nframes > 1:
             np.cumsum(lens[:-1], out=offs[1:])
-        blob = np.frombuffer(b"".join(raw_chunks), dtype=np.uint8)
+        # 64 zero bytes after the chunks: the zstd decoder may read that far ahead
+        blob = np.frombuffer(b"".join(raw_chunks) + b"\0" * 64, dtype=np.uint8)
 
         geom = slabitz.geom_from_chunk(raw_chunks[0], dtype)
         d_src = drv.asarray(blob)
