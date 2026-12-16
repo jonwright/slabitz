@@ -35,7 +35,7 @@ ROOT = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 sys.path.insert(0, HERE)
 from py23 import run  # noqa: E402
-from h5compat import write_chunk, bitshuffle_filter, h5_zstd_ok, decode_chunk  # noqa: E402
+from h5compat import hdf5plugin_decode  # noqa: E402
 LIB = os.path.join(ROOT, "build", "libslabitz.so")
 KDIR = os.environ.get("SLABITZ_KERNEL_DIR", os.path.join(ROOT, "build"))
 DATA = os.path.join(ROOT, "data", "pac")
@@ -105,21 +105,13 @@ def gpu_decode(lib, case, src, index, async_):
 
 
 def cpu_decode_frame(chunk, case, decoded_bytes):
-    """Decode one frame's chunk with hdf5plugin (bitshuffle); return the flat bytes."""
-    import h5py
-    import hdf5plugin  # noqa: F401
+    """Decode one frame's chunk with hdf5plugin (zstd on Python 2: decode_chunk); the flat bytes."""
     e = case["elem_size"]
     dt = {1: np.uint8, 2: np.uint16, 4: np.uint32, 8: np.uint64}[e]
     nelems = case["block_bytes"] // e
     nel = decoded_bytes // e
-    if case["codec"] == "zstd" and not h5_zstd_ok():  # T29b: Python 2: the CPU reference decoder
-        return decode_chunk(chunk, dt)
-    with h5py.File("cpu_decode.h5", "w", driver="core", backing_store=False) as f:
-        ds = f.create_dataset("d", shape=(nel,), dtype=dt, chunks=(nel,),
-                              **bitshuffle_filter(nelems, case["codec"], 2))
-        write_chunk(ds.id, (0,), chunk)
-        b = np.ascontiguousarray(ds[()]).tobytes()
-    return b
+    a = hdf5plugin_decode(chunk, (nel,), dt, case["codec"], nelems)  # zstd on Python 2: decode_chunk
+    return np.ascontiguousarray(a).tobytes()
 
 
 # ------------------------------------------------------------------ decoding

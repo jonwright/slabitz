@@ -29,6 +29,7 @@ from py23 import perf_counter, as_bytes, default_rng  # noqa: E402
 from slabitz import loader  # noqa: E402
 import kparams  # noqa: E402
 import pac_ref  # noqa: E402
+from h5compat import read_dataset  # noqa: E402
 
 LIB = os.path.join(ROOT, "build", "libslabitz.so")
 KDIR = os.environ.get("SLABITZ_KERNEL_DIR", os.path.join(ROOT, "build"))
@@ -292,11 +293,11 @@ def load_matrix_cases():
         mask4m = f["mask"][:].astype(bool)
     datasets = {}
     with h5py.File(os.path.join(ex, "silicon_u16_zstd2_256k.h5"), "r") as f:
-        datasets["silicon"] = (f["entry_0000/ESRF-ID11/eiger/data"][0], mask4m)
+        datasets["silicon"] = (read_dataset(f["entry_0000/ESRF-ID11/eiger/data"], 0), mask4m)
     with h5py.File(os.path.join(ex, "ceo2_u32_zstd2_256k.h5"), "r") as f:
-        datasets["ceo2"] = (f["entry_0000/ESRF-ID11/eiger/data"][0], mask4m)
+        datasets["ceo2"] = (read_dataset(f["entry_0000/ESRF-ID11/eiger/data"], 0), mask4m)
     with h5py.File(os.path.join(ex, "thaumatin_9_1_000001.h5"), "r") as f:
-        th = f["data"][0]
+        th = read_dataset(f["data"], 0)
         datasets["thaumatin"] = (th, th == 65535)
 
     out = []
@@ -434,10 +435,10 @@ def run_bench(lib, ec, drv):
     with h5py.File(os.path.join(ex, "mask.h5"), "r") as f:
         mask4m = f["mask"][:].astype(bool)
     with h5py.File(os.path.join(ex, "silicon_u16_zstd2_256k.h5"), "r") as f:
-        si = f["entry_0000/ESRF-ID11/eiger/data"][0].astype(np.uint16)
+        si = read_dataset(f["entry_0000/ESRF-ID11/eiger/data"], 0).astype(np.uint16)
         si[mask4m] = 0
     with h5py.File(os.path.join(ex, "ceo2_u32_zstd2_256k.h5"), "r") as f:
-        ce = f["entry_0000/ESRF-ID11/eiger/data"][0].astype(np.uint32)
+        ce = read_dataset(f["entry_0000/ESRF-ID11/eiger/data"], 0).astype(np.uint32)
         ce[mask4m] = 0
 
     nframes = 16

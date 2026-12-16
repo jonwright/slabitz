@@ -3,7 +3,7 @@
     from h5compat import bitshuffle_filter, h5_zstd_ok, chunk_coords, read_chunk, NOT_RUN
 
 The 2.7 image (tools/py27.def) has h5py 2.10 on HDF5 1.10.4 and hdf5plugin 2.3.2, the
-last releases for Python 2. Three things differ from the Python 3 stack:
+last releases for Python 2. Four things differ from the Python 3 stack:
 
 - hdf5plugin 2.3.2's Bitshuffle takes (nelems, lz4) and has no zstd. bitshuffle_filter()
   gives the keyword arguments either way; h5_zstd_ok() says whether zstd is there.
@@ -12,6 +12,9 @@ last releases for Python 2. Three things differ from the Python 3 stack:
 - h5py 2.10's read_direct_chunk on Python 2 returns the repr text of an array('B', ...)
   (an h5py bug, fixed only in Python 3 releases). read_chunk() calls H5Dread_chunk through
   ctypes there instead (the way bslz4_to_sparse 0.0.23 does).
+- With HDF5 1.10.4 a chunk written by write_direct_chunk is seen by reads of the same
+  open file only after it is closed and opened again. hdf5plugin_decode() does that;
+  decode_chunk() decodes a chunk without HDF5.
 
 A case that needs bitshuffle-zstd in HDF5 while h5_zstd_ok() is False is "not run", and
 only on Python 2 (not_run_allowed()): a script prints `not run: <n> (<reason>)` and, if it
@@ -20,12 +23,14 @@ compared nothing, exits NOT_RUN. Under Python 3 a missing zstd filter stays a fa
 from __future__ import print_function, division
 
 import itertools
+import os
 import sys
 
 
 __all__ = ["NOT_RUN", "ZSTD_REASON", "bitshuffle_filter", "h5_zstd_ok", "not_run_allowed",
-           "chunk_coords", "read_chunk", "write_chunk", "decode_chunk", "bshuf_zstd_chunks", "fixture_dir",
-           "recording", "read_dataset", "chunk_slices", "decoded_chunk_part", "finish"]
+           "chunk_coords", "read_chunk", "write_chunk", "hdf5plugin_decode", "decode_chunk",
+           "bshuf_zstd_chunks", "fixture_dir", "recording", "read_dataset", "chunk_slices",
+           "decoded_chunk_part", "finish"]
 
 NOT_RUN = 3          # exit code: nothing compared, some cases not run (Python 2 only)
 ZSTD_REASON = "hdf5plugin-zstd: this hdf5plugin has no bitshuffle-zstd"
@@ -115,8 +120,6 @@ def _hdf5_lib():
             lib.H5Dget_chunk_storage_size.argtypes = [ctypes.c_int64, u64p, u64p]
             lib.H5Dread_chunk.argtypes = [ctypes.c_int64, ctypes.c_int64, u64p,
                                           ctypes.POINTER(ctypes.c_uint32), ctypes.c_char_p]
-            lib.H5Dwrite_chunk.argtypes = [ctypes.c_int64, ctypes.c_int64, ctypes.c_uint32,
-                                           u64p, ctypes.c_size_t, ctypes.c_char_p]
             _hdf5.append((ctypes, lib))
             break
         else:
@@ -152,23 +155,42 @@ def read_chunk(dsid, offsets):
 
 
 def write_chunk(dsid, offsets, data, filter_mask=0):
-    """ds.id.write_direct_chunk(offsets, data, filter_mask) on any h5py. On Python 2,
-    h5py 2.10's write_direct_chunk stores nothing (HDF5 then has no chunk at `offsets`),
-    so this calls H5Dwrite_chunk in h5py's libhdf5 through ctypes, under h5py's lock.
-    With HDF5 1.10.4 (the 2.7 image) a chunk written so into an unfiltered dataset cannot
-    be read back (checked 2026-12-16); the tests write only filtered chunks."""
+    """ds.id.write_direct_chunk(offsets, data, filter_mask) for any bytes-like `data`;
+    `dsid` is a DatasetID or a Dataset.
+
+    With HDF5 1.10.4 (h5py 2.10 in the 2.7 image) a chunk written so is not seen by reads
+    of the same open file, through h5py or H5Dread_chunk, until the file is closed and
+    opened again (checked 2026-12-16, filtered and unfiltered). hdf5plugin_decode does
+    that."""
     if not hasattr(dsid, "write_direct_chunk"):    # a Dataset
         dsid = dsid.id
     data = data if isinstance(data, bytes) else bytes(bytearray(data))
-    if sys.version_info[0] >= 3:
-        dsid.write_direct_chunk(tuple(offsets), data, filter_mask)
-        return
-    from h5py._objects import phil
-    ctypes, lib = _hdf5_lib()
-    off = (ctypes.c_uint64 * len(offsets))(*offsets)
-    with phil:
-        if lib.H5Dwrite_chunk(dsid.id, 0, filter_mask, off, len(data), data) < 0:
-            raise IOError("write_chunk: H5Dwrite_chunk failed at %r" % (tuple(offsets),))
+    dsid.write_direct_chunk(tuple(offsets), data, filter_mask)
+
+
+def hdf5plugin_decode(chunk, shape, dtype, cname, nelems=0):
+    """One filter-32008 chunk decoded by h5py + hdf5plugin, as an array of `shape`: the
+    chunk is written to a temporary file, which is closed and opened again (see
+    write_chunk). Where hdf5plugin has no zstd (Python 2), zstd chunks go through
+    decode_chunk instead."""
+    import numpy as np
+    if cname == "zstd" and not h5_zstd_ok():
+        n = int(np.prod(shape))
+        return np.frombuffer(decode_chunk(chunk, dtype), dtype)[:n].reshape(shape)
+    import shutil
+    import tempfile
+    import h5py
+    d = tempfile.mkdtemp(prefix="sbz_h5dec_")
+    try:
+        path = os.path.join(d, "chunk.h5")
+        with h5py.File(path, "w") as f:
+            ds = f.create_dataset("d", shape=shape, dtype=dtype, chunks=shape,
+                                  **bitshuffle_filter(nelems, cname))
+            write_chunk(ds, (0,) * len(shape), chunk)
+        with h5py.File(path, "r") as f:
+            return f["d"][()]
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
 
 
 # ------------------------------------------------------------------ decode_chunk
@@ -231,15 +253,36 @@ def decode_chunk(chunk, dtype):
     return _decode_chunk_py(chunk, dtype)
 
 
-def read_dataset(ds):
-    """ds[()], or where hdf5plugin cannot decode it (bitshuffle-zstd on Python 2) the same
-    array assembled from decode_chunk of every chunk."""
+def read_dataset(ds, frames=None):
+    """ds[()], or ds[frames] for an int or a step-1 slice on the first axis; where
+    hdf5plugin cannot decode it (bitshuffle-zstd on Python 2) the same array assembled from
+    decode_chunk of the chunks it covers."""
     if h5_zstd_ok() or 32008 not in _filter_ids(ds):
-        return ds[()]
+        return ds[()] if frames is None else ds[frames]
     import numpy as np
-    out = np.empty(ds.shape, dtype=ds.dtype)
+    if frames is None:
+        lo, hi = 0, ds.shape[0]
+    elif isinstance(frames, slice):
+        lo, hi, step = frames.indices(ds.shape[0])
+        if step != 1:
+            raise ValueError("read_dataset: only step-1 slices")
+        hi = max(hi, lo)
+    else:
+        lo = int(frames) + (ds.shape[0] if int(frames) < 0 else 0)
+        if not 0 <= lo < ds.shape[0]:
+            raise IndexError("read_dataset: frame %d of %d" % (frames, ds.shape[0]))
+        hi = lo + 1
+    out = np.empty((hi - lo,) + tuple(ds.shape[1:]), dtype=ds.dtype)
+    c0 = ds.chunks[0]
     for off in chunk_coords(ds):
-        out[chunk_slices(ds, off)] = decoded_chunk_part(ds, off, decode_chunk(read_chunk(ds, off), ds.dtype))
+        if off[0] + c0 <= lo or off[0] >= hi:
+            continue
+        part = decoded_chunk_part(ds, off, decode_chunk(read_chunk(ds, off), ds.dtype))
+        sl = chunk_slices(ds, off)
+        a, b = max(sl[0].start, lo), min(sl[0].stop, hi)
+        out[(slice(a - lo, b - lo),) + sl[1:]] = part[a - sl[0].start:b - sl[0].start]
+    if frames is not None and not isinstance(frames, slice):
+        return out[0]
     return out
 
 

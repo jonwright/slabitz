@@ -21,7 +21,7 @@ if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "tests"))
 from py23 import perf_counter, default_rng, as_bytes  # noqa: E402
-from h5compat import read_chunk, write_chunk, h5_zstd_ok, decode_chunk, bitshuffle_filter  # noqa: E402
+from h5compat import read_chunk, h5_zstd_ok, decode_chunk, hdf5plugin_decode  # noqa: E402
 
 import slabitz  # noqa: E402
 try:
@@ -426,15 +426,7 @@ def test_corrupt_zstd_256k_batch_preserves_last_chunk():
 def _h5_decode_chunk(chunk_bytes, shape, dtype, codec, block_bytes):
     e = np.dtype(dtype).itemsize
     cname = "lz4" if codec == slabitz.LZ4 else "zstd"
-    if cname == "zstd" and not h5_zstd_ok():  # T29b: Python 2: the CPU reference decoder
-        return np.frombuffer(decode_chunk(chunk_bytes, dtype), dtype).reshape(shape)
-    with h5py.File("mem_py_enc.h5", "w", driver="core", backing_store=False) as f:
-        ds = f.create_dataset(
-            "d", shape=shape, dtype=dtype, chunks=shape,
-            **bitshuffle_filter(block_bytes // e, cname)
-        )
-        write_chunk(ds.id, (0,) * len(shape), chunk_bytes)
-        return ds[:]
+    return hdf5plugin_decode(chunk_bytes, shape, dtype, cname, block_bytes // e)
 
 
 @pytest.mark.gpu
