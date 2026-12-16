@@ -115,18 +115,18 @@ def run_one(name):
     dc = lib.sbz_dctx_create_cuda(0, KDIR.encode(), err, len(err))
     if not dc:
         print("FAIL %s: create: %s" % (name, err.value.decode()))
-        return 1
+        return 0, 1
     try:
         rc = lib.sbz_dctx_decompress_frames(dc, chunk, len(chunk), arr, len(spans))
         if rc != 0:
             print("FAIL %s: rc=%d: %s" % (name, rc, lib.sbz_dctx_error(dc).decode()))
-            return 1
+            return 0, 1
         got = read_buf(lib, dc, "UnCompressedFramesData")[:len(want)]
         if got != want:
             i = next((k for k, (a, b) in enumerate(zip(got, want)) if a != b), len(got))
             print("FAIL %s: mismatch at byte %d (got %d want %d bytes)" % (name, i, len(got),
                                                                             len(want)))
-            return 1
+            return len(want), 1
         # negative cases on the same context (it must stay usable)
         bad = (Span * len(spans))(*[Span(o, c) for o, c in spans])
         bad[0].size -= 1
@@ -137,28 +137,47 @@ def run_one(name):
         if (rc1, rc2, rc3) != (SBZ_ERR_CORRUPT, SBZ_ERR_ARGS, 0):
             print("FAIL %s: negative cases rc=%r, want (%d, %d, 0)" % (name, (rc1, rc2, rc3),
                                                                      SBZ_ERR_CORRUPT, SBZ_ERR_ARGS))
-            return 1
+            return len(want), 1
         print("ok   %s (e=%d block=%d B, frames=%d, last block %d elems, tail %d B, out %d B)"
               % (name, elem, bbytes, len(spans), sizes[-1], len(tail), len(want)))
-        return 0
+        return len(want), 0
     finally:
         lib.sbz_dctx_destroy(dc)
 
 
+def _compared(out):
+    """The last `compared N ...` value in a child's output, or 0."""
+    import re
+    m = re.findall(r"^compared (\d+)(?: |$)", out or "", re.M)
+    return int(m[-1]) if m else 0
+
+
 def main():
     if len(sys.argv) == 3 and sys.argv[1] == "--one":
-        return run_one(sys.argv[2])
+        compared, failed = run_one(sys.argv[2])
+        from outcome import finish
+        finish(compared, failed, 0, unit="bytes")
     run(["make", "-s", "-C", ROOT], check=True)
     bad = 0
+    compared = 0
     for name, _, _ in make_chunks():
         try:
-            r = run([sys.executable, __file__, "--one", name], timeout=TIMEOUT)
-            bad += r.returncode != 0
+            r = run([sys.executable, __file__, "--one", name], timeout=TIMEOUT,
+                    capture=True, text=True)
+            if r.stdout:
+                sys.stdout.write(r.stdout)
+            if r.stderr:
+                sys.stderr.write(r.stderr)
+            c = _compared(r.stdout or "")
+            if r.returncode != 0 or c <= 0:
+                bad += 1
+            else:
+                compared += c
         except TimeoutExpired:
             print("FAIL %s: timeout (%ds) -- GPU hang?" % (name, TIMEOUT))
             bad += 1
-    print("%s: %d case(s) failed" % ("FAIL" if bad else "PASS", bad))
-    return 1 if bad else 0
+    from outcome import finish
+    finish(compared, bad, 0, unit="bytes")
 
 
 if __name__ == "__main__":

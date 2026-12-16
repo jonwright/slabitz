@@ -185,6 +185,9 @@ REJECTS = {
     "over-1GiB": (big_rle_frame() * 9, SBZ_ERR_LIMIT, "exceeds 1 GiB"),
 }
 
+# the A/C/B region checked byte-exact after every bad call
+BYTES_NEIGHBOURS = len(A_DATA) + len(C_DATA) + len(B_DATA)
+
 
 def bad_call(lib, dc, bad):
     """[A][bad][C][B] in one decompress_frames call -> (rc, message, output)."""
@@ -236,6 +239,7 @@ def good_call(lib, dc):
 def main():
     lib = load()
     fails = []
+    bytes_cmp = 0
 
     for mode in ("exact", "queued"):
         for name, (bad, msg) in BAD.items():
@@ -243,6 +247,7 @@ def main():
             try:
                 if mode == "queued":
                     g = good_call(lib, dc)  # primes the capacities: next call is queued
+                    bytes_cmp += len(A_DATA)
                     if g:
                         fails.append("%s/%s: priming %s" % (mode, name, g))
                         continue
@@ -251,6 +256,7 @@ def main():
                 r1 = replays(lib, dc)
             finally:
                 lib.sbz_dctx_destroy(dc)
+            bytes_cmp += BYTES_NEIGHBOURS     # A, the canary C and B checked byte-exact
             probs = []
             if rc != SBZ_ERR_CORRUPT:
                 probs.append("rc=%d, want %d" % (rc, SBZ_ERR_CORRUPT))
@@ -269,6 +275,7 @@ def main():
     dc = make_dctx(lib)
     try:
         g = good_call(lib, dc)
+        bytes_cmp += len(A_DATA)
         print("reuse  first good call  %s" % ("ok" if not g else "FAIL " + g))
         if g:
             fails.append("reuse: first good call: " + g)
@@ -278,6 +285,7 @@ def main():
             rc = lib.sbz_dctx_decompress(dc, frame, len(frame))
             m = err(lib, dc)
             g = good_call(lib, dc)
+            bytes_cmp += len(A_DATA)          # the good call after each reject
             probs = []
             if rc != code or msg not in m:
                 probs.append("rc=%d (%s), want %d with %r" % (rc, m, code, msg))
@@ -290,8 +298,8 @@ def main():
     finally:
         lib.sbz_dctx_destroy(dc)
 
-    print("PASS" if not fails else "FAIL: %d problems" % len(fails))
-    return 0 if not fails else 1
+    from outcome import finish
+    finish(bytes_cmp, 0 if not fails else 1, 0, unit="bytes")
 
 
 if __name__ == "__main__":

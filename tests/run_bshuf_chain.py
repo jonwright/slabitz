@@ -39,18 +39,6 @@ TIMEOUT = 180
 SBZ_ERR_ARGS, SBZ_ERR_CORRUPT, SBZ_ERR_LIMIT = -3, -5, -6
 
 
-def data_required(label):
-    """T02: with SLABITZ_REQUIRE_DATA=1 a missing data file is a failure, not a skip.
-
-    Returns 1 if the requirement was turned into a failure (caller should count it
-    as a bad case), else 0. `label` is the missing file's path."""
-    if os.environ.get("SLABITZ_REQUIRE_DATA") == "1":
-        print("FAIL: data required but %s is missing (set SLABITZ_EXAMPLES)" % label)
-        return 1
-    print("ok   %s: not readable, skipped (set SLABITZ_EXAMPLES)" % label)
-    return 0
-
-
 class Span(ct.Structure):
     _fields_ = [("offs", ct.c_uint64), ("size", ct.c_uint64)]
 
@@ -188,7 +176,7 @@ def run_one(name):
     spec = next((s for s in SPECS if s[0] == name), None)
     if spec is None:
         print("FAIL %s: unknown spec" % name)
-        return 1
+        return 0, 1
     with temp_dir(dir=os.path.join(ROOT, "build")) as td:
         (entry,) = make_h5([spec], td)
         _, dt, raw, ref, csz, n = entry
@@ -199,27 +187,27 @@ def run_one(name):
         dc = lib.sbz_dctx_create_cuda(0, KDIR.encode(), err, len(err))
         if not dc:
             print("FAIL %s: create: %s" % (name, err.value.decode()))
-            return 1
+            return 0, 1
         try:
             rc = decode(lib, dc, raw, e)
             if rc != 0:
                 print("FAIL %s: rc=%d: %s" % (name, rc, lib.sbz_dctx_error(dc).decode()))
-                return 1
+                return 0, 1
             got = read_buf(lib, dc, "BshufOutput")
             if not buf_eq(got, ref):
                 print("FAIL %s: mismatch (got %d want %d bytes)" % (name, len(got), len(ref)))
-                return 1
+                return len(ref), 1
             if not check_fused(lib, dc, raw, e, name):
-                return 1
+                return len(ref), 1
             # corrupt: wrong elemSize on the same context (must stay usable)
             rc1 = decode(lib, dc, raw, 3 if e != 3 else 5)
             rc2 = decode(lib, dc, raw, e)
             if rc1 == 0 or rc2 != 0:
                 print("FAIL %s: corrupt/wrong-elem rc=%d,%d (want !=0, 0)" % (name, rc1, rc2))
-                return 1
+                return len(ref), 1
             print("ok   %s (e=%d, chunks=%d, out %d B, matches h5py; zstd fused=%d, %d fused "
                   "frames)" % (name, e, len(raw), len(ref), fused_mode(), expect_fused(raw, e)))
-            return 0
+            return len(ref), 0
         finally:
             lib.sbz_dctx_destroy(dc)
 
@@ -228,7 +216,7 @@ def run_multi(name):
     import numpy as np
     if name != MULTI[0]:
         print("FAIL %s: unknown multi spec" % name)
-        return 1
+        return 0, 1
     _, specs, dtype, seed = MULTI
     with temp_dir(dir=os.path.join(ROOT, "build")) as td:
         entries = make_h5([("%s-%d" % (name, i), dtype, s, nel, 0, seed + i)
@@ -242,33 +230,32 @@ def run_multi(name):
         dc = lib.sbz_dctx_create_cuda(0, KDIR.encode(), err, len(err))
         if not dc:
             print("FAIL %s: create: %s" % (name, err.value.decode()))
-            return 1
+            return 0, 1
         try:
             # several chunks in ONE call
             rc = decode(lib, dc, raws, e)
             if rc != 0:
                 print("FAIL %s: multi rc=%d: %s" % (name, rc, lib.sbz_dctx_error(dc).decode()))
-                return 1
+                return 0, 1
             got = read_buf(lib, dc, "BshufOutput")
             want = b"".join(refs)
             if not buf_eq(got, want):
                 print("FAIL %s: multi mismatch (got %d want %d bytes)" % (name, len(got), len(want)))
-                return 1
+                return len(want), 1
             if not check_fused(lib, dc, raws, e, name):
-                return 1
+                return len(want), 1
             # one chunk per call, each must match its own dataset
             for i, (r, ref) in enumerate(zip(raws, refs)):
                 rc = decode(lib, dc, [r], e)
                 if rc != 0 or not buf_eq(read_buf(lib, dc, "BshufOutput"), ref):
                     print("FAIL %s: single chunk %d rc=%d" % (name, i, rc))
-                    return 1
+                    return len(want), 1
             print("ok   %s (e=%d, %d chunks in one call, out %d B, matches h5py; zstd fused=%d, "
                   "%d fused frames)" % (name, e, len(raws), len(want), fused_mode(),
                                         expect_fused(raws, e)))
-            return 0
+            return len(want), 0
         finally:
             lib.sbz_dctx_destroy(dc)
-    return 0
 
 
 def run_corrupt(case):
@@ -340,7 +327,7 @@ def run_h5(path, frames):
         ds = find_chunked(f)
         if ds is None:
             print("FAIL h5: no chunked dataset in %s" % path)
-            return 1
+            return 0, 1
         e = ds.dtype.itemsize
         nframes = min(frames, ds.shape[0])
         nchunks = int(np.ceil(ds.shape[0] / ds.chunks[0]))
@@ -351,7 +338,7 @@ def run_h5(path, frames):
         nout = sum(struct.unpack(">Q", r[0:8])[0] for r in raw)
         if nout == 0:
             print("FAIL h5 %s: zero bytes compared" % path)
-            return 1
+            return 0, 1
         if not zstd_fallback():
             want = ds[0:nframes].reshape(-1).tobytes()[:nout]
         else:  # T29b: Python 2 (no hdf5plugin-zstd): the CPU reference decoder
@@ -362,28 +349,28 @@ def run_h5(path, frames):
         dc = lib.sbz_dctx_create_cuda(0, KDIR.encode(), err, len(err))
         if not dc:
             print("FAIL h5: create: %s" % err.value.decode())
-            return 1
+            return 0, 1
         try:
             rc = decode(lib, dc, raw, e)  # warm-up
             if rc != 0:
                 print("FAIL h5 %s: rc=%d: %s" % (path, rc, lib.sbz_dctx_error(dc).decode()))
-                return 1
+                return 0, 1
             if not buf_eq(read_buf(lib, dc, "BshufOutput"), want):
                 print("FAIL h5 %s: mismatch in first %d chunks" % (path, len(raw)))
-                return 1
+                return nout, 1
             if not check_fused(lib, dc, raw, e, "h5 " + os.path.basename(path)):
-                return 1
+                return nout, 1
             t0 = monotonic()
             rc = decode(lib, dc, raw, e)
             dt = monotonic() - t0
             if rc != 0:
                 print("FAIL h5 %s: timed rc=%d: %s" % (path, rc, lib.sbz_dctx_error(dc).decode()))
-                return 1
+                return nout, 1
             gbs = (nout / dt) / 1e9
             print("ok   h5 %s: %d chunks (%d B compared) decoded in %.4f s (%.2f GB/s); zstd "
                   "fused=%d, %d fused frames" % (os.path.basename(path), len(raw), nout, dt, gbs,
                                                 fused_mode(), expect_fused(raw, e)))
-            return 0
+            return nout, 0
         finally:
             lib.sbz_dctx_destroy(dc)
 
@@ -477,7 +464,21 @@ def run_nofcs(case):
             lib.sbz_dctx_destroy(dc)
 
 
+def _in_mode(mode, fn, *args):
+    """Run one decode at SLABITZ_ZSTD_FUSED=mode in this process (T30 G2)."""
+    old = os.environ.get("SLABITZ_ZSTD_FUSED")
+    os.environ["SLABITZ_ZSTD_FUSED"] = str(mode)
+    try:
+        return fn(*args)
+    finally:
+        if old is None:
+            del os.environ["SLABITZ_ZSTD_FUSED"]
+        else:
+            os.environ["SLABITZ_ZSTD_FUSED"] = old
+
+
 def main():
+    from outcome import finish, data_missing
     argv = sys.argv[1:]
     if argv and argv[0] == "--h5":
         path = argv[1]
@@ -485,45 +486,58 @@ def main():
         if len(argv) >= 4 and argv[2] == "--frames":
             frames = int(argv[3])
         run(["make", "-s", "-C", ROOT], check=True)
-        return run_h5(path, frames)
+        compared, failed = run_h5(path, frames)
+        finish(compared, failed, 0, unit="bytes")
     if len(argv) == 2 and argv[0] == "--one":
-        return run_one(argv[1])
+        compared, failed = run_one(argv[1])
+        finish(compared, failed, 0, unit="bytes")
     if len(argv) == 2 and argv[0] == "--multi":
-        return run_multi(argv[1])
+        compared, failed = run_multi(argv[1])
+        finish(compared, failed, 0, unit="bytes")
     if len(argv) == 2 and argv[0] == "--corrupt":
-        return run_corrupt(argv[1])
+        return run_corrupt(argv[1])   # internal subprocess (hang guard); not in the suite
     if len(argv) == 2 and argv[0] == "--nofcs":
-        return run_nofcs(argv[1])
+        return run_nofcs(argv[1])     # internal subprocess (hang guard); not in the suite
+
     run(["make", "-s", "-C", ROOT], check=True)
+    compared = 0
     bad = 0
+    not_run = 0
     # T24: every decode case runs with the unshuffle fused into ExecuteSequences (=1, the
     # default: blocks up to 32 KiB; =2: every eligible block, so the fused code also runs on
-    # 248/256 KiB blocks) and with the separate unshuffle kernels (=0, the oracle); all
-    # must match h5py.
-    def sub(args, label, mode):
-        env = dict(os.environ)
-        env["SLABITZ_ZSTD_FUSED"] = str(mode)
-        try:
-            r = run([sys.executable, __file__] + args, timeout=TIMEOUT, env=env)
-            return 1 if r.returncode != 0 else 0
-        except TimeoutExpired:
-            print("FAIL %s (SLABITZ_ZSTD_FUSED=%d): timeout (%ds) -- GPU hang?"
-                  % (label, mode, TIMEOUT))
-            return 1
+    # 248/256 KiB blocks) and with the separate unshuffle kernels (=0, the oracle); all must
+    # match h5py. T30 G2: one process for all the decode cases (the per-case subprocess
+    # start-up was the 168 s). The corrupt-input and nofcs cases stay in a child subprocess
+    # under a timeout as a hang guard: a GPU hang on corrupt input is a known failure mode
+    # (a hang would otherwise stall the whole run).
     for mode in (1, 2, 0):
         for name, _a, _b, _c, _d, _e in SPECS:
-            bad += sub(["--one", name], name, mode)
-        bad += sub(["--multi", MULTI[0]], MULTI[0], mode)
+            c, f = _in_mode(mode, run_one, name)
+            compared += c
+            bad += f
+        c, f = _in_mode(mode, run_multi, MULTI[0])
+        compared += c
+        bad += f
     for case in ("trunc", "flip", "badblock0"):
         try:
-            r = run([sys.executable, __file__, "--corrupt", case], timeout=TIMEOUT)
+            r = run([sys.executable, __file__, "--corrupt", case], timeout=TIMEOUT,
+                    capture=True, text=True)
+            if r.stdout:
+                sys.stdout.write(r.stdout)
+            if r.stderr:
+                sys.stderr.write(r.stderr)
             bad += r.returncode != 0
         except TimeoutExpired:
             print("FAIL corrupt %s: timeout (%ds) -- GPU hang?" % (case, TIMEOUT))
             bad += 1
     for case in NOFCS_CASES:
         try:
-            r = run([sys.executable, __file__, "--nofcs", case], timeout=TIMEOUT)
+            r = run([sys.executable, __file__, "--nofcs", case], timeout=TIMEOUT,
+                    capture=True, text=True)
+            if r.stdout:
+                sys.stdout.write(r.stdout)
+            if r.stderr:
+                sys.stderr.write(r.stderr)
             bad += r.returncode != 0
         except TimeoutExpired:
             print("FAIL nofcs %s: timeout (%ds) -- GPU hang?" % (case, TIMEOUT))
@@ -535,12 +549,13 @@ def main():
         if os.path.exists(path):
             paths.append(path)
         else:
-            bad += data_required(path)  # T02: REQUIRE_DATA turns the skip into a failure
+            not_run += data_missing("real data", path)
     for path in paths:
         for mode in (1, 2, 0):
-            bad += sub(["--h5", path, "--frames", "16"], "h5 " + path, mode)
-    print("%s: %d case(s) failed" % ("FAIL" if bad else "PASS", bad))
-    return 1 if bad else 0
+            c, f = _in_mode(mode, run_h5, path, 16)
+            compared += c
+            bad += f
+    finish(compared, bad, not_run, unit="bytes")
 
 
 if __name__ == "__main__":
