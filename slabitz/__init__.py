@@ -42,17 +42,15 @@ _CHUNK_DTYPE = np.dtype([("offs", "<u8"), ("size", "<u8")])
 Geom = collections.namedtuple("Geom", ("elem_size", "chunk_bytes", "block_bytes"))
 
 _cu_mod = None
-_cuEventSynchronize = None
 
 
 def _cu():
     """Import the CUDA driver backend lazily so CPU-only helpers need no GPU."""
-    global _cu_mod, _cuEventSynchronize
+    global _cu_mod
     if _cu_mod is None:
         from . import _backend_drv
 
         _cu_mod = _backend_drv
-        _cuEventSynchronize = _cu_mod._sig("cuEventSynchronize", _cu_mod._P)
     return _cu_mod
 
 

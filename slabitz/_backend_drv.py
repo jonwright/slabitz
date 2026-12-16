@@ -1,4 +1,4 @@
-# Vendored from bslz4_to_sparse: src/cuda/_backend_drv.py
+# Vendored from bslz4_to_sparse: src/cuda/_backend_drv.py (trimmed)
 # Source commit: 63be225b657a5a2cb9ca521c9bb61be0002e62ed
 #
 # MIT License
@@ -23,9 +23,12 @@
 # OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 # SOFTWARE.
 
-"""The CUDA calls the GPU classes need (the interface of _backend.py), on the CUDA driver API alone:
-libcuda is opened at run time (ctypes), the kernels come precompiled with NVRTC in one fatbin
-(tools/build_cuda_fatbin.py).  No cupy, NVRTC or CUDA runtime.
+"""The CUDA calls the GPU/array classes need, on the CUDA driver API alone:
+libcuda is opened at run time (ctypes).  No cupy, NVRTC or CUDA runtime.
+
+Trimmed (T31): the vendored bslz4_to_sparse fatbin loader (_Module/_Kernel/
+build_module/_ARG) and the unused copy_rows/device_bytes/_CUDA_MEMCPY2D and
+l2_bytes/max_grid_x/memory_bytes/wait_default/free_pool helpers are gone.
 
 Uses the device's primary context (shared with cupy, torch, jax).  A kernel runs on the calling
 thread's current stream (Stream.use()), as in cupy.  Every device-to-host copy (.get) waits for its
@@ -42,21 +45,15 @@ array's record_stream(stream), as torch's Tensor.record_stream: the block is the
 stream of ours that first waits for the legacy default stream and every stream recorded (every
 array the GPU classes hand out is complete).  __dlpack__ records the stream the consumer passes
 (torch.from_dlpack and cupy.from_dlpack: their current stream); __cuda_array_interface__ cannot.
-free_pool() gives the unused blocks back to the driver.  Older drivers, and devices without pools:
-cuMemAlloc / cuMemFree.
+Older drivers, and devices without pools: cuMemAlloc / cuMemFree.
 """
 
 from __future__ import absolute_import, division, print_function
 
 import ctypes
-import json
-import os
 import threading
 
 import numpy as np
-
-HERE = os.path.dirname(os.path.abspath(__file__))
-FATBIN = os.environ.get("BSLZ4_CUDA_FATBIN", os.path.join(HERE, "bslz4_kernels.fatbin"))
 
 
 def _load():
@@ -208,16 +205,6 @@ def _pool(dev):
         return _pools[dev]
 
 
-def free_pool():
-    """Give the blocks no array uses back to the driver, on every device (as cupy's
-    free_all_blocks)."""
-    for dev, pool in list(_pools.items()):
-        if pool is not None:
-            with device(dev):
-                _check(cuCtxSynchronize())
-                _check(cuMemPoolTrimTo(pool, 0))
-
-
 def device_id():
     """The current device; with no current context, device 0's is made current (as the CUDA
     runtime does)."""
@@ -275,24 +262,6 @@ class device(object):
 
     def __exit__(self, *exc):
         _check(cuCtxSetCurrent(self.prev))
-
-
-def l2_bytes(dev):
-    v = ctypes.c_int()
-    _check(cuDeviceGetAttribute(ctypes.byref(v), CU_DEVICE_ATTRIBUTE_L2_CACHE_SIZE, dev))
-    return v.value
-
-
-def max_grid_x(dev):
-    v = ctypes.c_int()
-    _check(cuDeviceGetAttribute(ctypes.byref(v), CU_DEVICE_ATTRIBUTE_MAX_GRID_DIM_X, dev))
-    return v.value
-
-
-def memory_bytes(dev):
-    v = _SZ()
-    _check(cuDeviceTotalMem(ctypes.byref(v), dev))
-    return v.value
 
 
 def synchronize(dev):
@@ -390,12 +359,6 @@ def _wait(stream, other):
         _check(cuStreamWaitEvent(stream, ev, 0))
     finally:
         cuEventDestroy(ev)  # released once it has completed
-
-
-def wait_default(stream):
-    """Work queued on `stream` (ours) from now on waits for the work queued on the legacy default
-    stream (torch's and cupy's default) up to now.  No host wait."""
-    _wait(stream.handle, None)
 
 
 def _stream_handle(stream):
@@ -515,43 +478,6 @@ def empty(shape, dtype):
     return ndarray(shape, dtype, _Alloc(n, _current_stream()))
 
 
-class _CUDA_MEMCPY2D(ctypes.Structure):
-    _fields_ = [("srcXInBytes", _SZ), ("srcY", _SZ), ("srcMemoryType", ctypes.c_int),
-                ("srcHost", _P), ("srcDevice", ctypes.c_uint64), ("srcArray", _P),
-                ("srcPitch", _SZ), ("dstXInBytes", _SZ), ("dstY", _SZ),
-                ("dstMemoryType", ctypes.c_int), ("dstHost", _P), ("dstDevice", ctypes.c_uint64),
-                ("dstArray", _P), ("dstPitch", _SZ), ("WidthInBytes", _SZ), ("Height", _SZ)]
-
-
-def device_bytes(obj, dev, what="the chunks"):
-    """The GPU memory of obj (__cuda_array_interface__, C-contiguous, on device dev) as a uint8
-    array viewing it; waits for obj's stream first (version 3).  `what` names obj in errors."""
-    cai = obj.__cuda_array_interface__
-    shape, dt = tuple(cai["shape"]), np.dtype(cai["typestr"])
-    st = cai.get("strides")
-    if st is not None and tuple(st) != tuple(
-        int(np.prod(shape[k + 1 :])) * dt.itemsize for k in range(len(shape))
-    ):
-        raise ValueError("%s must be in one C-contiguous GPU buffer" % what)
-    ptr = int(cai["data"][0])
-    if cai.get("stream"):
-        _check(cuStreamSynchronize(_P(cai["stream"])))
-    d = ctypes.c_int()
-    if cuPointerGetAttribute(ctypes.byref(d), CU_POINTER_ATTRIBUTE_DEVICE_ORDINAL, ptr) == 0:
-        if d.value != dev:  # (drivers before CUDA 9.2 cannot tell: not checked there)
-            raise ValueError("the buffer is on GPU %d, this object on GPU %d" % (d.value, dev))
-    return ndarray(int(np.prod(shape)) * dt.itemsize, np.uint8, _Borrowed(ptr, dev, obj))
-
-
-def copy_rows(dst, dst_pitch, src, src_pitch, width, height):
-    """height rows of width bytes, device to device, on the current stream"""
-    c = _CUDA_MEMCPY2D()
-    c.srcMemoryType = c.dstMemoryType = 2  # CU_MEMORYTYPE_DEVICE
-    c.srcDevice, c.srcPitch, c.dstDevice, c.dstPitch = src.ptr, src_pitch, dst.ptr, dst_pitch
-    c.WidthInBytes, c.Height = width, height
-    _check(cuMemcpy2DAsync(ctypes.byref(c), _current_stream()))
-
-
 # DLPack 0.8 (dlpack.h): the C structs a capsule named "dltensor" points to
 _KDLCUDA = 2
 
@@ -663,78 +589,3 @@ class _Pinned(object):
     def __del__(self):  # the garbage collector may run this in a thread with no context current
         if _in_context is not None:  # None: interpreter shutdown
             _in_context(self.ctx, cuMemFreeHost, self.p)
-
-
-_ARG = {
-    np.dtype(np.int8): ctypes.c_int8, np.dtype(np.uint8): ctypes.c_uint8,
-    np.dtype(np.int16): ctypes.c_int16, np.dtype(np.uint16): ctypes.c_uint16,
-    np.dtype(np.int32): ctypes.c_int32, np.dtype(np.uint32): ctypes.c_uint32,
-    np.dtype(np.int64): ctypes.c_int64, np.dtype(np.uint64): ctypes.c_uint64,
-    np.dtype(np.float32): ctypes.c_float, np.dtype(np.float64): ctypes.c_double,
-}
-
-
-class _Kernel(object):
-    def __init__(self, module, symbol):
-        self.module, self.symbol, self._fn = module, symbol, {}
-
-    def __call__(self, grid, block, args, shared_mem=0):
-        dev = device_id()
-        fn = self._fn.get(dev)
-        if fn is None:
-            fn = _P()
-            _check(cuModuleGetFunction(ctypes.byref(fn), self.module.handle(dev), self.symbol))
-            self._fn[dev] = fn
-        vals = []
-        for a in args:
-            if isinstance(a, ndarray):
-                vals.append(ctypes.c_uint64(a.ptr))
-            elif isinstance(a, np.generic):
-                vals.append(_ARG[a.dtype](a))
-            else:
-                raise TypeError("kernel argument %r: a device array or a numpy scalar" % (a,))
-        params = (_P * len(vals))(*[ctypes.cast(ctypes.byref(v), _P) for v in vals])
-        g = tuple(grid) + (1,) * (3 - len(grid))
-        b = tuple(block) + (1,) * (3 - len(block))
-        _check(cuLaunchKernel(fn, *(g + b + (shared_mem, _current_stream(), params, None))))
-
-
-class _Module(object):
-    """The fatbin, loaded once per device; get_function by the name _gpu.py uses."""
-
-    _data = None
-
-    def __init__(self):
-        if _Module._data is None:
-            with open(os.path.splitext(FATBIN)[0] + ".json") as fh:
-                _Module._names = json.load(fh)
-            with open(FATBIN, "rb") as fh:
-                _Module._data = fh.read()
-        self._mods = {}
-        self._lock = threading.Lock()
-
-    def handle(self, dev):
-        with self._lock:
-            if dev not in self._mods:
-                m = _P()
-                _check(cuModuleLoadData(ctypes.byref(m), _Module._data))
-                self._mods[dev] = m
-            return self._mods[dev]
-
-    def get_function(self, name):
-        sym = _Module._names.get(name)
-        if sym is None:
-            raise KeyError("%s is not in %s (tools/build_cuda_fatbin.py)" % (name, FATBIN))
-        self.handle(device_id())  # load now: a missing architecture fails here, not at a launch
-        return _Kernel(self, sym.encode())
-
-
-_module = None
-
-
-def build_module(source, names):
-    """The precompiled kernels (`source` and `names` are for NVRTC backends: ignored)."""
-    global _module
-    if _module is None:
-        _module = _Module()
-    return _module
