@@ -27,6 +27,7 @@ import sys
 import numpy as np
 from zstd_compat import zstd
 from py23 import default_rng
+from outcome import finish
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LIB = os.path.join(ROOT, "build", "libslabitz.so")
@@ -131,7 +132,7 @@ def main():
                     if rc != 0 or got[:len(want)] != want:
                         print("FAIL lvl%d n=%d kind=%s rc=%d got=%d want=%d"
                               % (lvl, n, kind, rc, len(got), len(want)))
-                        return 1
+                        finish(compared, 1, unit="bytes")
                     compared += len(want)
                     cases += 1
                     # bound the batch-candidate set to keep memory low
@@ -155,7 +156,7 @@ def main():
             if rc != 0 or got[:len(want)] != want:
                 print("FAIL concatenated batch at %d rc=%d got=%d want=%d"
                       % (start, rc, len(got), len(want)))
-                return 1
+                finish(compared, 1, unit="bytes")
             compared += len(want)
             cases += 1
             # decompress_frames path on the same batch
@@ -163,7 +164,7 @@ def main():
             if rc != 0 or got[:len(want)] != want:
                 print("FAIL decompress_frames batch at %d rc=%d got=%d want=%d"
                       % (start, rc, len(got), len(want)))
-                return 1
+                finish(compared, 1, unit="bytes")
             compared += len(want)
             cases += 1
     finally:
@@ -172,8 +173,7 @@ def main():
     ok = cases >= 500 and compared > 0
     print("cases=%d  compared_bytes=%d  %s"
           % (cases, compared, "OK" if ok else "FAIL"))
-    print("PASS" if ok else "FAIL")
-    return 0 if ok else 1
+    finish(compared, 0 if ok else 1, unit="bytes")
 
 
 if __name__ == "__main__":

@@ -36,6 +36,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "tests"))
 from py23 import run, TimeoutExpired, which, from_le, to_le, as_bytes  # noqa: E402
+from outcome import finish  # noqa: E402
 from tools.edu_oracle import run_oracle
 
 LIB = os.path.join(ROOT, "build", "libslabitz.so")
@@ -576,7 +577,7 @@ def main():
     ok &= f_ok
 
     print("OVERALL:", "PASS" if ok else "FAIL")
-    return 0 if ok else 1
+    finish(compared, 0 if ok else 1, unit="values")
 
 
 if __name__ == "__main__":

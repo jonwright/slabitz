@@ -48,6 +48,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "tests"))
 from py23 import from_le, to_le, as_bytes, makedirs, default_rng  # noqa: E402
+from outcome import finish  # noqa: E402
 from tools.edu_oracle import run_oracle
 
 LIB = os.path.join(ROOT, "build", "libslabitz.so")
@@ -888,13 +889,10 @@ def main():
     print()
     if (compared_own == 0 and compared_shared == 0 and compared_frames == 0):
         failures.append("no bytes compared")
-    if failures:
-        print("FAIL")
-        for f in failures:
-            print("  " + f)
-        return 1
-    print("PASS")
-    return 0
+    for f in failures:
+        print("  " + f)
+    finish(compared_own + compared_shared + compared_frames, len(failures),
+           unit="bytes")
 
 
 def _zstd_decompress(data):
