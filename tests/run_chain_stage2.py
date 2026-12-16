@@ -14,6 +14,7 @@ from __future__ import print_function, division
 import ctypes as ct
 import os
 import random
+import re
 import subprocess
 import sys
 
@@ -108,12 +109,12 @@ def run_one(name, comp):
     dc = lib.sbz_dctx_create_cuda(0, KDIR.encode(), err, len(err))
     if not dc:
         print("FAIL %s: create: %s" % (name, err.value.decode()))
-        return 1
+        return 1, 1
     try:
         rc = lib.sbz_dctx_decompress(dc, comp, len(comp))
         if rc != 0:
             print("FAIL %s: decompress rc=%d: %s" % (name, rc, lib.sbz_dctx_error(dc).decode()))
-            return 1
+            return 1, 1
         cnt = Counters()
         assert lib.sbz_dctx_counters(dc, ct.byref(cnt)) == 0
         got = read_buf(lib, dc, "UnCompressedFramesData")[:len(want)]
@@ -124,33 +125,52 @@ def run_one(name, comp):
                       name, i, len(got), len(want), cnt.Frames,
                       cnt.Frames_UncompressedByteSize, cnt.Seq_Streams_DecodedItems,
                       cnt.Blocks_CMP))
-            return 1
+            return 1, 1
         print("ok   %s (frames=%d blocks=%d/%d/%d seqItems=%d out=%d)" % (
             name, cnt.Frames, cnt.Blocks_RAW, cnt.Blocks_RLE, cnt.Blocks_CMP,
             cnt.Seq_Streams_DecodedItems, cnt.Frames_UncompressedByteSize))
-        return 0
+        return 1, 0
     finally:
         lib.sbz_dctx_destroy(dc)
+
+
+def _compared(out):
+    """The last `compared N ...` value in a child's output, or 0."""
+    m = re.findall(r"^compared (\d+)(?: |$)", out, re.M)
+    return int(m[-1]) if m else 0
 
 
 def main():
     if len(sys.argv) == 3 and sys.argv[1] == "--one":
         for name, comp in cases():
             if name == sys.argv[2]:
-                return run_one(name, comp)
+                compared, failed = run_one(name, comp)
+                from outcome import finish
+                finish(compared, failed, 0, unit="cases")
         print("no case", sys.argv[2])
         return 2
     run(["make", "-s", "-C", ROOT], check=True)
     bad = 0
+    compared = 0
     for name, _ in cases():
         try:
-            r = run([sys.executable, __file__, "--one", name], timeout=TIMEOUT)
-            bad += r.returncode != 0
+            r = run([sys.executable, __file__, "--one", name], timeout=TIMEOUT,
+                    capture=True, text=True)
+            # keep the child's per-case lines visible
+            if r.stdout:
+                sys.stdout.write(r.stdout)
+            if r.stderr:
+                sys.stderr.write(r.stderr)
+            c = _compared(r.stdout or "")
+            if r.returncode != 0 or c <= 0:
+                bad += 1
+            else:
+                compared += c
         except TimeoutExpired:
             print("FAIL %s: timeout (%ds) -- GPU hang?" % (name, TIMEOUT))
             bad += 1
-    print("%s: %d case(s) failed" % ("FAIL" if bad else "PASS", bad))
-    return 1 if bad else 0
+    from outcome import finish
+    finish(compared, bad, 0, unit="cases")
 
 
 if __name__ == "__main__":

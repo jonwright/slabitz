@@ -105,8 +105,10 @@ diffing one stage against `kernels/cpu_ref_*.py`).
   every commit. Python 3 only code only in an exceptional case, marked
   `# py3-only: <reason>` on the line (or `# py3-only-file: <reason>`), and said
   in the report. `SBZ_PYTHON="singularity exec --nv
-  $SLABITZ_DEV_ROOT/shared/py27/snakepit-legacy.sif python2.7" sbz test` runs the
-  suite under 2.7 (T29).
+  $SLABITZ_DEV_ROOT/shared/py27/slabitz-py27.sif python2.7" sbz test` runs the
+  suite under 2.7 (T29b), with `SLABITZ_LIBZSTD` and `SLABITZ_LIBLZ4` set to the
+  environment's `libzstd.so.1` and `liblz4.so.1` (`env/.pixi/envs/default/lib/`;
+  the image's own libzstd is 1.3.3, too old for `tests/zstd_compat.py`).
 - Worker (DeepSeek via opencode) output is re-verified before commit; say in
   the commit message when a change was worker-drafted.
 - Work goes by task files in `docs/dev/` (see its README): one branch per
@@ -167,8 +169,8 @@ diffing one stage against `kernels/cpu_ref_*.py`).
 crunch (TITAN Black sm_35, driver 340) mounts the workspace. Build here:
 `pixi run build && pixi run -e kepler build-sm35` (`build/sm_35/`, NVRTC
 11.8). On crunch, from the same workspace:
-`python3 check_bshuf.py --lib build/libslabitz.so --kernels build/sm_35 --data
-data`; the workspace pixi env runs there too, so any test works with
+`python3 tests/check_bshuf.py --kernels build/sm_35` (reference data in
+`tests/data/crunch`; `sbz test` runs it with the default kernels); the workspace pixi env runs there too, so any test works with
 `SLABITZ_KERNEL_DIR=$PWD/build/sm_35 .pixi/envs/default/bin/python3
 tests/<name>.py` (per-kernel tests take the cubin as argv). The portable
 set: `PYTHON=$PWD/.pixi/envs/default/bin/python3 bash

@@ -79,9 +79,8 @@ def main():
     finally:
         shutil.rmtree(t, ignore_errors=True)
 
-    print("%s: %d checks, %d failed" % ("PASS" if stat["checks"] and not stat["bad"] else "FAIL",
-                                        stat["checks"], stat["bad"]))
-    return 1 if stat["bad"] or not stat["checks"] else 0
+    from outcome import finish
+    finish(stat["checks"], stat["bad"], 0, unit="checks")
 
 
 if __name__ == "__main__":

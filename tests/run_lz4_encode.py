@@ -27,6 +27,7 @@ import numpy as np
 
 from py23 import perf_counter, as_bytes, default_rng
 from h5compat import hdf5plugin_decode, read_dataset
+from outcome import finish, data_missing
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "tools"))
@@ -221,13 +222,13 @@ def gpu_encode_frames(lib, ctx, drv, frames_list, block_bytes):
 
 
 def load_matrix_cases():
+    """(cases, not_run_delta). The matrix dataset cases, or ([], 1) when SLABITZ_EXAMPLES
+    is missing (reported through outcome.data_missing)."""
     ex = os.environ.get("SLABITZ_EXAMPLES", "")
     needed = ["silicon_u16_zstd2_256k.h5", "ceo2_u32_zstd2_256k.h5", "thaumatin_9_1_000001.h5", "mask.h5"]
     if not ex or not all(os.path.isfile(os.path.join(ex, fn)) for fn in needed):
-        if os.environ.get("SLABITZ_REQUIRE_DATA") in ("1", "true", "TRUE", "yes"):
-            raise RuntimeError("SLABITZ_EXAMPLES missing required files (%s)" % ex)
         print("matrix: not run (SLABITZ_EXAMPLES unset or incomplete)")
-        return []
+        return [], data_missing("real data", ex or None)
 
     with h5py.File(os.path.join(ex, "mask.h5"), "r") as f:
         mask4m = f["mask"][:].astype(bool)
@@ -247,13 +248,19 @@ def load_matrix_cases():
                 a = raw.astype(dt, copy=True)
                 a[m] = 0 if mode == "mask0" else np.iinfo(dt).max
                 out.append(("%s_%s_%s" % (name, np.dtype(dt).name, mode), a))
-    return out
+    return out, 0
 
 
 def run_tests(lib, ctx, drv, pac_path, fast=False):
-    pac = pac_ref._load_pac(pac_path)
-    enc = pac.pac_create(pac_ref.PAC_LZ4)
-    pac.pac_set_narrow(enc, 1)
+    not_run = 0
+    pac_ok = bool(pac_path) and os.path.isfile(pac_path)
+    pac = enc = None
+    if pac_ok:
+        pac = pac_ref._load_pac(pac_path)
+        enc = pac.pac_create(pac_ref.PAC_LZ4)
+        pac.pac_set_narrow(enc, 1)
+    else:
+        not_run += data_missing("libpac.so", pac_path)
 
     cases = []
     rng = default_rng(1801)
@@ -274,7 +281,8 @@ def run_tests(lib, ctx, drv, pac_path, fast=False):
     if not fast:
         cases.append(("multiframe_u16", [rng.integers(0, 50, size=70005, dtype=np.uint16) for _ in range(4)], pac_ref.PAC_LZ4_BLOCK))
 
-    matrix = load_matrix_cases()
+    matrix, matrix_not_run = load_matrix_cases()
+    not_run += matrix_not_run
     if fast and matrix:
         matrix = matrix[:2]
     for label, arr in matrix:
@@ -289,13 +297,15 @@ def run_tests(lib, ctx, drv, pac_path, fast=False):
         e = frs[0].dtype.itemsize
         gpu_chunks = gpu_encode_frames(lib, ctx, drv, frs, blk)
         for fi, fr in enumerate(frs):
-            want = pac_ref._pac_c_lz4(pac, enc, fr, blk)
             got = gpu_chunks[fi]
-            if got != want:
-                raise AssertionError(
-                    "%s frame %d: GPU chunk len=%d != pac_compress_chunk len=%d"
-                    % (label, fi, len(got), len(want))
-                )
+            # pac byte-identical check (not run when libpac.so is missing, Part F1)
+            if pac_ok:
+                want = pac_ref._pac_c_lz4(pac, enc, fr, blk)
+                if got != want:
+                    raise AssertionError(
+                        "%s frame %d: GPU chunk len=%d != pac_compress_chunk len=%d"
+                        % (label, fi, len(got), len(want))
+                    )
             # Independent decoders: lz4.block + bitshuffle, and h5py + hdf5plugin
             raw_want = fr.view(np.uint8).tobytes()
             dec_hand = decode_chunk_lz4_hand(got, e, fr.dtype)
@@ -336,15 +346,20 @@ def run_tests(lib, ctx, drv, pac_path, fast=False):
         allocs_before, allocs_after
     )
 
-    pac.pac_free(enc)
+    if enc is not None:
+        pac.pac_free(enc)
     assert total_chunks > 0 and total_bytes > 0
-    print("T18 PASS: %d chunks, %d compressed bytes compared (byte-identical to pac, lz4+bitshuffle, hdf5plugin, slabitz RT, overflow, zero-alloc)" % (
-        total_chunks, total_bytes
+    print("T18 PASS: %d chunks, %d compressed bytes compared (%slz4+bitshuffle, hdf5plugin, slabitz RT, overflow, zero-alloc)" % (
+        total_chunks, total_bytes, "byte-identical to pac, " if pac_ok else ""
     ))
+    finish(total_chunks, 0, not_run, "libpac.so missing", unit="chunks")
 
 
 def run_bench(lib, ctx, drv, pac_path):
     ex = os.environ.get("SLABITZ_EXAMPLES", "")
+    pac_ok = bool(pac_path) and os.path.isfile(pac_path)
+    if not pac_ok:
+        finish(0, 0, data_missing("libpac.so", pac_path), "libpac.so missing", unit="chunks")
     pac = pac_ref._load_pac(pac_path)
     with h5py.File(os.path.join(ex, "mask.h5"), "r") as f:
         mask4m = f["mask"][:].astype(bool)

@@ -117,6 +117,13 @@ publish() {  # publish <staging dir> <key> <name>: atomic, write-once; returns 0
 
 stage_dir() { mktemp -d "$ROOT/tmp/publish.XXXXXX"; }
 
+rel_link() {  # rel_link <target> <link>: a relative symlink (T30), so that the tree works
+    # under another mount point (crunch mounts the root as /data/..., not /gpfs/gd/...)
+    local dir
+    dir="$(dirname "$(realpath -m "$2")")"
+    ln -s "$(realpath -m --relative-to="$dir" "$1")" "$2"
+}
+
 link_set() {  # link_set <cache set dir> <build dir>: link its entries into the build dir
     local set="$1" bdir="$2" e b
     mkdir -p "$bdir"
@@ -124,7 +131,7 @@ link_set() {  # link_set <cache set dir> <build dir>: link its entries into the 
         b="$(basename "$e")"
         [ "$b" = sbz_kernels_gen.h ] && continue
         rm -rf "${bdir:?}/$b"
-        ln -s "$e" "$bdir/$b"
+        rel_link "$e" "$bdir/$b"
     done
 }
 
@@ -200,7 +207,7 @@ cmd_build_sm35() {
     if [ "$ROOT_MODE" = 1 ] && [ -d "$set" ]; then
         mkdir -p build
         rm -rf build/sm_35
-        ln -s "$set" build/sm_35
+        rel_link "$set" build/sm_35
         echo "kernels: linked $k (sm_35)"
         return 0
     fi
@@ -232,7 +239,7 @@ cmd_build_fatbins() {
     if [ "$ROOT_MODE" = 1 ] && [ -d "$set" ]; then
         mkdir -p build
         rm -rf build/kernels
-        ln -s "$set" build/kernels
+        rel_link "$set" build/kernels
         echo "kernels: linked $k (fatbins)"
         return 0
     fi
@@ -261,14 +268,37 @@ py27_fixtures() {  # T29b: under a Python 2 SBZ_PYTHON, write the zstd inputs wi
     python3 tests/make_py27_fixtures.py
 }
 
-T_PASSED=() T_FAILED=() T_NOTRUN=()
+T_PASSED=() T_FAILED=() T_NOTRUN=() T_PARTIAL=()
 run_each() {  # run_each <script> [args]: run_t, record the result, never stop the run (T29b)
-    local rc=0
-    run_t "$@" || rc=$?
+    # T30, the rule of tests/outcome.py seen from outside:
+    #   exit 0 and a last `compared N ...` line with N > 0   PASS
+    #   exit 0 otherwise                                     FAIL (compared nothing)
+    #   exit 3                                               NOT RUN; FAIL under SLABITZ_REQUIRE_DATA=1
+    #   any other exit (124: timeout)                        FAIL
+    local rc log n why name="$*"
+    mkdir -p build/test_logs
+    log="build/test_logs/$(basename "$1" .py)"
+    [ $# -gt 1 ] && log="$log$(printf '_%s' "${@:2}" | tr -c 'A-Za-z0-9_.-' '_')"
+    log="$log.log"
+    set +e
+    PYTHONUNBUFFERED=1 run_t "$@" < /dev/null 2>&1 | tee "$log"
+    rc=${PIPESTATUS[0]}
+    set -e
+    n="$(grep -E '^compared [0-9]+( |$)' "$log" | tail -1 | awk '{print $2}' || true)"
     case $rc in
-        0) T_PASSED+=("$1") ;;
-        3) T_NOTRUN+=("$1"); echo "NOT RUN: $1 (exit 3: cases this interpreter cannot run)" ;;
-        *) T_FAILED+=("$1"); echo "FAILED: $1 (exit $rc)" ;;
+        0)  if [ -n "$n" ] && [ "$n" -gt 0 ]; then
+                T_PASSED+=("$name")
+                if grep -qE '^not run: [1-9]' "$log"; then T_PARTIAL+=("$name"); fi
+            else
+                why="exit 0 but no 'compared N' line with N > 0"
+                T_FAILED+=("$name"); echo "FAILED: $name ($why; log $log)"
+            fi ;;
+        3)  case "${SLABITZ_REQUIRE_DATA:-}" in
+                1|true|TRUE|yes) T_FAILED+=("$name"); echo "FAILED: $name (exit 3, not run, under SLABITZ_REQUIRE_DATA=1; log $log)" ;;
+                *) T_NOTRUN+=("$name"); echo "NOT RUN: $name (exit 3: an optional input is missing; log $log)" ;;
+            esac ;;
+        124) T_FAILED+=("$name"); echo "FAILED: $name (timeout ${SBZ_TEST_TIMEOUT:-900} s; log $log)" ;;
+        *)  T_FAILED+=("$name"); echo "FAILED: $name (exit $rc; log $log)" ;;
     esac
 }
 
@@ -292,33 +322,19 @@ cmd_lint() {  # T29: the py2/py3 subset (AGENTS.md); a 2.7 check that cannot run
     return $rc
 }
 
-cmd_test() {  # every script runs; exit 3 is NOT RUN (Python 2 only, see tests/h5compat.py)
+cmd_test() {  # every [test] script of tests/suite.txt runs; see run_each for the rule
     cmd_build "$@"
     py27_fixtures
-    run_each tests/run_kernel_id.py
-    run_each tests/run_host_walk.py
-    run_each tests/run_features.py
-    run_each tests/run_compat.py
-    run_each tests/run_frame_bounds.py
-    run_each tests/run_chain_stage01.py
-    run_each tests/run_chain_stage2.py
-    run_each tests/run_chain_frames.py
-    run_each tests/run_bshuf_chain.py
-    run_each tests/run_bslz4_chain.py
-    run_each tests/run_zstd_async.py
-    run_each tests/run_bslz4_device.py
-    run_each tests/run_bshuf_device.py
-    run_each tests/run_api.py
-    run_each tests/run_unshuffle_slow.py
-    run_each tests/run_unshuffle_warp.py
-    run_each tests/run_synth_decode.py
-    run_each tests/run_pac_fixtures.py
-    run_each tests/run_encode_stages.py
-    run_each tests/run_lz4_encode.py
-    run_each tests/run_zstd_encode.py
+    local line
+    python3 tests/suite.py --check || die "tests/suite.txt lists a missing script"
+    while read -r line; do
+        # shellcheck disable=SC2086  # an entry is a script and its arguments, split on spaces
+        run_each $line
+    done < <(python3 tests/suite.py test)
     echo "sbz test: ${#T_PASSED[@]} passed, ${#T_FAILED[@]} failed, ${#T_NOTRUN[@]} not run"
     local t
     for t in "${T_NOTRUN[@]}"; do echo "  not run: $t"; done
+    for t in "${T_PARTIAL[@]}"; do echo "  passed, some cases not run: $t"; done
     for t in "${T_FAILED[@]}"; do echo "  failed:  $t"; done
     [ ${#T_FAILED[@]} -eq 0 ]
 }

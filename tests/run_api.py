@@ -30,7 +30,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "tests"))
 from py23 import perf_counter, run, as_bytes, default_rng  # noqa: E402
 from h5compat import read_chunk, zstd_fallback, decode_chunk, decoded_chunk_part  # noqa: E402
-from run_bshuf_chain import (LIB, KDIR, find_chunked, data_required)  # noqa: E402
+from run_bshuf_chain import (LIB, KDIR, find_chunked)  # noqa: E402
+from outcome import finish, data_missing  # noqa: E402
 
 SBZ_OK = 0
 SBZ_ERR_ARGS = -3
@@ -212,6 +213,7 @@ def main():
     assert cu.cuStreamCreate(ct.byref(s_b), 1) == 0
 
     compared = 0
+    not_run = 0
 
     # 1. Argument validation (Reviewer check 1: dst_stride = frame_bytes - 1 -> SBZ_ERR_ARGS)
     pac_dir = os.path.join(ROOT, "data", "pac")
@@ -295,9 +297,7 @@ def main():
     for fname, codec in real_files:
         fpath = os.path.join(ex_dir, fname)
         if not os.path.isfile(fpath) or not os.access(fpath, os.R_OK):
-            # data_required prints the skip, or the failure under SLABITZ_REQUIRE_DATA=1
-            if data_required(fpath):
-                raise RuntimeError("required real file missing: {}".format(fpath))
+            not_run += data_missing("real data", fpath)
             continue
         raws, wants, elem_size = read_h5_frames(fpath, 16)
         n = len(raws)
@@ -584,7 +584,7 @@ def main():
     assert compared > 0
     test_encode_api(lib, cu)
     print("PASS: {} B compared, 0 failed".format(compared))
-    return 0
+    finish(compared, 0, not_run, "real data missing", unit="bytes")
 
 
 def test_encode_api(lib, cu):

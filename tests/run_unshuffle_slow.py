@@ -25,7 +25,7 @@ sys.path.insert(0, ROOT)
 from slabitz import loader  # noqa: E402
 import kparams  # tests/kparams.py
 
-CUBIN = sys.argv[1] if len(sys.argv) > 1 else os.path.join(ROOT, "build/unshuf/unshuf.cubin")
+CUBIN = sys.argv[1] if len(sys.argv) > 1 else kparams.kernel_file("BitUnshuffleSlow")
 
 
 class Buf(ct.Structure):
@@ -75,18 +75,21 @@ def case(drv, fn, dtype, n, block_bytes, seed):
     print("%s %-7s n=%-7d block=%-6d B full=%d last=%d (last%%32=%d) tail=%d" % (
         "ok  " if ok else "FAIL", np.dtype(dtype).name, n, block_bytes, full, last, last % 32,
         n % 8))
-    return ok
+    return ok, len(want)
 
 
 def main():
     drv = loader.Driver()
     fn = drv.load(open(CUBIN, "rb").read()).function("main_0")
     good = True
+    compared = 0
     for dtype in (np.uint8, np.uint16, np.uint32, np.uint64):
         for n, bb in ((100000, 8192), (300001, 253952), (5000, 253952), (65543, 8192)):
-            good &= case(drv, fn, dtype, n, bb, n + np.dtype(dtype).itemsize)
-    print("PASS" if good else "FAIL")
-    return 0 if good else 1
+            ok, nbytes = case(drv, fn, dtype, n, bb, n + np.dtype(dtype).itemsize)
+            good &= ok
+            compared += nbytes
+    from outcome import finish
+    finish(compared, 0 if good else 1, 0, unit="bytes")
 
 
 if __name__ == "__main__":

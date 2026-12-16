@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """T25: several public API calls in flight before one sbz_ctx_wait.
 
-Each case reproduces one finding of the 2026-12-03 review (docs/dev/T25):
+Each case reproduces one finding of the 2026-12-03 review
+(docs/archive/dev/T25_async_api_correctness.md):
   1.1  host-path zstd call whose scratch overflows: the wait must re-decode it
        into the caller's dev_dst, not into an internal buffer
   1.2  overflow in a call that is not the last one queued: dev_err says
@@ -27,19 +28,32 @@ from run_api import (load_lib, cuda, d_alloc, d_to_bytes, d_to_int32s, make_span
                      geom_from_chunk, read_h5_frames, Chunk, SBZ_OK, SBZ_ERR_CORRUPT,
                      SBZ_ERR_LIMIT, SBZ_CODEC_LZ4, SBZ_CODEC_ZSTD)
 from run_bshuf_chain import KDIR  # noqa: E402
+from outcome import finish, data_missing  # noqa: E402
 
 SBZ_ERR_RETRY = -9
 EX = os.environ.get("SLABITZ_EXAMPLES", "")
 SMALL = "--small" in sys.argv
 COMPARED = [0]
 FAILED = []
+NOT_RUN = [0]
+_REPORTED_MISSING = set()
 
 
 def path(name):
+    """The data file's path, or None if it is missing (a case to not run)."""
     p = os.path.join(EX, name)
     if not os.path.exists(p):
-        raise SystemExit("missing data file %s (set SLABITZ_EXAMPLES)" % p)
+        return None
     return p
+
+
+def _report_missing(fname):
+    """Emit a data_missing() line once per missing file; returns its count."""
+    p = os.path.join(EX, fname)
+    if p in _REPORTED_MISSING:
+        return 0
+    _REPORTED_MISSING.add(p)
+    return data_missing("real data", p)
 
 
 def check(name, ok, msg=""):
@@ -74,7 +88,12 @@ def set_force(v):
 
 class Data(object):
     def __init__(self, fname, n):
-        self.raws, self.wants, self.elem = read_h5_frames(path(fname), n)
+        self.fname = fname
+        p = path(fname)
+        self.missing = p is None
+        if self.missing:
+            return
+        self.raws, self.wants, self.elem = read_h5_frames(p, n)
         self.src, self.spans = make_spans(self.raws)
         self.geom = geom_from_chunk(self.raws[0], self.elem)
         self.out = sum(len(w) for w in self.wants)
@@ -315,26 +334,32 @@ def main():
     nfr = 2 if SMALL else 16
     si = Data("silicon_u16_zstd2_256k.h5", nfr)
     ce = Data("ceo2_u32_zstd2_256k.h5", nfr)
-    if SMALL:
-        case_tight_dev_src(lib, cu, ce)
-        case_queued_overflow(lib, cu, si, ce, True)
-    else:
+    needed = [si, ce]
+    if not SMALL:
         lz = Data("silicon_lz4.h5", 4)
-        case_host_overflow(lib, cu, si, ce)
-        case_queued_overflow(lib, cu, si, ce, True)
-        case_queued_overflow(lib, cu, si, ce, False)
-        case_encode_overflow(lib, cu)
-        case_staging_ring(lib, cu, si, SBZ_CODEC_ZSTD)
-        case_staging_ring(lib, cu, Data("silicon_lz4.h5", 16), SBZ_CODEC_LZ4)
-        case_stale_lz4_status(lib, cu, lz)
-        case_tight_dev_src(lib, cu, ce)
-        case_python_mixed_sizes(si)
+        lz16 = Data("silicon_lz4.h5", 16)
+        needed += [lz, lz16]
+    # Every case depends on the real data; if any of it is missing the whole
+    # script is NOT RUN (nothing compared), not a partial pass.
+    missing = [d for d in needed if d.missing]
+    for d in missing:
+        NOT_RUN[0] += _report_missing(d.fname)
+    if not missing:
+        if SMALL:
+            case_tight_dev_src(lib, cu, ce)
+            case_queued_overflow(lib, cu, si, ce, True)
+        else:
+            case_host_overflow(lib, cu, si, ce)
+            case_queued_overflow(lib, cu, si, ce, True)
+            case_queued_overflow(lib, cu, si, ce, False)
+            case_encode_overflow(lib, cu)
+            case_staging_ring(lib, cu, si, SBZ_CODEC_ZSTD)
+            case_staging_ring(lib, cu, lz16, SBZ_CODEC_LZ4)
+            case_stale_lz4_status(lib, cu, lz)
+            case_tight_dev_src(lib, cu, ce)
+            case_python_mixed_sizes(si)
     print("compared %d bytes, %d failed checks" % (COMPARED[0], len(FAILED)))
-    if COMPARED[0] == 0 or FAILED:
-        print("FAIL: %s" % ", ".join(FAILED))
-        return 1
-    print("PASS")
-    return 0
+    finish(COMPARED[0], len(FAILED), NOT_RUN[0], unit="bytes")
 
 
 if __name__ == "__main__":

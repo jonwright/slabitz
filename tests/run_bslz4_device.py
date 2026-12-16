@@ -27,6 +27,7 @@ from py23 import temp_dir, as_bytes  # noqa: E402
 from h5compat import read_chunk  # noqa: E402
 from run_bslz4_chain import (load, read_buf, make_h5, Span, KDIR, find_chunked,  # noqa: E402
                              SBZ_ERR_CORRUPT)
+from outcome import finish, data_missing  # noqa: E402
 
 
 class Geom(ct.Structure):
@@ -67,6 +68,7 @@ def main():
         return 1
     bad = [0]
     compared = [0]
+    not_run = [0]
 
     def replays():
         r = ct.c_uint32()
@@ -138,10 +140,7 @@ def main():
     for name in ("silicon_lz4.h5", "ceo2_lz4.h5"):
         path = os.path.join(examples, name)
         if not os.path.exists(path):
-            if os.environ.get("SLABITZ_REQUIRE_DATA") == "1":  # T02
-                print("FAIL: data required but %s is missing (set SLABITZ_EXAMPLES)" % path)
-                sys.exit(1)
-            print("ok   %s: not readable, skipped (set SLABITZ_EXAMPLES)" % path)
+            not_run[0] += data_missing("real data", path)
             continue
         import h5py
         import hdf5plugin  # noqa: F401
@@ -157,7 +156,7 @@ def main():
     lib.sbz_dctx_destroy(dc)
     ok = bad[0] == 0 and compared[0] > 0
     print("%s: %d B compared, %d failed" % ("PASS" if ok else "FAIL", compared[0], bad[0]))
-    return 0 if ok else 1
+    finish(compared[0], bad[0], not_run[0], "real data missing", unit="bytes")
 
 
 if __name__ == "__main__":

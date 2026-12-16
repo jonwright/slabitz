@@ -40,6 +40,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "tests"))
 from py23 import run, from_le  # noqa: E402
+from outcome import finish, data_missing  # noqa: E402
 
 LIB = os.path.join(ROOT, "build", "libslabitz.so")
 KDIR = os.environ.get("SLABITZ_KERNEL_DIR", os.path.join(ROOT, "build"))
@@ -340,7 +341,7 @@ def reference_check_entry(entry, full_dir):
     devroot = os.environ.get("SLABITZ_DEV_ROOT", "")
     if entry["kind"] == "bshuf":
         if not os.path.exists(BSHUF_LIB):
-            return True, "no bshuf lib (skipped)"
+            return None, "no bshuf lib (skipped)"
         try:
             sha, size = bshuf_reference(entry, full_dir)
         except Exception as e:
@@ -440,39 +441,60 @@ def main():
             try:
                 res = json.loads(p.stdout)
             except Exception:
-                res = []
+                res = None
+            if res is None:
+                failures.append("%s: worker output is not JSON: %s"
+                                % (e["name"], p.stdout[:80].strip()))
+                results_by_name[key] = {
+                    "name": e["name"], "version": version, "mode": e["mode"],
+                    "expectation": e["expectation"], "status": "FAIL",
+                    "reason": "worker output is not JSON"}
+                continue
+            if not res:
+                failures.append("%s: worker returned no result" % e["name"])
+                results_by_name[key] = {
+                    "name": e["name"], "version": version, "mode": e["mode"],
+                    "expectation": e["expectation"], "status": "FAIL",
+                    "reason": "worker returned no result"}
+                continue
             for r in res:
                 results_by_name[r["key"]] = r
                 if r["status"] == "FAIL":
                     failures.append("%s: %s" % (r["name"], r["reason"]))
+            if key not in results_by_name:
+                failures.append("%s: no result for this entry" % e["name"])
+                results_by_name[key] = {
+                    "name": e["name"], "version": version, "mode": e["mode"],
+                    "expectation": e["expectation"], "status": "FAIL",
+                    "reason": "no result for this entry"}
 
     # cross-version reference check (only --full)
     ref_failures = []
+    not_run = 0
     total_compared = 0
     if args.full_dir:
         for e in entries:
             if e["expectation"] == "decode":
                 ok, detail = reference_check_entry(e, direc)
-                if not ok:
+                if ok is None:
+                    not_run += data_missing("bitshuffle package", BSHUF_LIB)
+                elif not ok:
                     ref_failures.append("%s: %s" % (e["name"], detail))
         for e in entries:
             r = results_by_name.get("%s|%s" % (e["version"], e["name"]))
             if r and r["status"] == "ok" and r.get("compared"):
                 total_compared += r["compared"]
 
+    compared_bytes = _sum_compared(results_by_name)
     print_table(results_by_name, manifest)
     print()
     print("entries=%d  compared_bytes=%d"
-          % (len(entries), total_compared or _sum_compared(results_by_name)))
+          % (len(entries), total_compared or compared_bytes))
     fail_list = failures + ref_failures
     print("FAILs=%d  reference_failures=%d" % (len(failures), len(ref_failures)))
     for f in fail_list:
         print("  " + f)
-    if fail_list:
-        print("FAIL")
-        return 1
-    print("PASS")
-    return 0
+    finish(compared_bytes, len(fail_list), not_run, unit="bytes")
 
 
 def _sum_compared(results_by_name):

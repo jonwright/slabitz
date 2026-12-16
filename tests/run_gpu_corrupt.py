@@ -55,6 +55,13 @@ the first and a later block), then the T07 patch-from frame (decoded alone).
 Usage (from the worktree):
   timeout 5400 gpu-run --time 01:30:00 python3 tests/run_gpu_corrupt.py
   python3 tests/run_gpu_corrupt.py --replay build/corrupt_cases/gpu-fault-0.bin
+  python3 tests/run_gpu_corrupt.py --replay-all tests/data/corrupt_faults
+
+A replay is a PASS only when the reproducer decodes to `ok` or `corrupt`
+(ok-identical, error-code or wrong-output) -- not gpu-fault, crash, hang or
+canary-hit.  SBZ_TEST_REPLAY_SLEEP=<seconds>, when set, makes each replay child
+sleep that long before doing any work (so a test can force a hang); it does
+nothing when unset.
 """
 
 from __future__ import print_function, division
@@ -68,8 +75,10 @@ import struct
 import subprocess
 import sys
 import random
+import time
 
 from py23 import run, makedirs, monotonic, from_le, to_le, as_bytes
+from outcome import finish
 
 
 def _weighted(rng, population, weights):
@@ -122,6 +131,22 @@ PARALLEL = 4
 
 RESULT_ORDER = ["ok-identical", "error-code", "wrong-output", "canary-hit",
                 "err-neighbour", "gpu-fault", "crash", "hang"]
+
+# A replay is a PASS only if the reproducer ends as ok (decoded byte-exact, the
+# mutation did not matter) or corrupt (the decoder correctly rejected or
+# mis-decoded the corrupt input without a GPU fault, crash or hang).  Anything
+# else -- gpu-fault, crash, hang, canary-hit, or an unknown kind -- is a failure.
+REPLAY_OK = {"ok-identical": "ok", "error-code": "corrupt", "wrong-output": "corrupt"}
+
+
+def _replay_label(kind):
+    """The replay result label: `ok` or `corrupt` for a PASS, the raw kind
+    otherwise."""
+    return REPLAY_OK.get(kind, kind)
+
+
+def _replay_good(kind):
+    return kind in REPLAY_OK
 
 
 class GpuFault(RuntimeError):
@@ -715,6 +740,10 @@ def build_named_seeds(bases):
 def run_worker(job, lib=None):
     if lib is None:
         lib = load()
+    # SBZ_TEST_REPLAY_SLEEP (seconds), set only by a test, forces the worker to
+    # oversleep so the parent's timeout kills it and the replay is a hang.
+    if os.environ.get("SBZ_TEST_REPLAY_SLEEP"):
+        time.sleep(float(os.environ["SBZ_TEST_REPLAY_SLEEP"]))
     triple = job["triple"]
     layout = job["layout"]
     kind = job["kind"]
@@ -988,6 +1017,10 @@ def main():
     ap.add_argument("--seed", dest="seed", type=int, default=DEFAULT_SEED)
     ap.add_argument("--long", action="store_true", help="soak run (20000 inputs)")
     ap.add_argument("--replay", metavar="FILE")
+    ap.add_argument("--replay-all", dest="replay_all", metavar="DIR",
+                    help="replay every <name>.bin in DIR (with its .bin.json), "
+                         "each in a child under a timeout; exit nonzero on any "
+                         "fault, crash or hang")
     ap.add_argument("--jobs", dest="jobs", type=int, default=PARALLEL)
     ap.add_argument("--no-named", action="store_true")
     ap.add_argument("--require-zero", action="store_true",
@@ -1018,6 +1051,8 @@ def main():
 
     if args.replay:
         return replay(args.replay)
+    if args.replay_all:
+        return replay_all(args.replay_all)
 
     run(["make", "-s", "-C", ROOT], check=True)
     lib = load()
@@ -1041,31 +1076,97 @@ def main():
         bad = [k for k in REQUIRED_ZERO if counts.get(k, 0) != 0]
         if total == 0:
             print("FAIL: no input was decoded")
-            return 1
-        if bad:
-            print("FAIL: nonzero %s" % ", ".join("%s=%d" % (k, counts[k]) for k in bad))
-            return 1
-        print("PASS: %d inputs, gpu-fault/crash/hang/canary-hit all 0" % total)
-    return 0
+        elif bad:
+            print("FAIL: nonzero %s"
+                  % ", ".join("%s=%d" % (k, counts[k]) for k in bad))
+        else:
+            print("PASS: %d inputs, gpu-fault/crash/hang/canary-hit all 0" % total)
+        finish(total, len(bad), unit="inputs")
+    else:
+        finish(total, 0, unit="inputs")
 
 
-def replay(path):
-    meta = json.load(open(path + ".json"))
+def build_replay_job(path, meta, lib):
+    """(job, base) for one reproducer; `base` is None for a zstd-single job."""
     job = dict(kind=meta["kind"], elem=meta.get("elem", 0),
                triple=open(path, "rb").read(),
                layout=meta.get("layout", dict(csA=0, csM=0)),
                spans=meta.get("spans"), check_middle=meta.get("check_middle", False),
                base_name=meta.get("base_name"))
-    lib = load()
+    base = None
     if meta.get("base_path") and meta.get("base_kind"):
         bp = os.path.join(ROOT, meta["base_path"])
         base = dict(kind=meta["base_kind"], src=open(bp, "rb").read(),
                     elem=meta.get("base_elem", 1), cs=meta["base_cs"],
                     name=meta.get("base_name"))
         job["ref"] = decode_ref(lib, base)
+    return job, base
+
+
+def _spawn_and_collect(job, seq):
+    """Replay one job in a child process, killing it past TIME_BIN.
+
+    Returns the result tuple `(kind, rc, msg)` like _collect() does, with
+    ("hang", None, "") for a child that exceeded the timeout."""
+    proc, jp, tp = _spawn(job, seq)
+    start = monotonic()
+    while proc.poll() is None:
+        if monotonic() - start > TIME_BIN:
+            proc.kill()
+            proc.wait()
+            return ("hang", None, "")
+        time.sleep(0.05)
+    return _collect(proc, jp)
+
+
+def replay(path):
+    meta = json.load(open(path + ".json"))
+    lib = load()
+    job, _ = build_replay_job(path, meta, lib)
     kind, rc, errmsg = run_worker(job)
     print("RESULT %s %s %s  (input %s)" % (kind, rc, errmsg, path))
-    return 0
+    if _replay_good(kind):
+        finish(1, 0, unit="reproducers")
+    else:
+        finish(0, 1, unit="reproducers")
+
+
+def replay_all(direc):
+    """Replay every <name>.bin in DIR (each with its .bin.json) in a child under
+    a timeout.  `ok` and `corrupt` results count as pass, everything else as a
+    failure; an empty dir or a .bin without its .json is a failure."""
+    lib = load()
+    try:
+        names = sorted(n for n in os.listdir(direc) if n.endswith(".bin"))
+    except OSError:
+        print("FAIL: cannot read reproducer directory %s" % direc)
+        finish(0, 1, unit="reproducers")
+        return
+    if not names:
+        print("FAIL: no <name>.bin reproducers in %s" % direc)
+        finish(0, 1, unit="reproducers")
+        return
+    n_ok = 0
+    n_bad = 0
+    seq = 0
+    for name in names:
+        path = os.path.join(direc, name)
+        meta_path = path + ".json"
+        if not os.path.exists(meta_path):
+            print("FAIL: %s has no matching %s.json" % (name, name))
+            n_bad += 1
+            continue
+        meta = json.load(open(meta_path))
+        job, _ = build_replay_job(path, meta, lib)
+        kind, _rc, _msg = _spawn_and_collect(job, seq)
+        seq += 1
+        label = meta.get("label", name)
+        print("%-26s %-44s %s" % (name, label, _replay_label(kind)))
+        if _replay_good(kind):
+            n_ok += 1
+        else:
+            n_bad += 1
+    finish(n_ok, n_bad, unit="reproducers")
 
 
 if __name__ == "__main__":

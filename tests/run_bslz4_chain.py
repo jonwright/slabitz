@@ -35,24 +35,13 @@ import time
 
 from py23 import run, TimeoutExpired, temp_dir, as_bytes, monotonic, default_rng
 from h5compat import read_chunk, bitshuffle_filter
+from outcome import finish, data_missing, NOT_RUN, require_data
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LIB = os.path.join(ROOT, "build", "libslabitz.so")
 KDIR = os.environ.get("SLABITZ_KERNEL_DIR", os.path.join(ROOT, "build"))  # e.g. build/sm_35
 TIMEOUT = 180
 SBZ_ERR_ARGS, SBZ_ERR_CORRUPT, SBZ_ERR_LIMIT = -3, -5, -6
-
-
-def data_required(label):
-    """T02: with SLABITZ_REQUIRE_DATA=1 a missing data file is a failure, not a skip.
-
-    Returns 1 if the requirement was turned into a failure (caller should count it
-    as a bad case), else 0. `label` is the missing file's path."""
-    if os.environ.get("SLABITZ_REQUIRE_DATA") == "1":
-        print("FAIL: data required but %s is missing (set SLABITZ_EXAMPLES)" % label)
-        return 1
-    print("ok   %s: not readable, skipped (set SLABITZ_EXAMPLES)" % label)
-    return 0
 
 
 class Span(ct.Structure):
@@ -491,16 +480,13 @@ def run_async(name):
 
 def run_h5_both(path, frames):
     """The real file: decode the first `frames` chunks with both paths, compare each to
-    h5py and to each other. Skipped (with a notice) if the file is not readable."""
+    h5py and to each other. Not run if the file is not readable."""
     import h5py
     import hdf5plugin  # noqa: F401  (registers the bitshuffle filter for the h5py read)
     import numpy as np
     if not os.path.exists(path):
-        if os.environ.get("SLABITZ_REQUIRE_DATA") == "1":
-            print("FAIL: data required but %s is missing (set SLABITZ_EXAMPLES)" % path)
-            return 1
-        print("ok   h5 %s: file not readable, skipped" % path)
-        return 0
+        data_missing("real data", path)
+        return NOT_RUN if not require_data() else 1
     got = {}
     with h5py.File(path, "r") as f:
         ds = find_chunked(f)
@@ -692,41 +678,39 @@ def main():
     if len(argv) >= 3 and argv[0] == "--h5-both":
         return run_h5_both(argv[1], int(argv[2]))
     run(["make", "-s", "-C", ROOT], check=True)
+
+    def run_case(args, label):
+        """Run one case in a subprocess; return (compared_delta, bad_delta): a case that
+        passed counts as compared, one that failed or timed out as bad."""
+        try:
+            r = run([sys.executable, __file__] + args, timeout=TIMEOUT)
+            return (0, 1) if r.returncode != 0 else (1, 0)
+        except TimeoutExpired:
+            print("FAIL %s: timeout (%ds) -- GPU hang?" % (label, TIMEOUT))
+            return 0, 1
+
     bad = 0
+    compared = 0
+    not_run = 0
     for name, _ in ((s[0], s[1:]) for s in SPECS):
-        try:
-            r = run([sys.executable, __file__, "--both", name], timeout=TIMEOUT)
-            bad += r.returncode != 0
-        except TimeoutExpired:
-            print("FAIL %s: timeout (%ds) -- GPU hang?" % (name, TIMEOUT))
-            bad += 1
+        c, b = run_case(["--both", name], name)
+        compared += c
+        bad += b
     for mname in MULTIS:
-        try:
-            r = run([sys.executable, __file__, "--both-multi", mname], timeout=TIMEOUT)
-            bad += r.returncode != 0
-        except TimeoutExpired:
-            print("FAIL %s: timeout (%ds) -- GPU hang?" % (mname, TIMEOUT))
-            bad += 1
+        c, b = run_case(["--both-multi", mname], mname)
+        compared += c
+        bad += b
     for case in ("trunc", "fsize", "offset0", "offsetstart", "matchover", "decodeshort"):
-        try:
-            r = run([sys.executable, __file__, "--corrupt", case], timeout=TIMEOUT)
-            bad += r.returncode != 0
-        except TimeoutExpired:
-            print("FAIL corrupt %s: timeout (%ds) -- GPU hang?" % (case, TIMEOUT))
-            bad += 1
+        c, b = run_case(["--corrupt", case], "corrupt %s" % case)
+        compared += c
+        bad += b
     for case in ("offset0f", "shortf"):
-        try:
-            r = run([sys.executable, __file__, "--both-corrupt", case], timeout=TIMEOUT)
-            bad += r.returncode != 0
-        except TimeoutExpired:
-            print("FAIL corrupt %s: timeout (%ds) -- GPU hang?" % (case, TIMEOUT))
-            bad += 1
-    try:
-        r = run([sys.executable, __file__, "--async", "two-ctx"], timeout=TIMEOUT)
-        bad += r.returncode != 0
-    except TimeoutExpired:
-        print("FAIL async two-ctx: timeout (%ds) -- GPU hang?" % TIMEOUT)
-        bad += 1
+        c, b = run_case(["--both-corrupt", case], "corrupt %s" % case)
+        compared += c
+        bad += b
+    c, b = run_case(["--async", "two-ctx"], "async two-ctx")
+    compared += c
+    bad += b
     examples = os.environ.get("SLABITZ_EXAMPLES") or os.path.join(ROOT, "workspace", "examples")
     paths = []
     for name in ("silicon_lz4.h5", "ceo2_lz4.h5"):
@@ -734,16 +718,13 @@ def main():
         if os.path.exists(path):
             paths.append(path)
         else:
-            bad += data_required(path)  # T02: REQUIRE_DATA turns the skip into a failure
+            not_run += data_missing("real data", path)
     for path in paths:
-        try:
-            r = run([sys.executable, __file__, "--h5-both", path, "32"], timeout=TIMEOUT)
-            bad += r.returncode != 0
-        except TimeoutExpired:
-            print("FAIL h5-both %s: timeout (%ds) -- GPU hang?" % (path, TIMEOUT))
-            bad += 1
+        c, b = run_case(["--h5-both", path, "32"], "h5-both %s" % path)
+        compared += c
+        bad += b
     print("%s: %d case(s) failed" % ("FAIL" if bad else "PASS", bad))
-    return 1 if bad else 0
+    finish(compared, bad, not_run, "real data missing", unit="cases")
 
 
 if __name__ == "__main__":

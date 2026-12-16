@@ -30,6 +30,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "tests"))
 from py23 import temp_dir, default_rng  # noqa: E402
 from run_bshuf_chain import load, read_buf, make_h5, Span, KDIR  # noqa: E402
+from outcome import finish  # noqa: E402
 
 
 def stats(lib, dc):
@@ -174,7 +175,7 @@ def main():
 
     ok = bad[0] == 0 and compared > 0
     print("%s: %d B compared, %d failed" % ("PASS" if ok else "FAIL", compared, bad[0]))
-    return 0 if ok else 1
+    finish(compared, bad[0], 0, "optional input missing", unit="bytes")
 
 
 if __name__ == "__main__":

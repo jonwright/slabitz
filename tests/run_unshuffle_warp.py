@@ -25,7 +25,7 @@ sys.path.insert(0, ROOT)
 from slabitz import loader  # noqa: E402
 import kparams  # tests/kparams.py
 
-CUBIN = sys.argv[1] if len(sys.argv) > 1 else os.path.join(ROOT, "build/unshufw/unshufw.cubin")
+CUBIN = sys.argv[1] if len(sys.argv) > 1 else kparams.kernel_file("BitUnshuffleWarp")
 
 
 class Buf(ct.Structure):
@@ -103,10 +103,8 @@ def main():
             good &= case(drv, fn, dtype, 2, 1056, in_off, out_off, in_off * 16 + out_off + 1)
     # an offset case (both in and out), e=2 248 kB block
     good &= case(drv, fn, np.uint16, 3, 124 * 1024, 11, 7, 42)
-    print("compared %d bytes" % TOTAL[0])
-    good &= TOTAL[0] > 0
-    print("PASS" if good else "FAIL")
-    return 0 if good else 1
+    from outcome import finish
+    finish(TOTAL[0], 0 if good else 1, 0, unit="bytes")
 
 
 if __name__ == "__main__":

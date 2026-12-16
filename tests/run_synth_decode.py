@@ -35,6 +35,7 @@ sys.path.insert(0, HERE)
 from py23 import run, as_bytes  # noqa: E402
 from h5compat import (read_chunk, zstd_fallback, decode_chunk, decoded_chunk_part,  # noqa: E402
                       chunk_coords, chunk_slices, read_dataset)
+from outcome import finish, data_missing  # noqa: E402
 DATA = os.path.join(HERE, "data", "synth")
 LIB = os.path.join(ROOT, "build", "libslabitz.so")
 KDIR = os.environ.get("SLABITZ_KERNEL_DIR", os.path.join(ROOT, "build"))
@@ -244,24 +245,23 @@ def main():
     lib = load()
     CTX = Ctx(lib)
     failures = []
+    not_run = 0
     total = subset(lib, failures)
-    if SYNTH:
+    if SYNTH and os.path.isdir(SYNTH):
         total += full(lib, failures)
-    elif os.environ.get("SLABITZ_REQUIRE_DATA") == "1":  # T02
-        failures.append("data required but SLABITZ_SYNTH is not set: the full set was not run")
     else:
-        print("SLABITZ_SYNTH not set: the full set was not run")
+        not_run += data_missing("synthetic data", os.environ.get("SLABITZ_SYNTH") or None)
     CTX.reset()
     print("\ncompared bytes: %d" % total)
-    if total == 0:
+    if total == 0 and not failures:
         failures.append("compared zero bytes")
     if failures:
         print("FAILURES:")
         for f in failures:
             print("  " + f)
-        return 1
-    print("all decodes passed")
-    return 0
+    else:
+        print("all decodes passed")
+    finish(total, len(failures), not_run, "synthetic data missing", unit="bytes")
 
 
 if __name__ == "__main__":

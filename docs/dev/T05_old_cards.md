@@ -30,7 +30,7 @@ kernel edits. sm_50 has never been run.
   to `SBZ_KERNELS_ID` in the sources. On the TITAN Black with it,
   `tests/run_chain_stage2.py` passed 6/6 and `tests/run_pac_fixtures.py`
   passed 5/5 (sync, async, CPU). This is not the full step 3 below:
-  `build/kernels`, `check_bshuf.py` and the suite were not run.
+  `build/kernels`, `tests/check_bshuf.py` and the suite were not run.
 - **Fermi is not supported.** sm_20 (crunch's Quadro 600) is the
   documented floor failure: the library must fail there cleanly with
   `SBZ_ERR_KERNEL` ("no kernel image").
@@ -50,7 +50,7 @@ kernel edits. sm_50 has never been run.
    - `. $SLABITZ_DEV_ROOT/env.sh && cd $SLABITZ_DEV_ROOT/wt/t05-old-cards &&
      PYTHON=python3 bash tests/run_suite_kernel_dir.sh $PWD/build/kernels`
      (the root is on GPFS, which crunch mounts);
-   - `check_bshuf.py --kernels build/sm_35`;
+   - `tests/check_bshuf.py --kernels build/sm_35`;
    - `run_pac_fixtures.py` with each of the two kernel directories.
 4. sm_61 (1050 Ti) and sm_50 (960M): the suite with `build/kernels`;
    `run_pac_fixtures.py`; `bench/gate.py` (to make a baseline for that

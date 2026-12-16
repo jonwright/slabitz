@@ -17,6 +17,7 @@ each launch.
 
     python3 tests/kparams.py --self-test
     python3 tests/kparams.py --cubin ExecuteSequences    (prints exec/exec.cubin)
+    python3 tests/kparams.py --file ExecuteSequences     (kernel_file(): the path to load)
 
 Parses the header with a regex; needs no compiler. Importable from any cwd.
 """
@@ -77,6 +78,18 @@ def info(kernel):
     t = _load()[1]
     assert kernel in t, "unknown kernel %r (known: %s)" % (kernel, ", ".join(sorted(t)))
     return dict(t[kernel])
+
+
+def kernel_file(kernel, kdir=None):
+    """The file to load for `kernel` from a kernel directory: `kdir`, else
+    $SLABITZ_KERNEL_DIR, else build/. A per-arch directory holds <name>.cubin, a portable
+    set (build/kernels, tests/run_suite_kernel_dir.sh) <name>.fatbin (T30)."""
+    kdir = kdir or os.environ.get("SLABITZ_KERNEL_DIR") or os.path.join(ROOT, "build")
+    path = os.path.join(kdir, info(kernel)["cubin"])
+    fat = os.path.splitext(path)[0] + ".fatbin"
+    if not os.path.exists(path) and os.path.exists(fat):
+        return fat
+    return path
 
 
 def _is_buf(a):
@@ -146,6 +159,9 @@ if __name__ == "__main__":
         sys.exit(_self_test())
     if len(sys.argv) == 3 and sys.argv[1] == "--cubin":  # for tests/run_kernel_scripts.sh
         print(info(sys.argv[2])["cubin"])
+        sys.exit(0)
+    if len(sys.argv) == 3 and sys.argv[1] == "--file":  # kernel_file(): the path to load
+        print(kernel_file(sys.argv[2]))
         sys.exit(0)
     for k in kernels():
         i = info(k)

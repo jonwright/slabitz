@@ -4,8 +4,9 @@
 #   PASS     exit 0 and a "compared N ..." line with N > 0
 #   FAIL     anything else (exit code, timeout, or nothing compared)
 #   RETIRED  module docstring starts with "RETIRED (T01):" (not run)
-# Exits nonzero on any FAIL. Each script gets the cubin of its kernel (from
-# tests/kparams.py) under ${SLABITZ_KERNEL_DIR:-build}, and runs under `timeout 300`.
+# Exits nonzero on any FAIL. Each script gets the cubin (or the fatbin of a portable set)
+# of its kernel (tests/kparams.py --file) under ${SLABITZ_KERNEL_DIR:-build}, and runs
+# under `timeout 300`.
 # Logs: ${SBZ_KS_LOG:-build/kernel_scripts}/<script>.log.
 #
 #   bash tests/run_kernel_scripts.sh        (or: sbz test-kernels)
@@ -81,7 +82,7 @@ for entry in $SCRIPTS; do
     fi
     args=()
     if [ "$k" != "-" ]; then
-        c="$KDIR/$(python3 tests/kparams.py --cubin "$k")" || { echo "FAIL     $name (no cubin path for $k)"; nfail=$((nfail + 1)); continue; }
+        c="$(SLABITZ_KERNEL_DIR="$KDIR" python3 tests/kparams.py --file "$k")" || { echo "FAIL     $name (no cubin path for $k)"; nfail=$((nfail + 1)); continue; }
         args=("$c")
     fi
     t0=$SECONDS

@@ -11,7 +11,8 @@
 #   WS/pixi/cache/      conda package cache
 #   WS/tmp/             TMPDIR for builds and tools
 #   WS/env.sh           source it to put pixi on PATH and point caches/TMPDIR at WS
-#   WS/examples         optional symlink to read-only example HDF5 data
+#   WS/examples         optional symlink to read-only example HDF5 data (--examples);
+#                       env.sh exports SLABITZ_EXAMPLES only when it exists
 # and installs the pixi environment into the checkout's .pixi/.
 #
 # Nothing is written to $HOME or /tmp. Idempotent; safe to rerun.
@@ -103,7 +104,15 @@ export PIXI_HOME="$SLABITZ_WS/pixi"
 export PIXI_CACHE_DIR="$SLABITZ_WS/pixi/cache"
 export RATTLER_CACHE_DIR="$SLABITZ_WS/pixi/cache"
 export TMPDIR="$SLABITZ_WS/tmp"
-export SLABITZ_EXAMPLES="$SLABITZ_WS/examples"
+# Test data (optional; a test that needs data it does not have reports "not run"):
+#   SLABITZ_EXAMPLES  real detector files: the workspace's examples link, made by
+#                     setup_workspace.sh --examples DIR (exported only when it exists)
+#   SLABITZ_SYNTH     synthetic twins of those files (tests/run_synth_decode.py, bench/):
+#                     made from the checkout by `python3 -m tools.synth --out DIR X`
+#                     for X in generate, ext, worst; set it to DIR. Unset: those
+#                     cases are not run.
+#   SLABITZ_REQUIRE_DATA=1 turns every "not run" into a failure.
+if [ -e "$SLABITZ_WS/examples" ]; then export SLABITZ_EXAMPLES="$SLABITZ_WS/examples"; fi
 mkdir -p "$TMPDIR"
 case ":$PATH:" in *":$PIXI_HOME/bin:"*) ;; *) export PATH="$PIXI_HOME/bin:$PATH" ;; esac
 EOF

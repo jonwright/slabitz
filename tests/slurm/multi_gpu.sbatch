@@ -157,13 +157,11 @@ elif [ "$MODE" != "--quick" ]; then
     # `sbz test`, `sbz test-kernels`, `sbz pytest`, with this Python (in the image if any)
     RUN=()
     [ -n "${P9_IMAGE:-}" ] && RUN=(apptainer exec --nv "${binds[@]}" "$P9_IMAGE")
-    for t in run_kernel_id run_host_walk run_features run_compat run_frame_bounds \
-             run_chain_stage01 run_chain_stage2 run_chain_frames run_bshuf_chain \
-             run_bslz4_chain run_zstd_async run_bslz4_device run_bshuf_device run_api \
-             run_unshuffle_slow run_unshuffle_warp run_synth_decode run_pac_fixtures \
-             run_encode_stages run_lz4_encode run_zstd_encode; do
-        (cd "$TREE" && stage "test:$t" timeout 900 "${PY[@]}" "tests/$t.py") || fail=1
-    done
+    # the [test] list of tests/suite.txt (T30: one list); an entry is a script and its arguments
+    while read -r line; do
+        # shellcheck disable=SC2086
+        (cd "$TREE" && stage "test:$(basename ${line%% *} .py)" timeout 900 "${PY[@]}" $line < /dev/null) || fail=1
+    done < <(cd "$TREE" && /usr/bin/python3 tests/suite.py test)
     (cd "$TREE" && stage test-kernels "${RUN[@]}" bash tests/run_kernel_scripts.sh) || fail=1
     (cd "$TREE" && stage pytest timeout 7200 "${PY[@]}" -m pytest -p no:cacheprovider -q tests) || fail=1
 fi

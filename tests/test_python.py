@@ -28,7 +28,8 @@ try:
     from slabitz import _backend_drv as drv  # noqa: E402
 except ImportError:
     drv = None
-from run_bshuf_chain import data_required, find_chunked  # noqa: E402
+from run_bshuf_chain import find_chunked  # noqa: E402
+from outcome import require_data  # noqa: E402
 
 PAC_DIR = os.path.join(ROOT, "data", "pac")
 _DTYPE_BY_ELEM = {1: np.uint8, 2: np.uint16, 4: np.uint32, 8: np.uint64}
@@ -61,7 +62,7 @@ def _read_real_chunks(fname, limit):
     examples = os.environ.get("SLABITZ_EXAMPLES", "")
     path = os.path.join(examples, fname) if examples else ""
     if not path or not os.path.isfile(path):
-        if data_required(path or fname):
+        if require_data():
             pytest.fail("required example file missing: %s" % (path or fname))
         print("skip %s: missing (set SLABITZ_EXAMPLES)" % fname)
         pytest.skip("missing example data %s" % fname)

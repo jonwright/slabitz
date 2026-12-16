@@ -29,6 +29,7 @@ sys.path.insert(0, os.path.join(ROOT, "tools"))
 sys.path.insert(0, os.path.join(ROOT, "tests"))
 from py23 import perf_counter, default_rng, as_bytes, run, from_le  # noqa: E402
 from h5compat import hdf5plugin_decode, read_dataset  # noqa: E402
+from outcome import finish, data_missing  # noqa: E402
 import pac_ref  # noqa: E402
 
 LIB = os.path.join(ROOT, "build", "libslabitz.so")
@@ -151,8 +152,19 @@ def load_sbz():
     return lib
 
 
-def load_pac():
-    pac_path = os.environ.get("PAC_LIB", os.path.join(PAC_ROOT, "build", "libpac.so"))
+def pac_lib():
+    """The libpac.so to use, and whether it exists (Part F1: libpac.so is optional).
+
+    $PAC_LIB wins when it points at a real file; when it is unset (or set to a path
+    that does not exist) the default beside pac-zstd is tried. Returns (path, ok)."""
+    p = os.environ.get("PAC_LIB", "")
+    if p:
+        return p, os.path.isfile(p)
+    default = os.path.join(os.path.dirname(ROOT), "pac-zstd", "build", "libpac.so")
+    return default, os.path.isfile(default)
+
+
+def load_pac(pac_path):
     return pac_ref._load_pac(pac_path)
 
 
@@ -183,13 +195,13 @@ def write_pacc_corpus(path, records):
 
 
 def load_matrix_cases():
+    """(cases, not_run_delta). The matrix dataset cases, or ([], 1) when SLABITZ_EXAMPLES
+    is missing (reported through outcome.data_missing)."""
     ex = os.environ.get("SLABITZ_EXAMPLES", "")
     needed = ["mask.h5", "silicon_u16_zstd2_256k.h5", "ceo2_u32_zstd2_256k.h5", "thaumatin_9_1_000001.h5"]
     if not (ex and all(os.path.isfile(os.path.join(ex, fn)) for fn in needed)):
-        if os.environ.get("SLABITZ_REQUIRE_DATA") in ("1", "true", "TRUE", "yes"):
-            raise RuntimeError("SLABITZ_EXAMPLES missing required files (%s)" % ex)
         print("matrix: not run (SLABITZ_EXAMPLES unset or incomplete)")
-        return []
+        return [], data_missing("real data", ex or None)
     with h5py.File(os.path.join(ex, "mask.h5"), "r") as f:
         mask4m = f["mask"][:].astype(bool)
     datasets = {}
@@ -207,7 +219,7 @@ def load_matrix_cases():
                 a = raw.astype(dt, copy=True)
                 a[m] = 0 if mode == "mask0" else np.iinfo(dt).max
                 out.append(("%s_%s_%s" % (name, np.dtype(dt).name, mode), a))
-    return out
+    return out, 0
 
 
 def gpu_encode_batch(lib, ctx, cu, frames, elem_size, block_bytes, cap_override=None):
@@ -277,8 +289,14 @@ def gpu_decode_verify(lib, ctx, cu, chunks, expected_frames, elem_size, block_by
 
 def run_tests(fast=False):
     lib = load_sbz()
-    pac = load_pac()
-    enc = pac.pac_create(PAC_ZSTD)
+    pac_path, pac_ok = pac_lib()
+    not_run = 0
+    pac = enc = None
+    if pac_ok:
+        pac = load_pac(pac_path)
+        enc = pac.pac_create(PAC_ZSTD)
+    else:
+        not_run += data_missing("libpac.so", pac_path)
 
     err = ct.create_string_buffer(512)
     cu = PrimaryCuda()  # first: sbz_ctx_create uses its context
@@ -287,7 +305,8 @@ def run_tests(fast=False):
 
     try:
         cases = []
-        matrix = load_matrix_cases()
+        matrix, matrix_not_run = load_matrix_cases()
+        not_run += matrix_not_run
         if fast:
             matrix = matrix[:2]
         for label, arr in matrix:
@@ -335,7 +354,7 @@ def run_tests(fast=False):
         matrix_gpu_total = 0
         matrix_pac_total = 0
 
-        if matrix:
+        if matrix and pac_ok:
             print("%-32s %10s %10s %8s" % ("Matrix Case", "GPU (B)", "pac (B)", "Ratio"))
 
         for label, arr, blk, is_matrix in cases:
@@ -356,15 +375,16 @@ def run_tests(fast=False):
             got_h5 = decode_hdf5plugin(ch, arr.shape, arr.dtype)
             assert np.array_equal(got_h5, arr), "%s: hdf5plugin mismatch" % label
 
-            # 3. pac comparison
-            pac_ch = pac_compress(pac, enc, arr, blk, lib)
-            if is_matrix:
-                ratio = (len(ch) - len(pac_ch)) / float(len(pac_ch)) * 100.0
-                print("%-32s %10d %10d %+7.2f%%" % (label, len(ch), len(pac_ch), ratio))
-                matrix_gpu_total += len(ch)
-                matrix_pac_total += len(pac_ch)
-                if not fast:
-                    assert len(ch) <= len(pac_ch) * 1.10, "%s exceeded +10%% ratio target (%+.2f%%)" % (label, ratio)
+            # 3. pac comparison (not run when libpac.so is missing, Part F1)
+            if pac_ok:
+                pac_ch = pac_compress(pac, enc, arr, blk, lib)
+                if is_matrix:
+                    ratio = (len(ch) - len(pac_ch)) / float(len(pac_ch)) * 100.0
+                    print("%-32s %10d %10d %+7.2f%%" % (label, len(ch), len(pac_ch), ratio))
+                    matrix_gpu_total += len(ch)
+                    matrix_pac_total += len(pac_ch)
+                    if not fast:
+                        assert len(ch) <= len(pac_ch) * 1.10, "%s exceeded +10%% ratio target (%+.2f%%)" % (label, ratio)
 
             raw_bytes = np.ascontiguousarray(arr).tobytes()
             corpus_records.append((label, elem, blk, raw_bytes, ch))
@@ -507,7 +527,7 @@ def run_tests(fast=False):
                     res = run([tool, cpath], capture=True, text=True)
                     assert res.returncode == 0, "%s failed:\n%s\n%s" % (tool, res.stdout, res.stderr)
                     ran_validators.append(vname)
-                elif not skip_ext:
+                elif not skip_ext and pac_ok:
                     raise RuntimeError("external validator missing: %s (set SLABITZ_SKIP_EXTERNAL=1 to skip)" % tool)
                 else:
                     print("%s: not run (missing %s)" % (vname, tool))
@@ -553,14 +573,19 @@ def run_tests(fast=False):
         assert total_chunks > 0 and total_gpu_bytes > 0
         checks = ran_validators + ["hdf5plugin", "slabitz RT", "overflow", "zero-alloc"]
         print("T19 PASS: %d chunks, %d compressed bytes compared (%s)" % (total_chunks, total_gpu_bytes, ", ".join(checks)))
+        finish(total_chunks, 0, not_run, "libpac.so missing", unit="chunks")
     finally:
-        pac.pac_free(enc)
+        if enc is not None:
+            pac.pac_free(enc)
         lib.sbz_ctx_destroy(ctx)
 
 
 def run_bench():
     lib = load_sbz()
-    pac = load_pac()
+    pac_path, pac_ok = pac_lib()
+    if not pac_ok:
+        finish(0, 0, data_missing("libpac.so", pac_path), "libpac.so missing", unit="cases")
+    pac = load_pac(pac_path)
     err = ct.create_string_buffer(512)
     cu = PrimaryCuda()  # first: sbz_ctx_create uses its context
     ctx = lib.sbz_ctx_create(0, KDIR.encode(), err, len(err))
