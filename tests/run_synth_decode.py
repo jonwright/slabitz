@@ -33,7 +33,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 from py23 import run, as_bytes  # noqa: E402
-from h5compat import read_chunk  # noqa: E402
+from h5compat import (read_chunk, h5_zstd_ok, decode_chunk, decoded_chunk_part,  # noqa: E402
+                      chunk_coords, chunk_slices, read_dataset)
 DATA = os.path.join(HERE, "data", "synth")
 LIB = os.path.join(ROOT, "build", "libslabitz.so")
 KDIR = os.environ.get("SLABITZ_KERNEL_DIR", os.path.join(ROOT, "build"))
@@ -102,11 +103,13 @@ def codec_of(ds):
 def chunks_of(ds):
     """(raw chunk bytes, expected decoded bytes) for every chunk of a dataset."""
     out = []
-    for k in range(ds.id.get_num_chunks()):
-        info = ds.id.get_chunk_info(k)
-        raw = read_chunk(ds.id, info.chunk_offset)
-        sel = tuple(slice(o, min(o + c, s)) for o, c, s in zip(info.chunk_offset, ds.chunks, ds.shape))
-        out.append((as_bytes(raw), np.ascontiguousarray(ds[sel]).tobytes()))
+    for off in chunk_coords(ds):
+        raw = read_chunk(ds.id, off)
+        if h5_zstd_ok():
+            want = ds[chunk_slices(ds, off)]
+        else:  # T29b: Python 2 (no hdf5plugin-zstd): the CPU reference decoder
+            want = decoded_chunk_part(ds, off, decode_chunk(raw, ds.dtype))
+        out.append((as_bytes(raw), np.ascontiguousarray(want).tobytes()))
     return out
 
 
@@ -139,7 +142,7 @@ def check_h5(lib, path, expect, failures):
     with h5py.File(path, "r") as f:
         for name in f:
             ds = f[name]
-            ref = hashlib.sha256(np.ascontiguousarray(ds[()]).tobytes()).hexdigest()
+            ref = hashlib.sha256(np.ascontiguousarray(read_dataset(ds)).tobytes()).hexdigest()
             if expect:
                 e = expect.get("datasets", {}).get(name) if "datasets" in expect else expect.get("raw_sha256")
                 if e and e != ref:

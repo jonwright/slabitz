@@ -24,8 +24,8 @@ import sys
 
 
 __all__ = ["NOT_RUN", "ZSTD_REASON", "bitshuffle_filter", "h5_zstd_ok", "not_run_allowed",
-           "chunk_coords", "read_chunk", "decode_chunk", "bshuf_zstd_chunks", "fixture_dir",
-           "recording", "finish"]
+           "chunk_coords", "read_chunk", "write_chunk", "decode_chunk", "bshuf_zstd_chunks", "fixture_dir",
+           "recording", "read_dataset", "chunk_slices", "decoded_chunk_part", "finish"]
 
 NOT_RUN = 3          # exit code: nothing compared, some cases not run (Python 2 only)
 ZSTD_REASON = "hdf5plugin-zstd: this hdf5plugin has no bitshuffle-zstd"
@@ -115,6 +115,8 @@ def _hdf5_lib():
             lib.H5Dget_chunk_storage_size.argtypes = [ctypes.c_int64, u64p, u64p]
             lib.H5Dread_chunk.argtypes = [ctypes.c_int64, ctypes.c_int64, u64p,
                                           ctypes.POINTER(ctypes.c_uint32), ctypes.c_char_p]
+            lib.H5Dwrite_chunk.argtypes = [ctypes.c_int64, ctypes.c_int64, ctypes.c_uint32,
+                                           u64p, ctypes.c_size_t, ctypes.c_char_p]
             _hdf5.append((ctypes, lib))
             break
         else:
@@ -147,6 +149,26 @@ def read_chunk(dsid, offsets):
         if lib.H5Dread_chunk(dsid.id, 0, off, ctypes.byref(mask), buf) < 0:  # 0: H5P_DEFAULT
             raise IOError("read_chunk: H5Dread_chunk failed at %r" % (tuple(offsets),))
     return buf.raw
+
+
+def write_chunk(dsid, offsets, data, filter_mask=0):
+    """ds.id.write_direct_chunk(offsets, data, filter_mask) on any h5py. On Python 2,
+    h5py 2.10's write_direct_chunk stores nothing (HDF5 then has no chunk at `offsets`),
+    so this calls H5Dwrite_chunk in h5py's libhdf5 through ctypes, under h5py's lock.
+    With HDF5 1.10.4 (the 2.7 image) a chunk written so into an unfiltered dataset cannot
+    be read back (checked 2026-12-16); the tests write only filtered chunks."""
+    if not hasattr(dsid, "write_direct_chunk"):    # a Dataset
+        dsid = dsid.id
+    data = data if isinstance(data, bytes) else bytes(bytearray(data))
+    if sys.version_info[0] >= 3:
+        dsid.write_direct_chunk(tuple(offsets), data, filter_mask)
+        return
+    from h5py._objects import phil
+    ctypes, lib = _hdf5_lib()
+    off = (ctypes.c_uint64 * len(offsets))(*offsets)
+    with phil:
+        if lib.H5Dwrite_chunk(dsid.id, 0, filter_mask, off, len(data), data) < 0:
+            raise IOError("write_chunk: H5Dwrite_chunk failed at %r" % (tuple(offsets),))
 
 
 # ------------------------------------------------------------------ decode_chunk
@@ -207,6 +229,36 @@ def decode_chunk(chunk, dtype):
         if bslz4_to_sparse is not None and hasattr(bslz4_to_sparse, "decompress"):
             return bslz4_to_sparse.decompress([chunk], np.dtype(dtype)).tobytes()
     return _decode_chunk_py(chunk, dtype)
+
+
+def read_dataset(ds):
+    """ds[()], or where hdf5plugin cannot decode it (bitshuffle-zstd on Python 2) the same
+    array assembled from decode_chunk of every chunk."""
+    if h5_zstd_ok() or 32008 not in _filter_ids(ds):
+        return ds[()]
+    import numpy as np
+    out = np.empty(ds.shape, dtype=ds.dtype)
+    for off in chunk_coords(ds):
+        out[chunk_slices(ds, off)] = decoded_chunk_part(ds, off, decode_chunk(read_chunk(ds, off), ds.dtype))
+    return out
+
+
+def _filter_ids(ds):
+    plist = ds.id.get_create_plist()
+    return [plist.get_filter(i)[0] for i in range(plist.get_nfilters())]
+
+
+def chunk_slices(ds, off):
+    """The part of the dataset the chunk at `off` covers (edge chunks are clipped)."""
+    return tuple(slice(o, min(o + c, s)) for o, c, s in zip(off, ds.chunks, ds.shape))
+
+
+def decoded_chunk_part(ds, off, decoded):
+    """The decoded bytes of a whole (padded) chunk, as the array of the part of the
+    dataset it covers."""
+    import numpy as np
+    a = np.frombuffer(decoded, dtype=ds.dtype).reshape(ds.chunks)
+    return a[tuple(slice(0, s.stop - s.start) for s in chunk_slices(ds, off))]
 
 
 # ------------------------------------------------------------ the py27 fixture
@@ -270,6 +322,11 @@ def bshuf_zstd_chunks(key, data, chunks, nelems=0, clevel=None):
         if tuple(f.attrs["chunks"]) != tuple(chunks) or int(f.attrs["nelems"]) != nelems:
             raise IOError("py27 fixture %s was written for other parameters: rerun "
                           "tests/make_py27_fixtures.py" % key)
+    if data is not None:
+        d = np.asarray(data)
+        if d.shape != a.shape or d.dtype != a.dtype:
+            raise IOError("py27 fixture %s holds %s %s, the test asks for %s %s: rerun "
+                          "tests/make_py27_fixtures.py" % (key, a.shape, a.dtype, d.shape, d.dtype))
     raws, pos = [], 0
     for n in lengths:
         raws.append(blob[pos:pos + int(n)])

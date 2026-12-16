@@ -24,8 +24,8 @@ import sys
 import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-from py23 import run, TimeoutExpired, temp_dir, as_bytes, default_rng  # noqa: E402
-from h5compat import read_chunk, bitshuffle_filter  # noqa: E402
+from py23 import run, TimeoutExpired, as_bytes, default_rng  # noqa: E402
+from h5compat import bshuf_zstd_chunks  # noqa: E402
 
 LIB = os.path.join(ROOT, "build", "libslabitz.so")
 KDIR = os.environ.get("SLABITZ_KERNEL_DIR", os.path.join(ROOT, "build"))  # e.g. build/sm_35
@@ -69,9 +69,8 @@ def walk_chunk(chunk, elem):
 
 
 def make_chunks():
-    """Yields (name, chunk bytes, elem size) from hdf5plugin-written datasets."""
-    import h5py
-    import hdf5plugin  # noqa: F401  (registers the filters)
+    """Yields (name, chunk bytes, elem size) from hdf5plugin-written datasets (on Python 2
+    from the py27 fixture: tests/h5compat.py bshuf_zstd_chunks)."""
     import numpy as np
 
     rng = default_rng(7)
@@ -82,18 +81,16 @@ def make_chunks():
         ("u8-248k-odd", np.uint8, 600011, 248 * 1024),  # last block S%B%32 != 0
         ("u32-248k", np.uint32, 150000, 248 * 1024 // 4),
     ]
-    with temp_dir(dir=os.path.join(ROOT, "build")) as td:
-        fn = os.path.join(td, "c.h5")
-        with h5py.File(fn, "w") as f:
-            for name, dt, n, nel in specs:
-                # detector-like: mostly small counts, some structure
-                a = (rng.poisson(3, n) + (np.arange(n) % 97 == 0) * 500).astype(dt)
-                f.create_dataset(name, data=a, chunks=(n,),
-                                 **bitshuffle_filter(nel, "zstd"))
-        with h5py.File(fn, "r") as f:
-            for name, dt, n, nel in specs:
-                chunk = read_chunk(f[name].id, (0,))
-                yield name, as_bytes(chunk), np.dtype(dt).itemsize
+    for name, dt, n, nel in specs:
+        # detector-like: mostly small counts, some structure
+        a = (rng.poisson(3, n) + (np.arange(n) % 97 == 0) * 500).astype(dt)
+        (chunk,), _ = bshuf_zstd_chunks("run_chain_frames/" + name, a, (n,), nel)
+        yield name, as_bytes(chunk), np.dtype(dt).itemsize
+
+
+def py27_fixtures():
+    """tests/make_py27_fixtures.py"""
+    list(make_chunks())
 
 
 def read_buf(lib, dc, name):

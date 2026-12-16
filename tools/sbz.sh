@@ -21,7 +21,9 @@
 #   SBZ_PYTHON="singularity exec --nv $SLABITZ_DEV_ROOT/shared/py27/slabitz-py27.sif python2.7" sbz test
 # (with SLABITZ_LIBZSTD / SLABITZ_LIBLZ4 set to the environment's libzstd.so.1 / liblz4.so.1).
 # `sbz test` runs every script and prints passed / failed / not run; a script exits 3
-# ("not run") only under Python 2, for cases the 2.7 image cannot run (T29b).
+# ("not run") only under Python 2, for cases the 2.7 image cannot run (T29b). Under a
+# Python 2 SBZ_PYTHON, `sbz test` and `sbz pytest` first write the bitshuffle-zstd inputs
+# with python3 (tests/make_py27_fixtures.py, build/py27_fixtures/).
 #
 # Root mode: SLABITZ_DEV_ROOT is set and the shared environment is active
 # (. $SLABITZ_DEV_ROOT/env.sh). Kernel sets are cached in
@@ -253,6 +255,12 @@ run_t() {  # run_t <script> [args]: one test under timeout, named in the output
     timeout "${SBZ_TEST_TIMEOUT:-900}" ${SBZ_PYTHON:-python3} "$@"
 }
 
+py27_fixtures() {  # T29b: under a Python 2 SBZ_PYTHON, write the zstd inputs with Python 3 first
+    [ -n "${SBZ_PYTHON:-}" ] || return 0
+    ${SBZ_PYTHON} -c 'import sys; sys.exit(sys.version_info[0] != 2)' 2>/dev/null || return 0
+    python3 tests/make_py27_fixtures.py
+}
+
 T_PASSED=() T_FAILED=() T_NOTRUN=()
 run_each() {  # run_each <script> [args]: run_t, record the result, never stop the run (T29b)
     local rc=0
@@ -286,6 +294,7 @@ cmd_lint() {  # T29: the py2/py3 subset (AGENTS.md); a 2.7 check that cannot run
 
 cmd_test() {  # every script runs; exit 3 is NOT RUN (Python 2 only, see tests/h5compat.py)
     cmd_build "$@"
+    py27_fixtures
     run_each tests/run_kernel_id.py
     run_each tests/run_host_walk.py
     run_each tests/run_features.py
@@ -351,7 +360,7 @@ case "$sub" in
     build-fatbins) cmd_build_fatbins ;;
     test) cmd_test "$@" ;;
     test-kernels) cmd_build; bash tests/run_kernel_scripts.sh ;;  # T01; not part of `test` (slower)
-    pytest) require_env; cmd_build; timeout "${SBZ_TEST_TIMEOUT:-3600}" ${SBZ_PYTHON:-python3} -m pytest tests "$@" ;;
+    pytest) require_env; cmd_build; py27_fixtures; timeout "${SBZ_TEST_TIMEOUT:-3600}" ${SBZ_PYTHON:-python3} -m pytest tests "$@" ;;
     lint) cmd_lint "$@" ;;
     wheel) cmd_build "$@"; cmd_build_fatbins; python3 "$REPO/tools/build_wheel.py" ;;
     gate) optional gate bench/gate.py "$@" ;;

@@ -50,6 +50,18 @@ def bshuf_call(lib, dc, raws, e, async_=False):
     return lib.sbz_dctx_bshuf_decompress(dc, src, len(src), spans, len(raws), e), None
 
 
+def inputs_h5(td=None):
+    """The small and big bitshuffle-zstd inputs (on Python 2 from the py27 fixture)."""
+    small = make_h5([("s%d" % i, "uint16", 200000, 0, 0, 101 + i) for i in range(3)], td,
+                    key="run_zstd_async")
+    big = make_h5([("b%d" % i, "uint16", 2000000, 0, 0, 201 + i) for i in range(4)], td,
+                  key="run_zstd_async")
+    return small, big
+
+
+py27_fixtures = inputs_h5   # tests/make_py27_fixtures.py
+
+
 def main():
     import numpy as np
     from zstd_compat import zstd
@@ -68,10 +80,7 @@ def main():
 
     with temp_dir(dir=os.path.join(ROOT, "build")) as td:
         # small sparse chunks and bigger, denser ones (more literals and sequences)
-        small = make_h5([("s%d" % i, "uint16", 200000, 0, 0, 101 + i) for i in range(3)], td)
-        os.makedirs(os.path.join(td, "b"))
-        big = make_h5([("b%d" % i, "uint16", 2000000, 0, 0, 201 + i) for i in range(4)],
-                      os.path.join(td, "b"))
+        small, big = inputs_h5(td)
 
         def inputs(entries):
             raws = [x[2][0] for x in entries]

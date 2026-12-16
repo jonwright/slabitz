@@ -26,7 +26,7 @@ from lz4_compat import lz4_block  # lz4.block, or its ctypes backport
 import numpy as np
 
 from py23 import perf_counter, as_bytes, default_rng
-from h5compat import bitshuffle_filter
+from h5compat import bitshuffle_filter, write_chunk
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "tools"))
@@ -172,7 +172,7 @@ def decode_chunk_hdf5plugin(chunk_bytes, shape, dtype, block_bytes):
             "d", shape=shape, dtype=dtype, chunks=shape,
             **bitshuffle_filter(block_bytes // e, "lz4")
         )
-        ds.id.write_direct_chunk((0,) * len(shape), chunk_bytes)
+        write_chunk(ds.id, (0,) * len(shape), chunk_bytes)
         return ds[:].view(np.uint8).tobytes()
 
 

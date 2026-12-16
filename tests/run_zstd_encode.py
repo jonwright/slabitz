@@ -28,6 +28,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 sys.path.insert(0, os.path.join(ROOT, "tests"))
 from py23 import perf_counter, default_rng, as_bytes, run  # noqa: E402
+from h5compat import write_chunk, bitshuffle_filter, h5_zstd_ok, decode_chunk  # noqa: E402
 import pac_ref  # noqa: E402
 
 LIB = os.path.join(ROOT, "build", "libslabitz.so")
@@ -166,15 +167,17 @@ def pac_compress(pac, enc, arr, block_bytes, sbz_lib):
 
 
 def decode_hdf5plugin(chunk_bytes, shape, dtype):
+    if not h5_zstd_ok():  # T29b: Python 2 (no hdf5plugin-zstd): the CPU reference decoder
+        return np.frombuffer(decode_chunk(chunk_bytes, dtype), dtype).reshape(shape)
     with tempfile.NamedTemporaryFile(suffix=".h5", delete=False) as tf:
         path = tf.name
     try:
         with h5py.File(path, "w") as f:
             ds = f.create_dataset(
                 "d", shape=shape, dtype=dtype, chunks=shape,
-                **hdf5plugin.Bitshuffle(nelems=0, cname="zstd"))
+                **bitshuffle_filter(0, "zstd"))
 
-            ds.id.write_direct_chunk((0,) * len(shape), chunk_bytes)
+            write_chunk(ds.id, (0,) * len(shape), chunk_bytes)
         with h5py.File(path, "r") as f:
             return f["d"][:]
     finally:

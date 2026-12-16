@@ -35,6 +35,7 @@ ROOT = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 sys.path.insert(0, HERE)
 from py23 import run  # noqa: E402
+from h5compat import write_chunk, bitshuffle_filter, h5_zstd_ok, decode_chunk  # noqa: E402
 LIB = os.path.join(ROOT, "build", "libslabitz.so")
 KDIR = os.environ.get("SLABITZ_KERNEL_DIR", os.path.join(ROOT, "build"))
 DATA = os.path.join(ROOT, "data", "pac")
@@ -111,10 +112,12 @@ def cpu_decode_frame(chunk, case, decoded_bytes):
     dt = {1: np.uint8, 2: np.uint16, 4: np.uint32, 8: np.uint64}[e]
     nelems = case["block_bytes"] // e
     nel = decoded_bytes // e
+    if case["codec"] == "zstd" and not h5_zstd_ok():  # T29b: Python 2: the CPU reference decoder
+        return decode_chunk(chunk, dt)
     with h5py.File("cpu_decode.h5", "w", driver="core", backing_store=False) as f:
         ds = f.create_dataset("d", shape=(nel,), dtype=dt, chunks=(nel,),
-                              **hdf5plugin.Bitshuffle(nelems=nelems, cname=case["codec"], clevel=2))
-        ds.id.write_direct_chunk((0,), chunk)
+                              **bitshuffle_filter(nelems, case["codec"], 2))
+        write_chunk(ds.id, (0,), chunk)
         b = np.ascontiguousarray(ds[()]).tobytes()
     return b
 

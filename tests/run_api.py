@@ -29,7 +29,7 @@ import time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "tests"))
 from py23 import perf_counter, run, as_bytes, default_rng  # noqa: E402
-from h5compat import read_chunk  # noqa: E402
+from h5compat import read_chunk, h5_zstd_ok, decode_chunk, decoded_chunk_part  # noqa: E402
 from run_bshuf_chain import (LIB, KDIR, find_chunked, data_required)  # noqa: E402
 
 SBZ_OK = 0
@@ -169,7 +169,10 @@ def read_h5_frames(path, max_frames=16):
             idx = (i,) + (0,) * (ds.ndim - 1)
             raw = read_chunk(ds.id, idx)
             raws.append(raw)
-            wants.append(ds[i].tobytes())
+            if h5_zstd_ok():
+                wants.append(ds[i].tobytes())
+            else:  # T29b: Python 2 (no hdf5plugin-zstd): the CPU reference decoder
+                wants.append(decoded_chunk_part(ds, idx, decode_chunk(raw, ds.dtype)).tobytes())
     return raws, wants, elem_size
 
 

@@ -271,6 +271,25 @@ def test_bshuf_zstd_fixture_roundtrip():
     print("bshuf_zstd_chunks: recorded, replayed, %d chunks compared" % len(raws))
 
 
+def test_write_chunk():
+    """write_chunk then read_chunk and h5py's own read of LZ4 chunks, on any Python
+    (h5py 2.10's write_direct_chunk stores nothing on 2.7)."""
+    import h5py
+    a = (np.arange(3000) % 300).astype(np.uint16)
+    with h5py.File("wc.h5", "w", driver="core", backing_store=False) as f:
+        src = f.create_dataset("src", data=a, chunks=(3000,), **h5compat.bitshuffle_filter(0, "lz4"))
+        lz4 = h5compat.read_chunk(src, (0,))
+        ds = f.create_dataset("d", shape=(2, 3000), dtype=np.uint16, chunks=(1, 3000),
+                              **h5compat.bitshuffle_filter(0, "lz4"))
+        h5compat.write_chunk(ds, (1, 0), lz4)
+        h5compat.write_chunk(ds.id, (0, 0), lz4)
+        assert h5compat.read_chunk(ds, (1, 0)) == lz4
+        assert ds[1].tobytes() == a.tobytes() and ds[0].tobytes() == a.tobytes()
+        h5compat.write_chunk(ds, (0, 0), bytearray(lz4))       # any bytes-like
+        assert ds[0].tobytes() == a.tobytes()
+    print("write_chunk: %d bytes compared" % (3 * a.nbytes))
+
+
 def test_bitshuffle_filter():
     kw = h5compat.bitshuffle_filter(0, "lz4")
     assert kw["compression"] == 32008, kw
@@ -294,5 +313,6 @@ if __name__ == "__main__":
     test_read_chunk_fixture()
     test_decode_chunk_vs_hdf5plugin()
     test_bshuf_zstd_fixture_roundtrip()
+    test_write_chunk()
     test_bitshuffle_filter()
     print("PASS")

@@ -32,9 +32,28 @@ import tempfile
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "tests"))
 from py23 import temp_dir, as_bytes  # noqa: E402
-from h5compat import read_chunk  # noqa: E402
+from h5compat import read_chunk, h5_zstd_ok, decode_chunk  # noqa: E402
 from run_bshuf_chain import (load, read_buf, make_h5, Span, KDIR, find_chunked,  # noqa: E402
                              SBZ_ERR_CORRUPT, data_required)
+
+
+CASES = [("u16 8k tails", "uint16", 300003, 0),
+         ("u32 248k", "uint32", 150000, 248 * 1024 // 4),
+         ("u64 8k tails", "uint64", 50005, 0),
+         ("u8 8k", "uint8", 400000, 0)]
+
+
+def case_h5(k, td=None):
+    """The 5 bitshuffle-zstd chunks of CASES[k] (Python 2: from the py27 fixture)."""
+    name, dt, n, nel = CASES[k]
+    return make_h5([("%s-%d" % (name.replace(" ", "_"), i), dt, n, nel, 0, 300 + 7 * k + i)
+                    for i in range(5)], td, key="run_bshuf_device")
+
+
+def py27_fixtures():
+    """tests/make_py27_fixtures.py"""
+    for k in range(len(CASES)):
+        case_h5(k)
 
 
 class Geom(ct.Structure):
@@ -126,15 +145,8 @@ def main():
         print("%s %s: %s" % ("ok  " if ok else "FAIL", name, detail))
 
     with temp_dir(dir=os.path.join(ROOT, "build")) as td:
-        cases = [("u16 8k tails", "uint16", 300003, 0),
-                 ("u32 248k", "uint32", 150000, 248 * 1024 // 4),
-                 ("u64 8k tails", "uint64", 50005, 0),
-                 ("u8 8k", "uint8", 400000, 0)]
-        for k, (name, dt, n, nel) in enumerate(cases):
-            sub = os.path.join(td, "c%d" % k)
-            os.makedirs(sub)
-            ent = make_h5([("%s-%d" % (name.replace(" ", "_"), i), dt, n, nel, 0, 300 + 7 * k + i)
-                           for i in range(5)], sub)
+        for k, (name, dt, n, nel) in enumerate(CASES):
+            ent = case_h5(k, td)
             raws = [x[2][0] for x in ent]
             want = b"".join(x[3] for x in ent)
             e = np.dtype(dt).itemsize
@@ -230,7 +242,10 @@ def main():
         with h5py.File(path, "r") as f:
             ds = find_chunked(f)
             raws = [as_bytes(read_chunk(ds.id, (i, 0, 0))) for i in range(16)]
-            want = ds[:16].tobytes()
+            if h5_zstd_ok():
+                want = ds[:16].tobytes()
+            else:  # T29b: Python 2 (no hdf5plugin-zstd): the CPU reference decoder
+                want = b"".join(decode_chunk(r, ds.dtype) for r in raws)
             e = ds.dtype.itemsize
             fb = ds.shape[1] * ds.shape[2] * e
         block = struct.unpack(">I", raws[0][8:12])[0]

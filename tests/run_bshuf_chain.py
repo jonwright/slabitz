@@ -30,7 +30,7 @@ import time
 import math
 
 from py23 import run, TimeoutExpired, temp_dir, monotonic, as_bytes, default_rng
-from h5compat import read_chunk, bitshuffle_filter
+from h5compat import read_chunk, bshuf_zstd_chunks, h5_zstd_ok, decode_chunk
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LIB = os.path.join(ROOT, "build", "libslabitz.so")
@@ -89,31 +89,29 @@ def decode(lib, dc, raw_chunks, elem_size):
     return rc
 
 
-def make_h5(specs, dirpath):
-    """Write the given specs into one h5; yield (name, dtype, raw_chunks, ref) per spec."""
-    import h5py
-    import hdf5plugin
+def make_h5(specs, dirpath, key="run_bshuf_chain"):
+    """Bitshuffle-zstd datasets of the given specs (hdf5plugin-written; on Python 2 from
+    the Python 3 fixture, tests/h5compat.py bshuf_zstd_chunks); return per spec
+    (name, dtype, raw_chunks, ref, chunk elements, n). `dirpath` is unused (kept for the
+    callers); `key` names the fixture entries."""
     import numpy as np
-    fn = os.path.join(dirpath, "c.h5")
-    with h5py.File(fn, "w") as f:
-        for name, dt, n, nel, ces, seed in specs:
-            rng = default_rng(seed)
-            a = (rng.poisson(3, n) + (np.arange(n) % 97 == 0) * 500).astype(dt)
-            chunk = (ces,) if ces else (n,)
-            f.create_dataset(name, data=a, chunks=chunk,
-                             **bitshuffle_filter(nel, "zstd"))
     out = []
-    with h5py.File(fn, "r") as f:
-        for name, dt, n, nel, ces, seed in specs:
-            ds = f[name]
-            csz = ces or n
-            nch = int(math.ceil(n / csz))
-            raw = []
-            for i in range(nch):
-                chunk = read_chunk(ds.id, (i,))
-                raw.append(as_bytes(chunk))
-            out.append((name, dt, raw, ds[()].tobytes(), csz, n))
+    for name, dt, n, nel, ces, seed in specs:
+        rng = default_rng(seed)
+        a = (rng.poisson(3, n) + (np.arange(n) % 97 == 0) * 500).astype(dt)
+        csz = ces or n
+        raw, ref = bshuf_zstd_chunks("%s/%s" % (key, name), a, (csz,), nel)
+        assert len(raw) == int(math.ceil(n / csz))
+        out.append((name, dt, raw, ref.tobytes(), csz, n))
     return out
+
+
+def py27_fixtures():
+    """Every bitshuffle-zstd input of this script (tests/make_py27_fixtures.py)."""
+    make_h5([s for s in SPECS], None)
+    _, specs, dtype, seed = MULTI
+    make_h5([("%s-%d" % (MULTI[0], i), dtype, s, nel, 0, seed + i)
+             for i, (s, nel) in enumerate(specs[0])], None)
 
 
 SPECS = [
@@ -354,7 +352,10 @@ def run_h5(path, frames):
         if nout == 0:
             print("FAIL h5 %s: zero bytes compared" % path)
             return 1
-        want = ds[0:nframes].reshape(-1).tobytes()[:nout]
+        if h5_zstd_ok():
+            want = ds[0:nframes].reshape(-1).tobytes()[:nout]
+        else:  # T29b: Python 2 (no hdf5plugin-zstd): the CPU reference decoder
+            want = b"".join(decode_chunk(r, ds.dtype) for r in raw)[:nout]
 
         lib = load()
         err = ct.create_string_buffer(512)
