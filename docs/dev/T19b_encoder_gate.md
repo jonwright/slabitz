@@ -1,6 +1,6 @@
 # T19b: Encoder cells in the gate, and the gate's node and noise problems
 
-Status: todo
+Status: done (report: reports/T19b.md)
 Executor: Claude (the investigation in Parts B and C, and the review); the worker may
 write the encode cells in Part A from this file
 Depends on: T32 (order in `README.md`); before T33 and T34, which change the encoder
