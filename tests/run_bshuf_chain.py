@@ -410,7 +410,7 @@ def recompress_chunk(chunk, e, how):
         fr = zstd.compress(content, options={P.compression_level: 3,
                                              P.content_size_flag: 0 if drop else 1})
         if drop:
-            assert fr[4] & 0xE0 == 0, "frame %d still has a content size" % i
+            assert bytearray(fr)[4] & 0xE0 == 0, "frame %d still has a content size" % i
         out.append(struct.pack(">I", len(fr)) + fr)
     out.append(chunk[pos:])
     return b"".join(out), nframes

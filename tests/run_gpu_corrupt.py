@@ -191,7 +191,7 @@ def frame_spans(buf):
         if magic != ZSTD_MAGIC:
             raise ValueError("bad magic at %d" % pos)
         orig = pos
-        desc = buf[pos + 4]
+        desc = bytearray(buf[pos + 4:pos + 5])[0]  # an int on Python 2 too
         single = bool(desc & 0x20)
         cab = 5
         if not single:
