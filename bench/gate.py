@@ -50,7 +50,7 @@ ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(ROOT, "tests"))
 import pac_matrix as pm  # noqa: E402
-from py23 import perf_counter, makedirs  # noqa: E402
+from py23 import perf_counter, makedirs, median  # noqa: E402
 from h5compat import read_chunk  # noqa: E402
 from sbzlib import load, Span, Geom  # noqa: E402
 from paths import examples as paths_examples, pac_lib as paths_pac_lib, synth as paths_synth  # noqa: E402
@@ -85,6 +85,11 @@ SIZE_SMALLER = 0.999      # ... more than 0.1% below: listed (refresh the baseli
 # differ by 5-16% in many cells (frcrg-gpu5l40s-01 vs gpbm18-34), so the wall check uses the
 # kernel limit instead of WALL_SLOWER, and "faster" is not reported
 CROSS_NODE_WALL_SLOWER = 1.20
+# Host memory (T19b): the hpc7 L40S nodes copy 21.8-22.0 GB/s on one thread, except
+# gpu5l40s-04 at 16.5-16.7, where the cells whose host walk is most of the call ran x1.38. A run
+# whose host copy is below this share of the baseline's is not comparable (as another CPU model)
+HOST_COPY_SLOWER = 0.85
+HOST_COPY_BYTES = 256 << 20
 # A cell over a limit is measured again (--compare); it fails only if the re-run is also over
 RERUN_SLOW = True
 # ---- measurement ----
@@ -1074,7 +1079,8 @@ def header(cuda, args):
         commit_dirty=bool(git("status", "--porcelain", "--untracked-files=no", root=LIB_ROOT)),
         harness_commit=git("rev-parse", "HEAD"), lib=os.path.realpath(LIB),
         kernels_id=kernels_id(), kernel_dir=os.path.realpath(KDIR),
-        host=socket.gethostname(), cpu=cpu_model(), slurm_node=os.environ.get("SLURMD_NODENAME", ""),
+        host=socket.gethostname(), cpu=cpu_model(), host_copy_gbs=host_copy_gbs(),
+        slurm_node=os.environ.get("SLURMD_NODENAME", ""),
         slurm_job=os.environ.get("SLURM_JOB_ID", ""),
         date=datetime.datetime.now().replace(microsecond=0).isoformat(),
         frames_per_call=args.frames, warmup=WARMUP, warmup_max=WARMUP_MAX, reps=REPS, async_calls=ASYNC_CALLS,
@@ -1095,6 +1101,19 @@ def cpu_model():
     return ""
 
 
+def host_copy_gbs():
+    """One thread's host memcpy bandwidth in GB/s: median of 7 copies of 256 MB (the CPU side
+    of the host walk and of a pageable upload; T19b)."""
+    a = np.ones(HOST_COPY_BYTES, np.uint8)
+    b = np.zeros_like(a)
+    ts = []
+    for _ in range(9):
+        t = perf_counter()
+        np.copyto(b, a)
+        ts.append(perf_counter() - t)
+    return round(HOST_COPY_BYTES / median(ts[2:]) / 1e9, 2)
+
+
 def pac_version():
     p = paths_pac_lib() or ""
     if not p:
@@ -1109,20 +1128,33 @@ def pac_version():
 
 # ------------------------------------------------------------------ compare
 
-def compare(base, now, allow_missing=False, out=sys.stdout, slow=None, any_cpu=False):
+def compare(base, now, allow_missing=False, out=sys.stdout, slow=None, any_host=False):
     """Prints the table; returns the list of failures (strings). Cells that failed only on
     a time limit (wall or kernel) are also appended to `slow` (a list), for a re-run.
-    A baseline from another CPU model is a failure unless any_cpu (T19b: the cells whose
-    host walk is most of the call, stock LZ4 with 8 kB blocks, ran x1.30-1.55 on EPYC 9454
-    nodes against an EPYC 9355 baseline, with the same GPU, PCIe link and kernel times)."""
+    A baseline from another CPU model, or a run whose host memcpy is below HOST_COPY_SLOWER
+    of the baseline's, is a failure unless any_host (T19b: the cells whose host walk is most
+    of the call, stock LZ4 with 8 kB blocks, ran x1.30-1.55 on EPYC 9454 nodes against an
+    EPYC 9355 baseline, and x1.38 on the one EPYC 9454 node with slow host memory, with the
+    same GPU, PCIe link and kernel times)."""
     fails, faster, smaller = [], [], []
     bcpu, ncpu = base.get("cpu"), now.get("cpu")
     if bcpu and ncpu and bcpu != ncpu:
         print("%s: baseline CPU %s, this run's CPU %s: host-bound cells are not comparable "
               "(bench/slurm/gate.sbatch selects the baseline's CPU class)" % (
-                  "NOTE" if any_cpu else "FAIL", bcpu, ncpu), file=out)
-        if not any_cpu:
-            fails.append("cpu: baseline %s, now %s (--any-cpu to compare anyway)" % (bcpu, ncpu))
+                  "NOTE" if any_host else "FAIL", bcpu, ncpu), file=out)
+        if not any_host:
+            fails.append("cpu: baseline %s, now %s (--any-host to compare anyway)" % (bcpu, ncpu))
+    bcopy, ncopy = base.get("host_copy_gbs"), now.get("host_copy_gbs")
+    if bcopy and ncopy and ncopy < HOST_COPY_SLOWER * bcopy:
+        print("%s: host memcpy %.1f GB/s, baseline %.1f: host-bound cells are not comparable "
+              "(a node with slow host memory?)" % ("NOTE" if any_host else "FAIL", ncopy, bcopy),
+              file=out)
+        if not any_host:
+            fails.append("host memcpy: baseline %.1f GB/s, now %.1f (--any-host to compare "
+                         "anyway)" % (bcopy, ncopy))
+    elif bcopy and ncopy and HOST_COPY_SLOWER * ncopy > bcopy:
+        print("NOTE: host memcpy %.1f GB/s, baseline %.1f: host-bound cells may hide a "
+              "regression" % (ncopy, bcopy), file=out)
     bnode = base.get("slurm_node") or base.get("host")
     nnode = now.get("slurm_node") or now.get("host")
     cross = bnode != nnode
@@ -1238,9 +1270,10 @@ def main():
     ap.add_argument("--write-baseline", action="store_true")
     ap.add_argument("--noise", action="store_true", help="run twice, report run-to-run ratios")
     ap.add_argument("--allow-missing", action="store_true")
-    ap.add_argument("--any-cpu", action="store_true",
-                    help="compare with a baseline from another CPU model (not a pass/fail "
-                         "check: host-bound cells depend on the CPU)")
+    ap.add_argument("--any-host", action="store_true",
+                    help="compare with a baseline from another CPU model or a host with "
+                         "slower memory (not a pass/fail check: host-bound cells depend on "
+                         "them)")
     ap.add_argument("--any-node", action="store_true",
                     help="accepted for old command lines; any L40S node may compare now")
     ap.add_argument("--baseline-node", action="store_true",
@@ -1281,7 +1314,7 @@ def main():
         base = json.load(open(bpath))
         print("baseline %s (commit %s), now %s (commit %s)" % (
             bpath, base["commit"][:10], a.now, now["commit"][:10]))
-        fails = compare(base, now, a.allow_missing, any_cpu=a.any_cpu)
+        fails = compare(base, now, a.allow_missing, any_host=a.any_host)
         return report_fails(fails)
 
     if a.write_baseline and (a.only or a.frames != FRAMES):
@@ -1353,7 +1386,7 @@ def main():
         print("\nbaseline %s (commit %s, %s), now commit %s" % (
             bpath, base["commit"][:10], base["date"], hdr["commit"][:10]))
         slow = []
-        fails = compare(base, now, a.allow_missing, slow=slow, any_cpu=a.any_cpu)
+        fails = compare(base, now, a.allow_missing, slow=slow, any_host=a.any_host)
         if slow and RERUN_SLOW:
             rc = rerun_slow(a, cuda, base, now, slow, path) or rc
         else:
@@ -1379,7 +1412,7 @@ def rerun_slow(a, cuda, base, now, slow, path):
         json.dump(now, f, indent=1)
     import io
     buf = io.StringIO()
-    fails = compare(base, second, a.allow_missing, out=buf, any_cpu=a.any_cpu)
+    fails = compare(base, second, a.allow_missing, out=buf, any_host=a.any_host)
     print("\nre-run cells (they replace their first result):")
     for line in buf.getvalue().splitlines():
         if line.startswith("cell ") or line.split(" ", 1)[0] in names:
