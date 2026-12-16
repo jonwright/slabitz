@@ -1161,7 +1161,7 @@ def replay_all(direc):
         kind, _rc, _msg = _spawn_and_collect(job, seq)
         seq += 1
         label = meta.get("label", name)
-        print("%-44s %s" % (label, _replay_label(kind)))
+        print("%-26s %-44s %s" % (name, label, _replay_label(kind)))
         if _replay_good(kind):
             n_ok += 1
         else:
