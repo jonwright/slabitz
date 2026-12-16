@@ -30,7 +30,6 @@
 #define DS_FSE_DEFAULT_PROB_COUNT_LLEN 36u
 #define DS_FSE_DEFAULT_PROB_COUNT_OFFS 29u
 #define DS_FSE_DEFAULT_PROB_COUNT_MLEN 53u
-#define DS_MIN_COUNT_BLOCKS 1u
 #define DS_MIN_COUNT_UNCOMPRESSED_LIT_BYTES 16u
 #define DS_MIN_COUNT_UNCOMPRESSED_SEQ_ELEMS 4u
 
@@ -42,13 +41,13 @@
 #define TG_COUNT(n, tg) (((n) + (tg) - 1u) / (tg))
 static uint32_t lookback_count(uint32_t n) { return TG_COUNT(n, DS_WAVE_SIZE_MIN); }
 
-/* Phase 3 step 2: the fused LZ4 decode+unshuffle kernel's groupshared tile size
+/* The fused LZ4 decode+unshuffle kernel's groupshared tile size
  * (kernels/Lz4DecodeUnshuffle.slang); full blocks bigger than this go unfused. */
 #define SBZ_LZ4_FUSED_MAX_BLOCK 8192u
-/* T24: bitshuffle-zstd blocks up to this many bytes are unshuffled inside ExecuteSequences
- * (SLABITZ_ZSTD_FUSED=1, default). Measured on the L40S (docs/dev/reports/T24.md): 1.03-1.14x
- * at 8-32 KiB, mixed at 64 KiB, slower (to 0.83x) from 128 KiB, where one warp's serial
- * unshuffle of its frame is longer than the separate, GPU-wide pass. */
+/* Bitshuffle-zstd blocks up to this many bytes are unshuffled inside ExecuteSequences
+ * (SLABITZ_ZSTD_FUSED=1, default). Measured on the L40S: 1.03-1.14x at 8-32 KiB, mixed
+ * at 64 KiB, slower (to 0.83x) from 128 KiB, where one warp's serial unshuffle of its
+ * frame is longer than the separate, GPU-wide pass (docs/archive/dev/reports/T24.md). */
 #define SBZ_ZSTD_FUSED_MAX_BLOCK 32768u
 
 /* FSE table data layout (zstdgpu_structs.h). The FseElems array is laid out as:
@@ -162,24 +161,24 @@ static const int32_t kFseProbsDefault[DS_FSE_DEFAULT_PROB_COUNT_LLEN + DS_FSE_DE
     X(DecompressedSequenceOffs, 4, 0)                                              \
     X(UnCompressedFramesData, 1, 1)                                                \
     X(UnCompressedFramesRefs, 8, 0)                                                \
-    /* P3: bitshuffle output (untransposed elements + raw tail) */                 \
+    /* bitshuffle output (untransposed elements + raw tail) */                     \
     X(BshufOutput, 1, 1)                                                           \
     /* bitshuffle-LZ4: block table (5 x uint32), its fused-path twin (outOffs in
      * BshufOutput space), and per-chunk decode status */                    \
     X(GzLz4BlockRef, 20, 0)                                                        \
     X(GzLz4BlockRefFused, 20, 0)                                                   \
     X(GzLz4Status, 4, 0)                                                           \
-    /* batched unshuffle (Phase 3 step 3): uint2 {inByteOffset, outByteOffset} */   \
+    /* batched unshuffle: uint2 {inByteOffset, outByteOffset} per block */          \
     X(GzUnshuffleRef, 8, 0)                                                        \
-    /* T24: unshuffle fused into ExecuteSequences, per zstd frame:                  \
+    /* unshuffle fused into ExecuteSequences, per zstd frame:                       \
      * uint4 {inByteOffset, outByteOffset, blockElems (0: not fused), 0} */         \
     X(FrameUnshuffle, 16, 0)                                                       \
-    /* P4 step 2c: bitshuffle chunk spans {offs, size} for the device chunk walk */ \
+    /* bitshuffle chunk spans {offs, size} for the device chunk walk */             \
     X(ChunkSpans, 8, 0)                                                            \
-    /* P4 step 3: per-chunk frame ranges {start, count} and caller dev_err */      \
+    /* per-chunk frame ranges {start, count} and the caller's dev_err */           \
     X(ChunkRanges, 8, 0)                                                           \
     X(DevErr, 4, 0)                                                                \
-    /* T25: one call's minimum dev_err entry, written by FinalizeStatus */          \
+    /* one call's minimum dev_err entry, written by FinalizeStatus */               \
     X(CallStatus, 4, 0)
 
 enum {
@@ -205,14 +204,23 @@ typedef struct sbz_buf {
     size_t bytes; /* logical size for this request (count = bytes / esize) */
 } sbz_buf;
 
-/* T25: one public call queued since the last sbz_ctx_wait: what the wait needs to
+/* One public call queued since the last sbz_ctx_wait: what the wait needs to
  * check it and, if its scratch overflowed or the device walk could not take a
  * chunk, to decode it again. The inputs (src, dev) are the caller's and must stay
  * valid until the wait (header contract); the chunk list is copied. */
+typedef enum sbz_call_kind {
+    CALL_ZSTD = 1,           /* sbz_dctx_decompress: back-to-back zstd frames */
+    CALL_ZSTD_SPANS = 2,     /* sbz_dctx_decompress_frames: zstd frames at spans */
+    CALL_BSHUF_ZSTD = 3,     /* bitshuffle-zstd, host input */
+    CALL_BSHUF_LZ4_DEV = 4,  /* bitshuffle-LZ4, device input */
+    CALL_BSHUF_ZSTD_DEV = 5, /* bitshuffle-zstd, device input */
+    CALL_ZSTD_OUT = 6,       /* sbz_zstd_decode: zstd frames into the caller's buffer */
+    CALL_BSHUF_LZ4 = 7       /* bitshuffle-LZ4, host input */
+} sbz_call_kind;
+
 typedef struct sbz_call_rec {
-    int kind;                          /* 3 bshuf zstd host, 4 bshuf LZ4 device, 5 bshuf zstd
-                                        * device, 6 plain zstd, 7 bshuf LZ4 host */
-    const void *src;                   /* host input (kinds 3, 6, 7) */
+    sbz_call_kind kind;                /* CALL_BSHUF_ZSTD .. CALL_BSHUF_LZ4 */
+    const void *src;                   /* host input (CALL_BSHUF_ZSTD, _ZSTD_OUT, _BSHUF_LZ4) */
     sbz_devptr dev;                    /* device input (0: the library uploads src) */
     size_t size;
     sbz_frame_span *spans;             /* owned copy (NULL for back-to-back plain zstd) */
@@ -256,7 +264,7 @@ struct sbz_dctx {
     int stage_done; /* last completed stage, -1 none */
     int lz4_fused;  /* 1: fused LZ4 decode+unshuffle kernel (default); 0: SLABITZ_LZ4_FUSED=0 */
     uint32_t lz4_fused_blocks, lz4_unfused_blocks; /* last bslz4 call's split (debug/tests) */
-    /* T24: bitshuffle-zstd frames unshuffled inside ExecuteSequences: 1 (default) blocks up
+    /* bitshuffle-zstd frames unshuffled inside ExecuteSequences: 1 (default) blocks up
      * to SBZ_ZSTD_FUSED_MAX_BLOCK bytes; 2 (SLABITZ_ZSTD_FUSED=2, tests) every eligible
      * block; 0 (SLABITZ_ZSTD_FUSED=0) none, the separate unshuffle kernels. unsh_elem: the element size
      * passed to ExecuteSequences for the call being queued (0: no fused unshuffle, every
@@ -264,16 +272,16 @@ struct sbz_dctx {
     int zstd_fused;
     uint32_t unsh_elem;
     uint32_t zstd_fused_frames;
-    /* P4 step 2a: a bslz4 call queued by sbz_dctx_bslz4_decompress_async and not yet
+    /* a bslz4 call queued by sbz_dctx_bslz4_decompress_async and not yet
      * waited for; its per-chunk status (GzLz4Status, pending_nchunks entries) is
      * still on the device and is checked by sbz_dctx_wait. */
     int pending;
     uint32_t pending_nchunks;
-    /* P4 step 2b (zstd). `exact`: this call reads the counters back after each
-     * stage and sizes everything exactly (the first call of a context, a replay,
-     * sbz_dctx_parse, or SLABITZ_CHECK_SYNC=1). Otherwise grids come from host
-     * bounds, kernels read their counts on the device, and the literal and
-     * sequence buffers have the capacities below (grown from exact calls); the
+    /* zstd. `exact`: this call reads the counters back after each stage and
+     * sizes everything exactly (a replay, sbz_dctx_parse, or
+     * SLABITZ_CHECK_SYNC=1). Otherwise grids come from host bounds, kernels read
+     * their counts on the device, and the literal and sequence buffers have the
+     * capacities below (learned from earlier calls' counters); the
      * wait checks the counters once and replays the call exactly if they
      * overflowed or the input is corrupt (rare: the slow path). */
     int exact, force_exact, pending_zstd;
@@ -282,13 +290,13 @@ struct sbz_dctx {
     uint32_t raw_cap, rle_cap, cmp_cap, all_cap;
     uint32_t cur_raw_cap, cur_rle_cap, cur_cmp_cap, cur_all_cap;
     uint32_t n_exact, n_replay;        /* exact calls and replays (sbz_dctx_zstd_stats) */
-    /* P4 step 2c: a call on device-resident input. `geom` (during the call) says
+    /* a call on device-resident input. `geom` (during the call) says
      * the chunk geometry instead of a host walk; `ext_cd` is the caller's device
      * buffer, bound as CompressedData. */
     const sbz_bshuf_geom *geom;
     sbz_devptr ext_cd;
     size_t ext_cd_bytes;
-    /* P4 step 3: public API external destination, stride, and per-chunk/frame error */
+    /* public API: the caller's destination, its stride, and per-chunk/frame errors */
     int public_api;
     sbz_devptr ext_dst;
     size_t ext_dst_bytes;
@@ -297,13 +305,11 @@ struct sbz_dctx {
     sbz_devptr ext_err;
     uint32_t ext_err_count;
     uint32_t chunk_ranges_count;
+    /* the last sbz_dctx_* call, for replay_exact / replay_device (the public
+     * API keeps its calls in sbz_call_rec records instead) */
     sbz_bshuf_geom rp_geom;
     sbz_devptr rp_dev;
-    sbz_devptr rp_dst, rp_err;
-    uint64_t rp_dst_cap, rp_stride;
-    void *rp_stream;
-    int rp_kind;                       /* call to replay: 1..7 */
-    int rp_public, rp_codec;
+    int rp_kind;                       /* sbz_call_kind; 0: no call to replay */
     const void *rp_src;
     size_t rp_size;
     const sbz_frame_span *rp_spans;
@@ -316,7 +322,7 @@ struct sbz_dctx {
     size_t stage_used;
     int stage_slot;
     int stage_armed; /* stage_reserve ran in this call: record the slot's event at its end */
-    /* T25: public calls queued since the last wait, and their snapshots */
+    /* public calls queued since the last wait, and their snapshots */
     sbz_call_rec *recs;
     uint32_t nrec, rec_cap;
     sbz_call_snap *snap; /* page-locked, rec_cap entries */
@@ -326,6 +332,7 @@ struct sbz_dctx {
     char err[320];
 };
 
+static int fail(sbz_dctx *dc, int code, const char *fmt, ...) SBZ_PRINTF(3, 4);
 static int fail(sbz_dctx *dc, int code, const char *fmt, ...)
 {
     va_list ap;
@@ -357,13 +364,12 @@ static int be_fail(sbz_dctx *dc, int code, const char *what)
 
 /* ---- buffers ---- */
 
-/* Sets buffer b's logical size to count elements, growing its allocation if
- * needed. Contents are NOT preserved or initialised (like DS's placed heaps):
- * every buffer is written by a memset or a kernel before it is read. */
-/* Sizes buffer b to `count` elements, allocating `slack` more bytes behind them
- * that the kernels may read but that are not part of the buffer: its size, the
- * element count bound to kernels and what sbz_dctx_read_buffer returns stay
- * `count` elements. */
+/* Sizes buffer b to `count` elements, growing its allocation if needed, with
+ * `slack` more bytes behind them that the kernels may read but that are not part
+ * of the buffer: its size, the element count bound to kernels and what
+ * sbz_dctx_read_buffer returns stay `count` elements. Contents are NOT preserved
+ * or initialised (like DS's placed heaps): every buffer is written by a memset
+ * or a kernel before it is read. */
 static int buf_size_slack(sbz_dctx *dc, int b, uint64_t count, uint32_t slack)
 {
     sbz_buf *x = &dc->buf[b];
@@ -395,13 +401,13 @@ static int buf_size(sbz_dctx *dc, int b, uint64_t count)
     return buf_size_slack(dc, b, count, 0);
 }
 
-/* T11a: ExecuteSequences' fused copy fast paths (EXEC_VEC_PATCHES in the
+/* ExecuteSequences' fused copy fast paths (EXEC_VEC_PATCHES in the
  * transform) load litBuf[litOfs + lane] for every lane of a sequence, also the
  * lanes that copy match bytes, and then select: up to 63 bytes past a block's
  * literals. The values are not used, but the loads must stay inside an
  * allocation, so both literal sources get this much slack: DecompressedLiterals
  * (Huffman-coded literals) and CompressedData (raw literals). Padding costs
- * nothing in the per-match loop; a per-lane guard would (T04a). */
+ * nothing in the per-match loop; a per-lane guard would cost time (measured). */
 #define SBZ_LITERAL_READ_SLACK 64u
 
 static int buf_fill(sbz_dctx *dc, int b, uint32_t value)
@@ -527,7 +533,7 @@ static int launch_items(sbz_dctx *dc, int k, uint32_t items, const sbz_bind *bin
 /* zstdgpu_Bind_PropagateFseIndex_{LLen,Offs,MLen}: propagate Repeat-mode FSE-table
  * indices across sequence streams, one per type. Grid = ceil(seqStreams / 32). */
 /* `items` sizes the grid; `count` is the kernel's workItemCount (~0u: the kernel
- * reads Seq_Streams from Counters, P4 step 2b). */
+ * reads Seq_Streams from Counters, as in queued mode). */
 static int propagate_fse_index(sbz_dctx *dc, const char *fseIdBuf, const char *lookbackBuf,
                                uint32_t items, uint32_t count)
 {
@@ -572,16 +578,10 @@ static int read_counters(sbz_dctx *dc)
 
 /* ---- host prep: zstdgpu_SetupInputsAsFramesInCpuMemory ---- */
 
-/* spans == NULL: src is one or more back-to-back zstd frames.
- * spans != NULL: src holds nspans zstd frames at the given byte ranges, with
- * anything in between (e.g. bitshuffle's [BE u32 size] records). The frames are
- * copied back to back into the staging buffer (one host copy, as for the plain
- * case), so the same DS walk runs on them; it must then find exactly those
- * frames with exactly those sizes. */
 /* Make room for `bytes` of staged uploads in this call (from offset 0). Called
  * before anything of the call is queued. The copies queued from this slot by an
  * earlier call (4 calls ago) may still be pending, with several calls in flight:
- * wait for that call's slot event first (T25). If page-locked memory is not
+ * wait for that call's slot event first. If page-locked memory is not
  * available, uploads fall back to the caller's memory. */
 static void stage_reserve(sbz_dctx *dc, size_t bytes)
 {
@@ -631,9 +631,15 @@ static int check_idle(sbz_dctx *dc)
 /* zstd output per call (kzstdgpu_MaxRequestUncompressedByteSize) */
 #define SBZ_MAX_CALL_OUTPUT 0x3FFFFFFFu
 
-/* expected (may be NULL): per-span decoded size, known to the caller (a bitshuffle
- * chunk's block size). A frame without Frame_Content_Size takes it as its size
- * (T10); the GPU then checks the decoded blocks against it (T09 bounds). */
+/* Host walk of a zstd call's input, in place (no host copy).
+ * spans == NULL: src is one or more back-to-back zstd frames.
+ * spans != NULL: src holds nspans zstd frames at the given byte ranges, with
+ * anything in between (e.g. bitshuffle's [BE u32 size] records); the GPU reads
+ * each frame at its offset and must find exactly those frames with exactly
+ * those sizes.
+ * expected (may be NULL): per-span decoded size, known to the caller (a bitshuffle
+ * chunk's block size). A frame without Frame_Content_Size takes it as its size;
+ * the GPU then checks the decoded blocks against it (per-frame bounds status). */
 static int host_prepare(sbz_dctx *dc, const void *src, size_t srcSize,
                         const sbz_frame_span *spans, uint32_t nspans, const uint32_t *expected)
 {
@@ -735,7 +741,7 @@ static int host_prepare(sbz_dctx *dc, const void *src, size_t srcSize,
         ci.frameCount = nspans;
         ci.frameByteCount = bytes;
     }
-    /* T10: a frame without Frame_Content_Size walked with an upper bound as its
+    /* A frame without Frame_Content_Size walked with an upper bound as its
      * size. With an expected size it takes that size; otherwise it is not yet
      * supported (the plain zstd path). */
     {
@@ -769,7 +775,7 @@ static int host_prepare(sbz_dctx *dc, const void *src, size_t srcSize,
 }
 
 /* A per-frame GPU status (zstdgpu_shared_structs.h, kzstdgpu_FrameStatus_*, and the
- * T09 codes added by tools/transform_ds_for_slang.py) as the error message. */
+ * bounds codes added by tools/transform_ds_for_slang.py) as the error message. */
 static int frame_status_fail(sbz_dctx *dc, uint32_t f, uint32_t st)
 {
     const char *what;
@@ -799,7 +805,7 @@ static int check_frame_status(sbz_dctx *dc)
     return SBZ_OK;
 }
 
-/* T11b: Counters.Frames_RequestTooLarge value 4 (kzstdgpu_CallFlag_CorruptBlock):
+/* Counters.Frames_RequestTooLarge value 4 (kzstdgpu_CallFlag_CorruptBlock):
  * a kernel found a corrupt compressed block (a size, FSE or Huffman table header,
  * or a Repeat FSE mode with no earlier table) and every later kernel exited. The
  * frame is not known on the host; the call's output is undefined. */
@@ -1095,7 +1101,7 @@ static int init_fse_table(sbz_dctx *dc, uint32_t groups, uint32_t count, uint32_
     return launch(dc, SBZK_InitFseTable, groups, NULL, 0, s, NB(s));
 }
 
-/* A capacity that holds what a call needed (`seen`) twice over (T25: was 1.25x). */
+/* A capacity that holds what a call needed (`seen`) twice over (1.25x reallocated too often). */
 static uint32_t grow_cap(uint32_t cap, uint32_t seen, uint32_t minimum)
 {
     uint64_t want = (uint64_t)seen * 2u;
@@ -1109,14 +1115,14 @@ static uint32_t grow_cap(uint32_t cap, uint32_t seen, uint32_t minimum)
 /* Learn from a non-exact call that ran with capacity `ran`: only a count that did
  * not fit (`seen > ran`) grows the capacity, to twice the count. A call that fit
  * changes nothing, so the next call does not reallocate scratch (each cuMemFree
- * waits for the device) just because its defaults were already enough (T25). */
+ * waits for the device) just because its defaults were already enough. */
 static uint32_t learn_cap(uint32_t cap, uint32_t seen, uint32_t ran, uint32_t minimum)
 {
     return seen > ran ? grow_cap(cap, seen, minimum) : cap;
 }
 
 /* "Usually nice" literal and sequence capacities for a call of `src` compressed
- * and `decoded` output bytes, before anything is known of its blocks (T25). Real
+ * and `decoded` output bytes, before anything is known of its blocks. Real
  * detector data needs at most about 0.2 Huffman literal bytes and 0.007 sequences
  * per output byte (CeO2 u16 at zstd levels 1-9); the limits are 1 and 1/3. A call
  * that needs more is skipped on the device, reported as SBZ_ERR_RETRY, and decoded
@@ -1230,14 +1236,13 @@ static int stage2(sbz_dctx *dc)
             refs[f].size = (uint32_t)(dc->frame_infos[f].uncompSize & 0xFFFFFFFFu);
             offs += dc->frame_infos[f].uncompSize;
         }
-        BE_TRY(dc->public_api
+        /* public and device-input calls stage the upload (queued, nothing to wait
+         * for); the internal host-input call uploads directly */
+        BE_TRY((dc->public_api || dc->geom)
                    ? upload_staged(dc, dc->buf[B_UnCompressedFramesRefs].ptr, refs,
                                    (size_t)nf * sizeof(*refs))
-                   : (dc->geom
-                          ? upload_staged(dc, dc->buf[B_UnCompressedFramesRefs].ptr, refs,
-                                          (size_t)nf * sizeof(*refs))
-                          : dc->be->ops->upload(dc->be, dc->buf[B_UnCompressedFramesRefs].ptr, refs,
-                                                (size_t)nf * sizeof(*refs))),
+                   : dc->be->ops->upload(dc->be, dc->buf[B_UnCompressedFramesRefs].ptr, refs,
+                                         (size_t)nf * sizeof(*refs)),
                "upload UnCompressedFramesRefs");
         free(refs);
     }
@@ -1332,7 +1337,7 @@ static int stage2(sbz_dctx *dc)
 
     /* [Finalise Sequence Offsets]. */
     {
-        /* T25: at most SBZ_FSO_THREADS threads, each striding over the sequences
+        /* at most SBZ_FSO_THREADS threads, each striding over the sequences
          * (the kernel reads their count): the grid does not grow with the capacity */
         const uint32_t fso = seqItems < SBZ_FSO_THREADS ? seqItems : SBZ_FSO_THREADS;
         const sbz_scalar s[] = { { "tgOffset", 0 }, { "workItemCount", fso },
@@ -1341,7 +1346,7 @@ static int stage2(sbz_dctx *dc)
     }
     if (getenv("SLABITZ_DEBUG_SYNC")) BE_TRY(dc->be->ops->sync(dc->be), "chk:Finalise");
 
-    /* [Check Sequence Offsets] (T09): one wave per compressed block; a match that
+    /* [Check Sequence Offsets]: one wave per compressed block; a match that
      * reaches before its frame's start marks the block unwritten and sets the frame
      * status (read after this stage, or at the wait). */
     {
@@ -1371,7 +1376,7 @@ static int stage2(sbz_dctx *dc)
 
     /* [Execute Sequences] (one threadgroup per frame). */
     {
-        /* T24: unshuffleElemSize != 0 only for a bitshuffle-zstd call (bshuf_common set
+        /* unshuffleElemSize != 0 only for a bitshuffle-zstd call (bshuf_common set
          * up FrameUnshuffle and sized BshufOutput); the kernel then unshuffles each
          * frame of FrameUnshuffle with a nonzero element count into BshufOutput. */
         const sbz_bind b[] = { { "inoutUnCompressedFramesData32", B_UnCompressedFramesData },
@@ -1395,7 +1400,7 @@ static int stage2(sbz_dctx *dc)
     }
     /* [Readback Counters :: After Block Decompression], and the per-frame status:
      * ComputeDestBlockOffsets and CheckSequenceOffsets report frames that do not fit
-     * their content size or reach before their start (T09) */
+     * their content size or reach before their start */
     TRY(read_counters(dc));
     BE_TRY(dc->be->ops->download(dc->be, dc->frame_status, dc->buf[B_FrameStatus].ptr,
                                  (size_t)nf * 4u),
@@ -1490,7 +1495,6 @@ static int sbz_dctx_parse_impl(sbz_dctx *dc, const void *src, size_t srcSize)
     if (!dc || !src)
         return SBZ_ERR_ARGS;
     dc->be->ops->set_stream(dc->be, NULL, 1);
-    dc->rp_public = 0;
     dc->err[0] = 0;
     dc->stage_done = -1;
     TRY(host_prepare(dc, src, srcSize, NULL, 0, NULL));
@@ -1515,11 +1519,10 @@ static int sbz_dctx_decompress_impl(sbz_dctx *dc, const void *src, size_t srcSiz
     if (!dc || !src)
         return SBZ_ERR_ARGS;
     dc->be->ops->set_stream(dc->be, NULL, 1);
-    dc->rp_public = 0;
     dc->err[0] = 0;
     dc->stage_done = -1;
     TRY(check_idle(dc));
-    dc->rp_kind = 1;
+    dc->rp_kind = CALL_ZSTD;
     dc->rp_src = src;
     dc->rp_size = srcSize;
     TRY(decompress_frames_internal(dc, src, srcSize, NULL, 0, NULL));
@@ -1531,10 +1534,9 @@ static int decompress_frames_internal(sbz_dctx *dc, const void *src, size_t srcS
                                       const uint32_t *expected)
 {
     TRY(host_prepare(dc, src, srcSize, frames, nframes, expected));
-    /* exact (readback) mode on a context's first call, on a replay, and on demand;
-     * otherwise no host wait before sbz_dctx_wait (P4 step 2b) */
-    /* T25: no longer exact on a context's first call: the capacities start from
-     * default_lit_seq, and an overflow is replayed by the wait */
+    /* exact (readback) mode on a replay and on demand (SLABITZ_CHECK_SYNC);
+     * otherwise queued with no host wait before sbz_dctx_wait: the capacities
+     * start from default_lit_seq, and an overflow is replayed by the wait */
     dc->exact = dc->force_exact ||
                 (getenv("SLABITZ_CHECK_SYNC") && atoi(getenv("SLABITZ_CHECK_SYNC")) > 0);
     dc->n_exact += dc->exact ? 1u : 0u;
@@ -1550,11 +1552,10 @@ static int sbz_dctx_decompress_frames_impl(sbz_dctx *dc, const void *src, size_t
     if (!dc || !src || !frames)
         return SBZ_ERR_ARGS;
     dc->be->ops->set_stream(dc->be, NULL, 1);
-    dc->rp_public = 0;
     dc->err[0] = 0;
     dc->stage_done = -1;
     TRY(check_idle(dc));
-    dc->rp_kind = 2;
+    dc->rp_kind = CALL_ZSTD_SPANS;
     dc->rp_src = src;
     dc->rp_size = srcSize;
     dc->rp_spans = frames;
@@ -1563,7 +1564,7 @@ static int sbz_dctx_decompress_frames_impl(sbz_dctx *dc, const void *src, size_t
     return finish(dc);
 }
 
-/* ---- P3: bitshuffle-zstd chunks (bshuf_h5filter.c / bitshuffle_core.c) ---- */
+/* ---- bitshuffle-zstd chunks (bshuf_h5filter.c / bitshuffle_core.c) ---- */
 
 static uint64_t sbz_be64(const uint8_t *p)
 {
@@ -1595,7 +1596,7 @@ typedef struct sbz_bshuf_chunk {
     uint32_t blockElems;  /* B */
 } sbz_bshuf_chunk;
 
-/* P4 step 2c: a chunk's layout from the stated geometry (the rules of the host
+/* A chunk's layout from the stated geometry (the rules of the host
  * walk below, without reading the chunk). SBZ_ERR_ARGS if the geometry is not
  * a valid bitshuffle layout. */
 static int bshuf_geom_chunk(sbz_dctx *dc, const sbz_bshuf_geom *g, sbz_bshuf_chunk *ci)
@@ -1752,8 +1753,8 @@ static int bshuf_walk_chunk(sbz_dctx *dc, const uint8_t *c, uint64_t clen, uint6
     return SBZ_OK;
 }
 
-/* Whether this chunk's full blocks take the fused LZ4 decode+unshuffle path
- * (Phase 3, step 2). The fused kernel only handles full blocks that fit the
+/* Whether this chunk's full blocks take the fused LZ4 decode+unshuffle path.
+ * The fused kernel only handles full blocks that fit the
  * 8 KB tile, with e in {1,2,4} and blockElems % 32 == 0 (the BitUnshuffleWarp
  * cases). The partial last block and every other case go unfused. */
 static int bshuf_chunk_full_fused(sbz_dctx *dc, uint32_t elemSize, uint32_t blockElems)
@@ -1769,7 +1770,7 @@ static int bshuf_chunk_full_fused(sbz_dctx *dc, uint32_t elemSize, uint32_t bloc
     return 1;
 }
 
-/* T24: whether a bitshuffle-zstd block of `blockElems` elements is unshuffled inside
+/* Whether a bitshuffle-zstd block of `blockElems` elements is unshuffled inside
  * ExecuteSequences (its group, after executing the frame): the BitUnshuffleWarp cases, up
  * to SBZ_ZSTD_FUSED_MAX_BLOCK bytes unless SLABITZ_ZSTD_FUSED=2. */
 static int zstd_block_fused(const sbz_dctx *dc, uint32_t elemSize, uint32_t blockElems)
@@ -1782,7 +1783,7 @@ static int zstd_block_fused(const sbz_dctx *dc, uint32_t elemSize, uint32_t bloc
     return dc->zstd_fused == 2 || (uint64_t)blockElems * elemSize <= SBZ_ZSTD_FUSED_MAX_BLOCK;
 }
 
-/* T24: the per-frame table of the fused zstd unshuffle, in frame order (chunk by chunk,
+/* The per-frame table of the fused zstd unshuffle, in frame order (chunk by chunk,
  * block by block, as the frames are decoded into UnCompressedFramesData). Uploads it,
  * sets dc->unsh_elem and returns in *any whether a frame is fused. */
 static int zstd_fused_table(sbz_dctx *dc, const sbz_bshuf_chunk *ci, uint32_t nchunks,
@@ -1827,7 +1828,7 @@ static int zstd_fused_table(sbz_dctx *dc, const sbz_bshuf_chunk *ci, uint32_t nc
     return SBZ_OK;
 }
 
-/* ---- batched unshuffle (Phase 3, step 3) ----
+/* ---- batched unshuffle ----
  * The unshuffle kernels take a block table (uint2 {inByteOffset, outByteOffset} per
  * block). All blocks of a call are collected into buckets keyed by
  * (kernel, elemSize, blockElems), then each kernel is launched ONCE per bucket instead
@@ -1984,8 +1985,11 @@ static int bshuf_unshuffle_launch(sbz_dctx *dc, const sbz_unsh_set *set)
         } else {
             const sbz_scalar s[] = { { "elemSize", bk->elemSize }, { "blockElems", bk->blockElems },
                                     { "fullBlocks", bk->n }, { "tgOffset", 0u } };
-            TRY(launch(dc, SBZK_BitUnshuffleSlow, TG_COUNT((uint64_t)bk->n * bk->blockElems, 256u),
-                       binds, NB(binds), s, NB(s)));
+            /* n * blockElems elements are at most the call's output, which
+             * bshuf_common keeps under 4 GiB: at most 2^24 groups of 256 */
+            const uint32_t groups =
+                (uint32_t)TG_COUNT((uint64_t)bk->n * bk->blockElems, 256u);
+            TRY(launch(dc, SBZK_BitUnshuffleSlow, groups, binds, NB(binds), s, NB(s)));
         }
     }
     return SBZ_OK;
@@ -2012,7 +2016,7 @@ static int bshuf_decode_lz4(sbz_dctx *dc, const void *src, size_t srcSize,
         return SBZ_OK;
 
     if (dc->geom) {
-        /* P4 step 2c: sizes from the geometry; the BshufWalkChunks kernel walks the
+        /* device input: sizes from the geometry; the BshufWalkChunks kernel walks the
          * block records on the device and writes both tables and the raw tails */
         const sbz_bshuf_chunk *c0 = &ci[0];
         const int fuse = bshuf_chunk_full_fused(dc, elemSize, c0->blockElems);
@@ -2112,7 +2116,8 @@ decode:
  * Both produce the same layout (decoded bit-transposed blocks, back to back in
  * chunk order, chunk i at ci[i].inOffs) for the common unshuffle. `nframesTot` is
  * the frame count. */
-static int bshuf_decode_zstd_device(sbz_dctx *dc, size_t srcSize, uint32_t nchunks,
+static int bshuf_decode_zstd_device(sbz_dctx *dc, size_t srcSize,
+                                    const sbz_frame_span *chunks, uint32_t nchunks,
                                     uint32_t elemSize, const sbz_bshuf_chunk *ci,
                                     uint64_t nframesTot, uint64_t decoded, uint64_t totalOut)
 {
@@ -2154,8 +2159,8 @@ static int bshuf_decode_zstd_device(sbz_dctx *dc, size_t srcSize, uint32_t nchun
     if (!spans)
         return fail(dc, SBZ_ERR_NOMEM, "chunk spans");
     for (c = 0; c < nchunks; ++c) {
-        spans[2u * c] = (uint32_t)dc->rp_spans[c].offs;
-        spans[2u * c + 1u] = (uint32_t)dc->rp_spans[c].size;
+        spans[2u * c] = (uint32_t)chunks[c].offs;
+        spans[2u * c + 1u] = (uint32_t)chunks[c].size;
     }
     rc = buf_size(dc, B_ChunkSpans, nchunks);
     if (rc == SBZ_OK)
@@ -2237,8 +2242,8 @@ static int bshuf_decode_zstd(sbz_dctx *dc, const void *src, size_t srcSize,
     int rc = SBZ_OK;
 
     if (dc->geom)
-        return bshuf_decode_zstd_device(dc, srcSize, nchunks, elemSize, ci, nframesTot,
-                                        decoded, totalOut);
+        return bshuf_decode_zstd_device(dc, srcSize, chunks, nchunks, elemSize, ci,
+                                        nframesTot, decoded, totalOut);
 
     if (nframesTot > 0) {
         spans = malloc((size_t)nframesTot * sizeof(*spans));
@@ -2286,7 +2291,7 @@ out:
  * differs between zstd and LZ4. */
 /* Per-chunk (or per-frame) status into dev_err, and the call's minimum into
  * CallStatus. Public calls always run it (into an internal DevErr if the caller
- * gave none): the wait reads CallStatus of every queued call (T25). */
+ * gave none): the wait reads CallStatus of every queued call. */
 static int launch_finalize_status(sbz_dctx *dc, uint32_t count, uint32_t mode,
                                   uint32_t framesPerChunk)
 {
@@ -2332,7 +2337,7 @@ static int bshuf_common(sbz_dctx *dc, const void *src, size_t srcSize,
     uint64_t totalOut = 0, reqOut = 0, decoded = 0, nblocksTot = 0;
     uint32_t i;
     int rc = SBZ_OK;
-    int zfused = 0; /* T24: some zstd frames of this call are unshuffled by ExecuteSequences */
+    int zfused = 0; /* some zstd frames of this call are unshuffled by ExecuteSequences */
     if (!dc || (!src && !dc->geom) || !chunks || nchunks == 0)
         return SBZ_ERR_ARGS;
     if (elemSize == 0 || elemSize > 8)
@@ -2340,7 +2345,7 @@ static int bshuf_common(sbz_dctx *dc, const void *src, size_t srcSize,
     TRY(check_idle(dc));
     dc->err[0] = 0;
     dc->stage_done = -1;
-    if (dc->dst_stride > 0xFFFFFFFFull) /* T25 (1.10): i * stride must not wrap */
+    if (dc->dst_stride > 0xFFFFFFFFull) /* i * stride must not wrap */
         return fail(dc, SBZ_ERR_LIMIT, "dst_stride %llu > 4 GiB",
                     (unsigned long long)dc->dst_stride);
 
@@ -2430,7 +2435,7 @@ static int bshuf_common(sbz_dctx *dc, const void *src, size_t srcSize,
         }
     }
     if (!lz4) {
-        /* T24: frames unshuffled inside ExecuteSequences need BshufOutput sized and the
+        /* frames unshuffled inside ExecuteSequences need BshufOutput sized and the
          * per-frame table on the device before the decode is queued. */
         rc = buf_size(dc, B_BshufOutput, reqOut);
         if (rc == SBZ_OK)
@@ -2451,7 +2456,7 @@ static int bshuf_common(sbz_dctx *dc, const void *src, size_t srcSize,
     /* size the output (the fused LZ4 kernel already wrote its full blocks here),
      * collect every chunk's unfused blocks into per-(kernel, blockElems) buckets and
      * launch one unshuffle per bucket, then upload the raw tails */
-    rc = buf_size(dc, B_BshufOutput, reqOut); /* T25 (1.9): not TRY, clean up at `out` */
+    rc = buf_size(dc, B_BshufOutput, reqOut); /* not TRY: clean up at `out` */
     if (rc)
         goto out;
     {
@@ -2523,8 +2528,7 @@ static int sbz_dctx_bshuf_decompress_async_impl(sbz_dctx *dc, const void *src, s
         return SBZ_ERR_ARGS;
     TRY(check_idle(dc));
     dc->be->ops->set_stream(dc->be, NULL, 1);
-    dc->rp_public = 0;
-    dc->rp_kind = 3;
+    dc->rp_kind = CALL_BSHUF_ZSTD;
     dc->rp_src = src;
     dc->rp_size = srcSize;
     dc->rp_spans = chunks;
@@ -2547,7 +2551,7 @@ static int sbz_dctx_bslz4_decompress_async_impl(sbz_dctx *dc, const void *src, s
     if (!dc)
         return SBZ_ERR_ARGS;
     dc->be->ops->set_stream(dc->be, NULL, 1);
-    dc->rp_public = 0;
+    dc->rp_kind = CALL_BSHUF_LZ4; /* a corrupt block fails at the wait, no replay */
     return bshuf_common(dc, src, srcSize, chunks, nchunks, elemSize, 1);
 }
 
@@ -2564,38 +2568,15 @@ static int replay_exact(sbz_dctx *dc)
     dc->force_exact = 1;
     ++dc->n_replay;
     switch (dc->rp_kind) {
-    case 1:
+    case CALL_ZSTD:
         rc = sbz_dctx_decompress(dc, dc->rp_src, dc->rp_size);
         break;
-    case 2:
+    case CALL_ZSTD_SPANS:
         rc = sbz_dctx_decompress_frames(dc, dc->rp_src, dc->rp_size, dc->rp_spans, dc->rp_n);
         break;
-    case 3:
+    case CALL_BSHUF_ZSTD:
         rc = sbz_dctx_bshuf_decompress(dc, dc->rp_src, dc->rp_size, dc->rp_spans, dc->rp_n,
                                       dc->rp_elem);
-        break;
-    case 6:
-        dc->public_api = 1;
-        dc->ext_cd = dc->rp_dev;
-        dc->ext_cd_bytes = dc->rp_size;
-        dc->ext_dst = dc->rp_dst;
-        dc->ext_dst_bytes = (size_t)dc->rp_dst_cap;
-        dc->ext_dst_is_zstd = 1;
-        dc->ext_err = dc->rp_err;
-        dc->ext_err_count = dc->rp_n;
-        rc = decompress_frames_internal(dc, dc->rp_src, dc->rp_size, dc->rp_spans, dc->rp_n, NULL);
-        if (rc == SBZ_OK && dc->ext_err)
-            rc = launch_finalize_status(dc, dc->frame_count, 1u, 0u);
-        if (rc == SBZ_OK)
-            rc = dc->be->ops->sync(dc->be);
-        dc->public_api = 0;
-        dc->ext_cd = 0;
-        dc->ext_cd_bytes = 0;
-        dc->ext_dst = 0;
-        dc->ext_dst_bytes = 0;
-        dc->ext_dst_is_zstd = 0;
-        dc->ext_err = 0;
-        dc->ext_err_count = 0;
         break;
     default:
         rc = fail(dc, SBZ_ERR_ARGS, "no call to replay");
@@ -2615,7 +2596,7 @@ static int wait_zstd(sbz_dctx *dc)
     int rc, bad = 0;
 
     dc->pending_zstd = 0;
-    if (dc->rp_kind == 5) {
+    if (dc->rp_kind == CALL_BSHUF_ZSTD_DEV) {
         chunk_status = (uint32_t *)malloc((size_t)dc->pending_nchunks * sizeof(*chunk_status));
         if (!chunk_status)
             return fail(dc, SBZ_ERR_NOMEM, "chunk status");
@@ -2636,7 +2617,7 @@ static int wait_zstd(sbz_dctx *dc)
         free(chunk_status);
         return be_fail(dc, rc, "readback Counters");
     }
-    if (dc->rp_kind == 5) {
+    if (dc->rp_kind == CALL_BSHUF_ZSTD_DEV) {
         const uint32_t all = dc->counters.Blocks_RAW + dc->counters.Blocks_RLE +
                              dc->counters.Blocks_CMP;
         int overflow = 0, walk_bad = 0;
@@ -2661,11 +2642,8 @@ static int wait_zstd(sbz_dctx *dc)
             return fail(dc, SBZ_ERR_CORRUPT, "chunk corrupt");
         TRY(check_corrupt_block(dc));
         for (f = 0; f < nf; ++f)
-            if (dc->frame_status[f] != 0) {
-                if (!dc->rp_public)
-                    return replay_device(dc);
-                return frame_status_fail(dc, f, dc->frame_status[f]);
-            }
+            if (dc->frame_status[f] != 0)
+                return replay_device(dc);
     } else {
         free(chunk_status);
         if (dc->counters.Blocks_RAW != dc->host_count.rawBlockCount ||
@@ -2679,22 +2657,19 @@ static int wait_zstd(sbz_dctx *dc)
             return replay_exact(dc);
         TRY(check_corrupt_block(dc));
         for (f = 0; f < nf; ++f)
-            if (dc->frame_status[f] != 0) {
-                if (!dc->rp_public)
-                    return replay_exact(dc);
-                return frame_status_fail(dc, f, dc->frame_status[f]);
-            }
+            if (dc->frame_status[f] != 0)
+                return replay_exact(dc);
     }
-    { /* T25: every kind (the host path is no longer exact on a first call) */
-        const sbz_counters *c = &dc->counters;
-        dc->lit_cap = learn_cap(dc->lit_cap, c->HUF_Streams_DecodedBytes, dc->cur_lit_cap,
+    { /* every kind learns its capacities from the counters (none runs exactly by default) */
+        const sbz_counters *cn = &dc->counters;
+        dc->lit_cap = learn_cap(dc->lit_cap, cn->HUF_Streams_DecodedBytes, dc->cur_lit_cap,
                                 DS_MIN_COUNT_UNCOMPRESSED_LIT_BYTES);
-        dc->seq_cap = learn_cap(dc->seq_cap, c->Seq_Streams_DecodedItems, dc->cur_seq_cap,
+        dc->seq_cap = learn_cap(dc->seq_cap, cn->Seq_Streams_DecodedItems, dc->cur_seq_cap,
                                 DS_MIN_COUNT_UNCOMPRESSED_SEQ_ELEMS);
-        dc->raw_cap = learn_cap(dc->raw_cap, c->Blocks_RAW, dc->cur_raw_cap, 1u);
-        dc->rle_cap = learn_cap(dc->rle_cap, c->Blocks_RLE, dc->cur_rle_cap, 1u);
-        dc->cmp_cap = learn_cap(dc->cmp_cap, c->Blocks_CMP, dc->cur_cmp_cap, 1u);
-        dc->all_cap = learn_cap(dc->all_cap, c->Blocks_RAW + c->Blocks_RLE + c->Blocks_CMP,
+        dc->raw_cap = learn_cap(dc->raw_cap, cn->Blocks_RAW, dc->cur_raw_cap, 1u);
+        dc->rle_cap = learn_cap(dc->rle_cap, cn->Blocks_RLE, dc->cur_rle_cap, 1u);
+        dc->cmp_cap = learn_cap(dc->cmp_cap, cn->Blocks_CMP, dc->cur_cmp_cap, 1u);
+        dc->all_cap = learn_cap(dc->all_cap, cn->Blocks_RAW + cn->Blocks_RLE + cn->Blocks_CMP,
                                 dc->cur_all_cap, 1u);
     }
     return SBZ_OK;
@@ -2708,11 +2683,9 @@ static int sbz_dctx_wait_impl(sbz_dctx *dc)
 
     if (!dc)
         return SBZ_ERR_ARGS;
-    if (!dc->rp_public)
-        dc->be->ops->set_stream(dc->be, NULL, 1);
+    dc->be->ops->set_stream(dc->be, NULL, 1);
     BE_TRY(dc->be->ops->sync_done(dc->be), "wait");
-    if (!dc->rp_public)
-        BE_TRY(dc->be->ops->sync(dc->be), "wait");
+    BE_TRY(dc->be->ops->sync(dc->be), "wait");
     if (!dc->pending)
         return SBZ_OK;
     dc->pending = 0;
@@ -2734,9 +2707,8 @@ static int sbz_dctx_wait_impl(sbz_dctx *dc)
     }
     for (i = 0; i < n; ++i)
         if (status[i]) {
-            uint32_t st = status[i];
             free(status);
-            if ((dc->rp_kind == 4 || dc->rp_kind == 5) && (!dc->rp_public || st == 2u))
+            if (dc->rp_kind == CALL_BSHUF_LZ4_DEV || dc->rp_kind == CALL_BSHUF_ZSTD_DEV)
                 return replay_device(dc);
             return fail(dc, SBZ_ERR_CORRUPT, "chunk %u has a corrupt LZ4 block", i);
         }
@@ -2753,10 +2725,9 @@ static int sbz_dctx_bshuf_decompress_device_impl(sbz_dctx *dc, uint64_t dev_src,
         return SBZ_ERR_ARGS;
     TRY(check_idle(dc));
     dc->be->ops->set_stream(dc->be, NULL, 1);
-    dc->rp_public = 0;
     if (srcSize == 0 || srcSize + 3u > 0xFFFFFFFFull)
         return fail(dc, SBZ_ERR_LIMIT, "input %zu bytes", srcSize);
-    dc->rp_kind = 5;
+    dc->rp_kind = CALL_BSHUF_ZSTD_DEV;
     dc->rp_dev = (sbz_devptr)dev_src;
     dc->rp_size = srcSize;
     dc->rp_spans = chunks;
@@ -2781,10 +2752,9 @@ static int sbz_dctx_bslz4_decompress_device_impl(sbz_dctx *dc, uint64_t dev_src,
         return SBZ_ERR_ARGS;
     TRY(check_idle(dc));
     dc->be->ops->set_stream(dc->be, NULL, 1);
-    dc->rp_public = 0;
     if (srcSize == 0 || srcSize + 3u > 0xFFFFFFFFull)
         return fail(dc, SBZ_ERR_LIMIT, "input %zu bytes", srcSize);
-    dc->rp_kind = 4;
+    dc->rp_kind = CALL_BSHUF_LZ4_DEV;
     dc->rp_dev = (sbz_devptr)dev_src;
     dc->rp_size = srcSize;
     dc->rp_spans = chunks;
@@ -2817,41 +2787,7 @@ static int replay_device(sbz_dctx *dc)
         free(host);
         return be_fail(dc, rc, "copy the input back for the replay");
     }
-    if (dc->rp_public) {
-        dc->public_api = 1;
-        dc->ext_cd = dc->rp_dev;
-        dc->ext_cd_bytes = dc->rp_size;
-        dc->ext_dst = dc->rp_dst;
-        dc->ext_dst_bytes = (size_t)dc->rp_dst_cap;
-        dc->ext_dst_is_zstd = 0;
-        dc->dst_stride = dc->rp_stride;
-        dc->ext_err = dc->rp_err;
-        dc->ext_err_count = dc->rp_n;
-        dc->force_exact = 1;
-        rc = bshuf_common(dc, host, dc->rp_size, dc->rp_spans, dc->rp_n, dc->rp_geom.elemSize,
-                          dc->rp_codec == SBZ_CODEC_LZ4 ? 1 : 0);
-        dc->force_exact = 0;
-        if (rc == SBZ_OK && dc->pending) {
-            dc->pending = 0;
-            if (dc->pending_zstd) {
-                dc->rp_kind = 3;
-                rc = wait_zstd(dc);
-            } else {
-                rc = dc->be->ops->sync(dc->be);
-            }
-        }
-        dc->public_api = 0;
-        dc->ext_cd = 0;
-        dc->ext_cd_bytes = 0;
-        dc->ext_dst = 0;
-        dc->ext_dst_bytes = 0;
-        dc->dst_stride = 0;
-        dc->ext_err = 0;
-        dc->ext_err_count = 0;
-        free(host);
-        return rc;
-    }
-    if (dc->rp_kind == 5) {
+    if (dc->rp_kind == CALL_BSHUF_ZSTD_DEV) {
         dc->force_exact = 1;
         rc = sbz_dctx_bshuf_decompress(dc, host, dc->rp_size, dc->rp_spans, dc->rp_n,
                                        dc->rp_geom.elemSize);
@@ -2940,7 +2876,7 @@ static int sbz_dctx_read_buffer_impl(sbz_dctx *dc, const char *name, void *dst, 
     return SBZ_OK;
 }
 
-/* ---- P4 step 3: public C API (include/slabitz.h) ---- */
+/* ---- public C API (include/slabitz.h) ---- */
 
 struct sbz_ctx {
     sbz_dctx *dc;
@@ -3142,7 +3078,7 @@ static void clear_public_state(sbz_dctx *dc)
     dc->ext_err_count = 0;
 }
 
-/* ---- T25: public calls, one record each ----
+/* ---- public calls, one record each ----
  *
  * A public call queues its work behind the previous call of the context (done
  * event), then FinalizeStatus writes dev_err and the call's minimum status, and
@@ -3191,31 +3127,16 @@ static void rec_free(sbz_call_rec *r)
  * state from it, queues everything, leaves the state set (the caller clears it). */
 static int run_rec(sbz_dctx *dc, const sbz_call_rec *r)
 {
-    const int lz4 = (r->kind == 4 || r->kind == 7);
+    const int lz4 = (r->kind == CALL_BSHUF_LZ4_DEV || r->kind == CALL_BSHUF_LZ4);
+    const int dev = (r->kind == CALL_BSHUF_LZ4_DEV || r->kind == CALL_BSHUF_ZSTD_DEV);
     int rc;
     dc->public_api = 1;
-    dc->rp_public = 1;
-    dc->rp_codec = lz4 ? SBZ_CODEC_LZ4 : SBZ_CODEC_ZSTD;
-    dc->rp_kind = r->kind;
-    dc->rp_src = r->src;
-    dc->rp_dev = r->dev;
-    dc->rp_size = r->size;
-    dc->rp_spans = r->spans;
-    dc->rp_n = r->n;
-    dc->rp_elem = r->elem;
-    dc->rp_geom = r->geom;
-    dc->rp_dst = r->dst;
-    dc->rp_dst_cap = r->dst_cap;
-    dc->rp_stride = r->stride;
-    dc->rp_err = r->err;
-    dc->rp_stream = r->stream;
-
-    dc->geom = (r->kind == 4 || r->kind == 5) ? &dc->rp_geom : NULL;
+    dc->geom = dev ? &r->geom : NULL; /* r outlives the call */
     dc->ext_cd = r->dev;
     dc->ext_cd_bytes = r->size;
     dc->ext_dst = r->dst;
     dc->ext_dst_bytes = (size_t)r->dst_cap;
-    dc->ext_dst_is_zstd = (r->kind == 6);
+    dc->ext_dst_is_zstd = (r->kind == CALL_ZSTD_OUT);
     dc->dst_stride = r->stride;
     dc->ext_err = r->err;
     dc->ext_err_count = r->n;
@@ -3223,9 +3144,9 @@ static int run_rec(sbz_dctx *dc, const sbz_call_rec *r)
     dc->call_finalized = 0;
     dc->stage_armed = 0;
 
-    if (r->kind != 6)
-        return bshuf_common(dc, r->kind == 4 || r->kind == 5 ? NULL : r->src, r->size, r->spans,
-                            r->n, r->kind == 4 || r->kind == 5 ? r->geom.elemSize : r->elem, lz4);
+    if (r->kind != CALL_ZSTD_OUT)
+        return bshuf_common(dc, dev ? NULL : r->src, r->size, r->spans, r->n,
+                            dev ? r->geom.elemSize : r->elem, lz4);
 
     /* plain zstd frames */
     dc->err[0] = 0;
@@ -3288,7 +3209,7 @@ static int public_call(sbz_dctx *dc, sbz_call_rec *r)
 {
     int rc, rc2;
     dc->err[0] = 0;
-    if (r->spans == NULL && r->kind != 6) {
+    if (r->spans == NULL && r->kind != CALL_ZSTD_OUT) {
         rec_free(r);
         return fail(dc, SBZ_ERR_NOMEM, "chunk list copy");
     }
@@ -3342,7 +3263,7 @@ static int rec_overflowed(const sbz_call_rec *r, const sbz_counters *c)
     if ((c->Frames_RequestTooLarge & 2u) != 0u || c->HUF_Streams_DecodedBytes > r->lit_cap ||
         c->Seq_Streams_DecodedItems > r->seq_cap)
         return 1;
-    if (r->kind == 5 &&
+    if (r->kind == CALL_BSHUF_ZSTD_DEV &&
         (c->Blocks_RAW > r->raw_cap || c->Blocks_RLE > r->rle_cap || c->Blocks_CMP > r->cmp_cap ||
          (uint64_t)c->Blocks_RAW + c->Blocks_RLE + c->Blocks_CMP > r->all_cap))
         return 1;
@@ -3393,7 +3314,7 @@ static int exact_rec(sbz_dctx *dc, sbz_call_rec *r, sbz_call_snap *sn)
     uint8_t *host = NULL;
     int rc = SBZ_OK;
     ++dc->n_replay;
-    if (r->kind == 4 || r->kind == 5) {
+    if (r->kind == CALL_BSHUF_LZ4_DEV || r->kind == CALL_BSHUF_ZSTD_DEV) {
         host = (uint8_t *)malloc(r->size ? r->size : 1u);
         if (!host)
             return fail(dc, SBZ_ERR_NOMEM, "host copy for the replay");
@@ -3406,7 +3327,7 @@ static int exact_rec(sbz_dctx *dc, sbz_call_rec *r, sbz_call_snap *sn)
             free(host);
             return be_fail(dc, rc, "copy the input back for the replay");
         }
-        h.kind = (r->kind == 4) ? 7 : 3;
+        h.kind = (r->kind == CALL_BSHUF_LZ4_DEV) ? CALL_BSHUF_LZ4 : CALL_BSHUF_ZSTD;
         h.src = host;
         h.elem = r->geom.elemSize;
     }
@@ -3415,7 +3336,8 @@ static int exact_rec(sbz_dctx *dc, sbz_call_rec *r, sbz_call_snap *sn)
     dc->force_exact = 0;
     if (rc == SBZ_OK && sn->status != 0)
         rc = fail(dc, sn->status, "chunk or frame status %d (see dev_err)", (int)sn->status);
-    const uint32_t nerr = (r->kind == 6) ? dc->frame_count : r->n; /* plain zstd: per frame */
+    /* plain zstd: per frame */
+    const uint32_t nerr = (r->kind == CALL_ZSTD_OUT) ? dc->frame_count : r->n;
     if (rc != SBZ_OK && r->err && nerr > 0) {
         /* The entries still reading SBZ_ERR_RETRY get the error. The others keep
          * their status: a failed replay writes nothing (it fails in the host walk
@@ -3449,7 +3371,7 @@ static int check_rec(sbz_dctx *dc, sbz_call_rec *r, sbz_call_snap *sn, uint32_t 
     for (tries = 0; tries < 4; ++tries) {
         const int over = rec_overflowed(r, &sn->counters);
         const int walk_mismatch =
-            r->checked && (r->kind == 3 || r->kind == 6) &&
+            r->checked && (r->kind == CALL_BSHUF_ZSTD || r->kind == CALL_ZSTD_OUT) &&
             (sn->counters.Blocks_RAW != r->host_count.rawBlockCount ||
              sn->counters.Blocks_RLE != r->host_count.rleBlockCount ||
              sn->counters.Blocks_CMP != r->host_count.cmpBlockCount);
@@ -3475,13 +3397,13 @@ static int check_rec(sbz_dctx *dc, sbz_call_rec *r, sbz_call_snap *sn, uint32_t 
                 dc->lit_cap = grow_cap(dc->lit_cap, r->lit_cap, 1u);
             if (c->Seq_Streams_DecodedItems > r->seq_cap)
                 dc->seq_cap = grow_cap(dc->seq_cap, r->seq_cap, 1u);
-            if (r->kind == 5 && (blocks_over || c->Blocks_RAW > r->raw_cap))
+            if (r->kind == CALL_BSHUF_ZSTD_DEV && (blocks_over || c->Blocks_RAW > r->raw_cap))
                 dc->raw_cap = grow_cap(dc->raw_cap, r->raw_cap, 1u);
-            if (r->kind == 5 && (blocks_over || c->Blocks_RLE > r->rle_cap))
+            if (r->kind == CALL_BSHUF_ZSTD_DEV && (blocks_over || c->Blocks_RLE > r->rle_cap))
                 dc->rle_cap = grow_cap(dc->rle_cap, r->rle_cap, 1u);
-            if (r->kind == 5 && (blocks_over || c->Blocks_CMP > r->cmp_cap))
+            if (r->kind == CALL_BSHUF_ZSTD_DEV && (blocks_over || c->Blocks_CMP > r->cmp_cap))
                 dc->cmp_cap = grow_cap(dc->cmp_cap, r->cmp_cap, 1u);
-            if (r->kind == 5 && blocks_over)
+            if (r->kind == CALL_BSHUF_ZSTD_DEV && blocks_over)
                 dc->all_cap = grow_cap(dc->all_cap, r->all_cap, 1u);
         }
         ++dc->n_replay;
@@ -3543,7 +3465,7 @@ static int bshuf_decode_device_impl(sbz_ctx *ctx, int codec, const sbz_bshuf_geo
     if (src_bytes == 0 || src_bytes + 3u > 0xFFFFFFFFull)
         return fail(dc, src_bytes ? SBZ_ERR_LIMIT : SBZ_ERR_ARGS, "input size %zu", src_bytes);
     memset(&r, 0, sizeof(r));
-    r.kind = (codec == SBZ_CODEC_LZ4) ? 4 : 5;
+    r.kind = (codec == SBZ_CODEC_LZ4) ? CALL_BSHUF_LZ4_DEV : CALL_BSHUF_ZSTD_DEV;
     r.dev = (sbz_devptr)dev_src;
     r.size = src_bytes;
     r.spans = copy_spans(chunks, n);
@@ -3575,7 +3497,7 @@ static int bshuf_decode_impl(sbz_ctx *ctx, int codec, uint32_t elem_size, const 
     if (src_bytes == 0 || src_bytes + 3u > 0xFFFFFFFFull)
         return fail(dc, src_bytes ? SBZ_ERR_LIMIT : SBZ_ERR_ARGS, "input size %zu", src_bytes);
     memset(&r, 0, sizeof(r));
-    r.kind = (codec == SBZ_CODEC_LZ4) ? 7 : 3;
+    r.kind = (codec == SBZ_CODEC_LZ4) ? CALL_BSHUF_LZ4 : CALL_BSHUF_ZSTD;
     r.src = host_src;
     r.dev = (sbz_devptr)dev_src;
     r.size = src_bytes;
@@ -3599,7 +3521,7 @@ static int zstd_decode_impl(sbz_ctx *ctx, const void *host_src, size_t src_size,
         return SBZ_ERR_ARGS;
     ctx->last_was_encode = 0;
     memset(&r, 0, sizeof(r));
-    r.kind = 6;
+    r.kind = CALL_ZSTD_OUT;
     r.src = host_src;
     r.dev = (sbz_devptr)dev_src;
     r.size = src_size;
@@ -3623,7 +3545,7 @@ static int bshuf_encode_device_impl(sbz_ctx *ctx, int codec, uint32_t elem_size,
     if (!ctx || !ctx->dc)
         return SBZ_ERR_ARGS;
     if (codec != SBZ_CODEC_LZ4 && codec != SBZ_CODEC_ZSTD) {
-        ctx->last_was_encode = 0; /* T25 (1.10): the message is on the decode context */
+        ctx->last_was_encode = 0; /* the message is on the decode context */
         return fail(ctx->dc, SBZ_ERR_ARGS, "unknown codec %d", codec);
     }
     if (!ctx->ec) {
@@ -3679,7 +3601,7 @@ static int ctx_query_impl(sbz_ctx *ctx)
     return ctx_wait_impl(ctx);
 }
 
-/* ---- T26: exported entry points: the context bracket (sbz_backend.h) around
+/* ---- exported entry points: the context bracket (sbz_backend.h) around
  * the implementations above, so the caller's CUDA context is current again on
  * every return. Calls between them nest (only the outermost pair switches). */
 
@@ -3826,7 +3748,7 @@ int sbz_dctx_read_buffer(sbz_dctx *dc, const char *name, void *dst, size_t *byte
     return rc;
 }
 
-/* T26: the public entry points below are thin wrappers: the context bracket
+/* The public entry points below are thin wrappers: the context bracket
  * (sbz_backend.h) around the implementation, so the caller's CUDA context is
  * current again on every return. A caller stream of another context is refused
  * before anything is queued. */

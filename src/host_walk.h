@@ -1,4 +1,4 @@
-/* Host-side, pure-CPU walk of a zstd frame list (P2 Stage 0).
+/* Host-side, pure-CPU walk of a zstd frame list (decode stage 0, on the host).
  *
  * These mirror the DS zstdgpu_CountFramesAndBlocks / CollectFrames walk on the
  * host to (a) count frames/blocks so the caller can size buffers and (b) extract
@@ -7,8 +7,8 @@
  * input returns SBZ_OK, SBZ_ERR_CORRUPT or SBZ_ERR_LIMIT, and it never reads outside
  * the input buffer or past contentSizeInBytes.
  */
-#ifndef GPUS_ZSTD_HOST_WALK_H
-#define GPUS_ZSTD_HOST_WALK_H
+#ifndef SBZ_HOST_WALK_H
+#define SBZ_HOST_WALK_H
 
 #include <stdint.h>
 
@@ -34,7 +34,7 @@ typedef struct sbz_FrameInfo {
     uint32_t cmpBlockStart;
     uint32_t rawBlockBytesStart;
     uint32_t rleBlockBytesStart;
-    /* T10: the frame has no Frame_Content_Size. uncompSize is then an upper
+    /* The frame has no Frame_Content_Size. uncompSize is then an upper
      * bound: raw bytes + RLE bytes + Block_Maximum_Size per compressed block. */
     uint32_t noContentSize;
 } sbz_FrameInfo;
@@ -55,9 +55,9 @@ typedef struct sbz_walk_error {
     char msg[192];
 } sbz_walk_error;
 
-/* memoryBlock: 4-byte-aligned, memoryBlockSizeInBytes a multiple of 4, actual
- * compressed content is contentSizeInBytes bytes (rest is zero padding), plus 4
- * more readable zero bytes for the forward bit-buffer. Counts the frames and the
+/* memoryBlock: any alignment, memoryBlockSizeInBytes readable bytes (none past
+ * them is read: they read as zero, so no padding is needed); the frames are the
+ * first contentSizeInBytes <= memoryBlockSizeInBytes of them. Counts the frames and the
  * raw/RLE/compressed blocks. Returns SBZ_OK, SBZ_ERR_CORRUPT or SBZ_ERR_LIMIT. */
 int sbz_CountFramesAndBlocks(sbz_CountFramesAndBlocksInfo *outInfo,
                             const void *memoryBlock,
@@ -77,4 +77,4 @@ int sbz_CollectFrames(sbz_OffsetAndSize *outFrames, sbz_FrameInfo *outFrameInfos
 }
 #endif
 
-#endif /* GPUS_ZSTD_HOST_WALK_H */
+#endif /* SBZ_HOST_WALK_H */

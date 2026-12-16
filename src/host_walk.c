@@ -1,4 +1,4 @@
-/* Bounded host-side walk of a zstd frame list (P2 Stage 0).
+/* Bounded host-side walk of a zstd frame list (decode stage 0, on the host).
  *
  * Pure-CPU analogues of the DS zstdgpu_CountFramesAndBlocks / CollectFrames
  * walks, driven by a small forward bit-buffer. They are used to size buffers and
@@ -136,6 +136,7 @@ static void sbz_FFBB_Skip(sbz_FwdBB *b, uint32_t bytecnt) {
     }
 }
 
+static int sbz_walk_err(sbz_walk_error *err, int code, const char *fmt, ...) SBZ_PRINTF(3, 4);
 static int sbz_walk_err(sbz_walk_error *err, int code, const char *fmt, ...) {
     if (err) {
         va_list ap;
@@ -234,7 +235,7 @@ static int sbz_ParseFrame(uint32_t frameIndex, sbz_FrameInfo *outFrameInfo, sbz_
                            frameIndex, (unsigned long long)outFrameInfo->windowSize,
                            SBZ_WINDOW_LOG_MAX);
     }
-    /* T10: no Frame_Content_Size is accepted; uncompSize becomes an upper bound
+    /* A frame without Frame_Content_Size is accepted; uncompSize becomes an upper bound
      * after the block walk and the caller decides (sbz_chain.c host_prepare) */
     if (0 == singleSegmentFlag && 0 == frameContentSizeFlag)
         outFrameInfo->noContentSize = 1;
