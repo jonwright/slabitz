@@ -36,7 +36,6 @@ import sys
 import struct
 import zlib
 
-import bitshuffle
 import h5py
 import hdf5plugin  # noqa: F401
 import numpy as np
@@ -44,6 +43,8 @@ import numpy as np
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                                 "tests"))
 from py23 import default_rng, makedirs  # noqa: E402
+from h5compat import read_chunk, bitshuffle_filter  # noqa: E402
+from bshuf_compat import bitshuffle  # noqa: E402  (the package, or its numpy backport)
 from zstd_compat import zstd  # noqa: E402
 
 
@@ -151,12 +152,12 @@ def main(argv=None):
         for name, dt, n, nel in BASELINE:
             arr = det(n, 1000 + seed_of(name), dt)
             f.create_dataset(name, data=arr, chunks=(n,),
-                             **hdf5plugin.Bitshuffle(nelems=nel, cname="zstd"))
+                             **bitshuffle_filter(nel, "zstd"))
     with h5py.File(scratch, "r") as f:
         for name, dt, n, nel in BASELINE:
             ds = f[name]
             e = np.dtype(dt).itemsize
-            _, chunk = ds.id.read_direct_chunk((0,))
+            chunk = read_chunk(ds.id, (0,))
             open(os.path.join(data, name + ".chunk.bin"), "wb").write(chunk)
             open(os.path.join(data, name + ".expected.bin"), "wb").write(ds[()].tobytes())
             io.open(os.path.join(data, name + ".elem"), "w", encoding="utf-8").write(str(e))

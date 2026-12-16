@@ -183,7 +183,8 @@ def check_against_zstandard():
     return compared
 
 
-def test_zstd_compat():
+def check_zstd_compat():
+    """The checks; returns the bytes compared."""
     print("selected: %s" % zstd_compat.BACKEND)
     print("backport: libzstd %s from %s" % (B.zstd_version, B.path))
     n = check_backport()
@@ -198,6 +199,10 @@ def test_zstd_compat():
     return n
 
 
+def test_zstd_compat():
+    check_zstd_compat()    # pytest wants None back
+
+
 if __name__ == "__main__":
-    n = test_zstd_compat()
+    n = check_zstd_compat()
     print("PASS: %d B compared" % n)

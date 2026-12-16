@@ -191,7 +191,7 @@ def frame_spans(buf):
         if magic != ZSTD_MAGIC:
             raise ValueError("bad magic at %d" % pos)
         orig = pos
-        desc = buf[pos + 4]
+        desc = bytearray(buf[pos + 4:pos + 5])[0]  # an int on Python 2 too
         single = bool(desc & 0x20)
         cab = 5
         if not single:
@@ -905,7 +905,7 @@ def _collect(proc, jp):
         return ("crash", proc.returncode, (err or "")[:300])
     line = out.strip().splitlines()[-1]
     if line.startswith("RESULT "):
-        parts = line.split(maxsplit=2)
+        parts = line.split(None, 2)
         kind = parts[1]
         rc = parts[2] if len(parts) > 2 else ""
         return (kind, rc, line)

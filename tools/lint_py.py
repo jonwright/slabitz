@@ -336,6 +336,10 @@ class Checker(ast.NodeVisitor):
                 self.add(node, 'LIB', 'subprocess keyword(s) %s are Python 3' % ', '.join(bad))
         if isinstance(node.func, ast.Attribute):
             m = node.func.attr
+            # s.split(maxsplit=n): Python 3 (a regex .split(s, maxsplit=n) has a positional
+            # argument, and takes the keyword on 2.7 too)
+            if m in ('split', 'rsplit') and 'maxsplit' in kws and not node.args:
+                self.add(node, 'LIB', 'str.%s(maxsplit=) is Python 3; use %s(None, n)' % (m, m))
             if m in PY3_METHODS and not (m == 'hex' and node.args):
                 if not (func in PY3_ATTRS):
                     self.add(node, 'LIB', PY3_METHODS[m])

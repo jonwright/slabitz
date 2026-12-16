@@ -24,6 +24,7 @@ import tempfile
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "tests"))
 from py23 import temp_dir, as_bytes  # noqa: E402
+from h5compat import read_chunk  # noqa: E402
 from run_bslz4_chain import (load, read_buf, make_h5, Span, KDIR, find_chunked,  # noqa: E402
                              SBZ_ERR_CORRUPT)
 
@@ -146,7 +147,7 @@ def main():
         import hdf5plugin  # noqa: F401
         with h5py.File(path, "r") as f:
             ds = find_chunked(f)
-            raws = [as_bytes(ds.id.read_direct_chunk((i, 0, 0))[1]) for i in range(16)]
+            raws = [as_bytes(read_chunk(ds.id, (i, 0, 0))) for i in range(16)]
             want = ds[:16].tobytes()
             e = ds.dtype.itemsize
             fb = ds.shape[1] * ds.shape[2] * e

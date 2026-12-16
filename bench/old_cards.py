@@ -24,6 +24,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "tests"))
 from run_bshuf_chain import find_chunked  # noqa: E402
 from py23 import perf_counter, as_bytes  # noqa: E402
+from h5compat import read_chunk  # noqa: E402
 
 KDIR = os.environ.get("SLABITZ_KERNEL_DIR", os.path.join(ROOT, "build"))
 
@@ -137,7 +138,7 @@ def gpu_rate(path, batch, total):
         ds = find_chunked(f)
         e = ds.dtype.itemsize
         load, decode, read_buf, _, entry, Span = chain_for(ds)
-        raw = [ds.id.read_direct_chunk((i, 0, 0))[1] for i in range(total)]
+        raw = [read_chunk(ds.id, (i, 0, 0)) for i in range(total)]
         want0 = ds[0:batch].tobytes()
     lib = load()
     err = ct.create_string_buffer(512)

@@ -21,6 +21,7 @@ if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "tests"))
 from py23 import perf_counter, default_rng, as_bytes  # noqa: E402
+from h5compat import read_chunk, zstd_fallback, decode_chunk, hdf5plugin_decode  # noqa: E402
 
 import slabitz  # noqa: E402
 try:
@@ -70,11 +71,15 @@ def _read_real_chunks(fname, limit):
         n = min(limit, ds.shape[0])
         frame_shape = ds.shape[1:]
         dtype = ds.dtype
-        ref = np.asarray(ds[:n])
         raw_chunks = []
         for i in range(n):
-            _, buf = ds.id.read_direct_chunk((i,) + (0,) * (ds.ndim - 1))
+            buf = read_chunk(ds.id, (i,) + (0,) * (ds.ndim - 1))
             raw_chunks.append(as_bytes(buf))
+        if not zstd_fallback():
+            ref = np.asarray(ds[:n])
+        else:  # T29b: Python 2 (no hdf5plugin-zstd): the CPU reference decoder
+            ref = np.frombuffer(b"".join(decode_chunk(c, dtype) for c in raw_chunks),
+                                dtype).reshape((n,) + tuple(frame_shape))
     return raw_chunks, dtype, frame_shape, ref
 
 
@@ -421,13 +426,7 @@ def test_corrupt_zstd_256k_batch_preserves_last_chunk():
 def _h5_decode_chunk(chunk_bytes, shape, dtype, codec, block_bytes):
     e = np.dtype(dtype).itemsize
     cname = "lz4" if codec == slabitz.LZ4 else "zstd"
-    with h5py.File("mem_py_enc.h5", "w", driver="core", backing_store=False) as f:
-        ds = f.create_dataset(
-            "d", shape=shape, dtype=dtype, chunks=shape,
-            **hdf5plugin.Bitshuffle(nelems=block_bytes // e, cname=cname)
-        )
-        ds.id.write_direct_chunk((0,) * len(shape), chunk_bytes)
-        return ds[:]
+    return hdf5plugin_decode(chunk_bytes, shape, dtype, cname, block_bytes // e)
 
 
 @pytest.mark.gpu

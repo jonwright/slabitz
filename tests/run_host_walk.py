@@ -382,7 +382,7 @@ def build_corrupt_cases():
                 SBZ_ERR_CORRUPT)
     # E. reserved descriptor bit (bit 3) set
     fr = raw_frame(tiny)
-    add_corrupt("E-reserved-desc-bit", fr[:4] + bytes(bytearray([fr[4] | 0x08])) + fr[5:], SBZ_ERR_CORRUPT)
+    add_corrupt("E-reserved-desc-bit", fr[:4] + bytes(bytearray([bytearray(fr)[4] | 0x08])) + fr[5:], SBZ_ERR_CORRUPT)
     # F. Dictionary_ID field (T09: UNSUPPORTED, any value, including 0)
     add_corrupt("F-dict-id", struct.pack("<I", ZSTD_MAGIC) + bytes(bytearray([0x21, 0x07, 0x05])),
                 SBZ_ERR_UNSUPPORTED, "frame 0: dictionary")

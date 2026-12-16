@@ -35,7 +35,11 @@ def _packbits_le(bits):
 
 try:
     import h5py
-    import hdf5plugin
+    import hdf5plugin  # noqa: F401  (registers the filters)
+    import sys
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(
+        os.path.abspath(__file__)))), "tests"))
+    from h5compat import bitshuffle_filter, read_chunk
     _HAVE_H5 = True
 except Exception:  # pragma: no cover
     _HAVE_H5 = False
@@ -157,10 +161,8 @@ def _nelems(block_bytes, elem_size):
 
 
 def _filter(block_bytes, elem_size, cname, clevel):
-    ne = _nelems(block_bytes, elem_size)
-    if clevel is not None:
-        return hdf5plugin.Bitshuffle(nelems=ne, cname=cname, clevel=clevel)
-    return hdf5plugin.Bitshuffle(nelems=ne, cname=cname)
+    """create_dataset keyword arguments (tests/h5compat.py: any hdf5plugin)."""
+    return bitshuffle_filter(_nelems(block_bytes, elem_size), cname, clevel)
 
 
 def h5_chunks(frames, enc_name):
@@ -173,8 +175,8 @@ def h5_chunks(frames, enc_name):
     try:
         with h5py.File(p, "w") as f:
             ds = f.create_dataset("data", data=fr, chunks=(1,) + fr.shape[1:],
-                                  compression=_filter(bb, fr.dtype.itemsize, cname, lvl))
-            return [ds.id.read_direct_chunk((i,) + (0,) * (fr.ndim - 1))[1] for i in range(fr.shape[0])]
+                                  **_filter(bb, fr.dtype.itemsize, cname, lvl))
+            return [read_chunk(ds.id, (i,) + (0,) * (fr.ndim - 1)) for i in range(fr.shape[0])]
     finally:
         import shutil
         shutil.rmtree(td, ignore_errors=True)

@@ -18,6 +18,7 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tests"))
 from py23 import run  # noqa: E402
+from h5compat import read_chunk  # noqa: E402
 
 if os.environ.get("SLABITZ_TRACE") != "1":
     env = dict(os.environ, SLABITZ_TRACE="1")
@@ -56,7 +57,7 @@ BATCH = 16
 with h5py.File(path, "r") as f:
     ds = find_chunked(f)
     e = ds.dtype.itemsize
-    raw = [ds.id.read_direct_chunk((i, 0, 0))[1] for i in range(BATCH)]
+    raw = [read_chunk(ds.id, (i, 0, 0)) for i in range(BATCH)]
 src = b"".join(raw)
 offs = [0]
 for r in raw:

@@ -22,5 +22,5 @@ def write_h5(frames, out_path, enc_name, dataset="data"):
         for name, a in arrays.items():
             arr = np.ascontiguousarray(a)
             f.create_dataset(name, data=arr, chunks=arr.shape if arr.ndim == 1 else (1,) + arr.shape[1:],
-                             compression=metrics._filter(bb, arr.dtype.itemsize, cname, lvl))
+                             **metrics._filter(bb, arr.dtype.itemsize, cname, lvl))
     return out_path

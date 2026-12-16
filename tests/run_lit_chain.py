@@ -71,6 +71,7 @@ def main():
     lits = cpu_ref_dl.decompress_huffman_literals(block, lit_streams, huff_table, bits_max)
     print("CPU literals len=%d" % len(lits))
 
+    lits, truth = bytearray(lits), bytearray(truth)   # ints on Python 2 too
     mism = [i for i in range(min(len(lits), len(truth))) if lits[i] != truth[i]]
     ok = (not mism) and len(lits) == len(truth)
     print("%s: CPU literal ref vs oracle (%d vs %d, %d mismatch)"

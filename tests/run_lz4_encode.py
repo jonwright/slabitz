@@ -19,13 +19,14 @@ import sys
 import threading
 import time
 
-import bitshuffle
+from bshuf_compat import bitshuffle  # the package, or its numpy backport (Python 2)
 import h5py
 import hdf5plugin  # noqa: F401
 from lz4_compat import lz4_block  # lz4.block, or its ctypes backport
 import numpy as np
 
 from py23 import perf_counter, as_bytes, default_rng
+from h5compat import hdf5plugin_decode, read_dataset
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "tools"))
@@ -166,13 +167,8 @@ def decode_chunk_lz4_hand(chunk_bytes, elem_size, dtype):
 def decode_chunk_hdf5plugin(chunk_bytes, shape, dtype, block_bytes):
     """Decode filter-32008 chunk via h5py + hdf5plugin."""
     e = np.dtype(dtype).itemsize
-    with h5py.File("mem_t18.h5", "w", driver="core", backing_store=False) as f:
-        ds = f.create_dataset(
-            "d", shape=shape, dtype=dtype, chunks=shape,
-            **hdf5plugin.Bitshuffle(nelems=block_bytes // e, cname="lz4")
-        )
-        ds.id.write_direct_chunk((0,) * len(shape), chunk_bytes)
-        return ds[:].view(np.uint8).tobytes()
+    a = hdf5plugin_decode(chunk_bytes, shape, dtype, "lz4", block_bytes // e)
+    return a.view(np.uint8).tobytes()
 
 
 def gpu_encode_frames(lib, ctx, drv, frames_list, block_bytes):
@@ -237,11 +233,11 @@ def load_matrix_cases():
         mask4m = f["mask"][:].astype(bool)
     datasets = {}
     with h5py.File(os.path.join(ex, "silicon_u16_zstd2_256k.h5"), "r") as f:
-        datasets["silicon"] = (f["entry_0000/ESRF-ID11/eiger/data"][0], mask4m)
+        datasets["silicon"] = (read_dataset(f["entry_0000/ESRF-ID11/eiger/data"], 0), mask4m)
     with h5py.File(os.path.join(ex, "ceo2_u32_zstd2_256k.h5"), "r") as f:
-        datasets["ceo2"] = (f["entry_0000/ESRF-ID11/eiger/data"][0], mask4m)
+        datasets["ceo2"] = (read_dataset(f["entry_0000/ESRF-ID11/eiger/data"], 0), mask4m)
     with h5py.File(os.path.join(ex, "thaumatin_9_1_000001.h5"), "r") as f:
-        th = f["data"][0]
+        th = read_dataset(f["data"], 0)
         datasets["thaumatin"] = (th, th == 65535)
 
     out = []
@@ -353,10 +349,10 @@ def run_bench(lib, ctx, drv, pac_path):
     with h5py.File(os.path.join(ex, "mask.h5"), "r") as f:
         mask4m = f["mask"][:].astype(bool)
     with h5py.File(os.path.join(ex, "silicon_u16_zstd2_256k.h5"), "r") as f:
-        si = f["entry_0000/ESRF-ID11/eiger/data"][0].astype(np.uint16)
+        si = read_dataset(f["entry_0000/ESRF-ID11/eiger/data"], 0).astype(np.uint16)
         si[mask4m] = 0
     with h5py.File(os.path.join(ex, "ceo2_u32_zstd2_256k.h5"), "r") as f:
-        ce = f["entry_0000/ESRF-ID11/eiger/data"][0].astype(np.uint32)
+        ce = read_dataset(f["entry_0000/ESRF-ID11/eiger/data"], 0).astype(np.uint32)
         ce[mask4m] = 0
 
     nframes = 16

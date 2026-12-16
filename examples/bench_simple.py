@@ -3,6 +3,7 @@
 
 Builds inputs outside the timed loops, warms up once, and reports the median
 of `--reps` repetitions. Always verifies GPU outputs byte-exact against CPU.
+Runs on Python 2.7 too. There hdf5plugin 2.3.2 has no bitshuffle-zstd, so only LZ4 runs.
 """
 
 from __future__ import print_function, division
@@ -39,6 +40,15 @@ import slabitz  # noqa: E402
 from slabitz import _backend_drv as drv  # noqa: E402
 
 
+def bitshuffle_filter(nelems, cname):
+    """hdf5plugin.Bitshuffle keyword arguments, or None where this hdf5plugin cannot do
+    `cname` (2.3.2, the last release for Python 2, has LZ4 only)."""
+    try:
+        return dict(hdf5plugin.Bitshuffle(nelems=nelems, cname=cname))
+    except TypeError:
+        return dict(hdf5plugin.Bitshuffle(nelems=nelems, lz4=True)) if cname == "lz4" else None
+
+
 def make_detector_frames(nframes, shape, dtype, seed=7):
     rng = np.random.RandomState(seed)
     frames = rng.poisson(0.5, size=(nframes,) + tuple(shape)).astype(dtype)
@@ -59,19 +69,19 @@ def cpu_encode_hdf5(frames, codec_name, block_bytes):
                 "d",
                 data=frames,
                 chunks=(1,) + frames.shape[1:],
-                **hdf5plugin.Bitshuffle(nelems=nelems, cname=codec_name)
+                **bitshuffle_filter(nelems, codec_name)
             )
             f.flush()
         t_enc = perf_counter() - t0
 
         with h5py.File(tmp.name, "r") as f:
             ds = f["d"]
-            chunks = [ds.id.read_direct_chunk((i, 0, 0))[1] for i in range(frames.shape[0])]
+            comp_bytes = ds.id.get_storage_size()   # the chunks' stored bytes
             t0 = perf_counter()
             decoded = ds[:]
             t_dec = perf_counter() - t0
             assert np.array_equal(decoded, frames)
-    return chunks, t_enc, t_dec
+    return comp_bytes, t_enc, t_dec
 
 
 def bench_codec(dec, frames, codec, codec_name, block_bytes, reps):
@@ -81,8 +91,7 @@ def bench_codec(dec, frames, codec, codec_name, block_bytes, reps):
     raw_bytes = frames.nbytes
 
     # CPU reference (single pass for chunks + baseline timing)
-    cpu_chunks, cpu_enc_s, cpu_dec_s = cpu_encode_hdf5(frames, codec_name, block_bytes)
-    cpu_comp_bytes = sum(len(c) for c in cpu_chunks)
+    cpu_comp_bytes, cpu_enc_s, cpu_dec_s = cpu_encode_hdf5(frames, codec_name, block_bytes)
 
     # Pre-stage device buffers for device-resident GPU encode/decode timing
     d_frames = drv.asarray(frames)
@@ -191,8 +200,12 @@ def main():
 
     compared = 0
     with slabitz.Decoder(device=0) as dec:
-        compared += bench_codec(dec, frames, slabitz.LZ4, "lz4", 57344, args.reps)
-        compared += bench_codec(dec, frames, slabitz.ZSTD, "zstd", 253952, args.reps)
+        for codec, name, block_bytes in ((slabitz.LZ4, "lz4", 57344), (slabitz.ZSTD, "zstd", 253952)):
+            if bitshuffle_filter(block_bytes // dt.itemsize, name) is None:
+                print("{:4s}: not run (hdf5plugin {} has no bitshuffle-{})".format(
+                    name.upper(), hdf5plugin.version, name))
+                continue
+            compared += bench_codec(dec, frames, codec, name, block_bytes, args.reps)
 
     assert compared > 0
     print("PASS: {} bytes verified".format(compared))

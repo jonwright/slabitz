@@ -163,7 +163,8 @@ FCS_BYTES = {0: 1, 1: 2, 2: 4, 3: 8}
 
 
 def parse_frame_header(frame):
-    desc = frame[4]
+    hdr = bytearray(frame[:6])          # ints from indexing on Python 2 too
+    desc = hdr[4]
     single = bool(desc & 0x20)
     checksum = bool(desc & 0x04)
     fcs_flag = (desc >> 6) & 3
@@ -173,7 +174,7 @@ def parse_frame_header(frame):
     pos = 5
     window = None
     if not single:
-        wd = frame[pos]
+        wd = hdr[pos]
         pos += 1
         wbase = 1 << (10 + (wd >> 3))
         window = wbase + (wbase >> 3) * (wd & 7)

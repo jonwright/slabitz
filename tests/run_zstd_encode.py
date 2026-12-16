@@ -27,7 +27,8 @@ import numpy as np
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 sys.path.insert(0, os.path.join(ROOT, "tests"))
-from py23 import perf_counter, default_rng, as_bytes, run  # noqa: E402
+from py23 import perf_counter, default_rng, as_bytes, run, from_le  # noqa: E402
+from h5compat import hdf5plugin_decode, read_dataset  # noqa: E402
 import pac_ref  # noqa: E402
 
 LIB = os.path.join(ROOT, "build", "libslabitz.so")
@@ -166,20 +167,7 @@ def pac_compress(pac, enc, arr, block_bytes, sbz_lib):
 
 
 def decode_hdf5plugin(chunk_bytes, shape, dtype):
-    with tempfile.NamedTemporaryFile(suffix=".h5", delete=False) as tf:
-        path = tf.name
-    try:
-        with h5py.File(path, "w") as f:
-            ds = f.create_dataset(
-                "d", shape=shape, dtype=dtype, chunks=shape,
-                **hdf5plugin.Bitshuffle(nelems=0, cname="zstd"))
-
-            ds.id.write_direct_chunk((0,) * len(shape), chunk_bytes)
-        with h5py.File(path, "r") as f:
-            return f["d"][:]
-    finally:
-        if os.path.exists(path):
-            os.unlink(path)
+    return hdf5plugin_decode(chunk_bytes, shape, dtype, "zstd")  # decode_chunk on Python 2
 
 
 def write_pacc_corpus(path, records):
@@ -206,11 +194,11 @@ def load_matrix_cases():
         mask4m = f["mask"][:].astype(bool)
     datasets = {}
     with h5py.File(os.path.join(ex, "silicon_u16_zstd2_256k.h5"), "r") as f:
-        datasets["silicon"] = (f["entry_0000/ESRF-ID11/eiger/data"][0], mask4m)
+        datasets["silicon"] = (read_dataset(f["entry_0000/ESRF-ID11/eiger/data"], 0), mask4m)
     with h5py.File(os.path.join(ex, "ceo2_u32_zstd2_256k.h5"), "r") as f:
-        datasets["ceo2"] = (f["entry_0000/ESRF-ID11/eiger/data"][0], mask4m)
+        datasets["ceo2"] = (read_dataset(f["entry_0000/ESRF-ID11/eiger/data"], 0), mask4m)
     with h5py.File(os.path.join(ex, "thaumatin_9_1_000001.h5"), "r") as f:
-        th = f["data"][0]
+        th = read_dataset(f["data"], 0)
         datasets["thaumatin"] = (th, th == 65535)
     out = []
     for name, (raw, m) in datasets.items():
@@ -326,7 +314,7 @@ def run_tests(fast=False):
         cases.append(("small_tail_u32", rng.integers(0, 1000, size=5, dtype=np.uint32), 8192, False))
 
         # CF-05 adversarial: dense 4-byte matches at plane offset P with 1-byte random literals
-        import bitshuffle
+        from bshuf_compat import bitshuffle  # the package, or its numpy backport (Python 2)
         def make_adversarial_dense_match(dt, blk):
             e = np.dtype(dt).itemsize
             plane = blk // (8 * e)
@@ -359,7 +347,7 @@ def run_tests(fast=False):
             # 1. GPU decode round-trip
             gpu_decode_verify(lib, ctx, cu, [ch], [arr], elem, blk)
             if label == "rle_131072":
-                bh0 = ch[25] | (ch[26] << 8) | (ch[27] << 16)
+                bh0 = from_le(ch[25:28])
                 assert ((bh0 >> 1) & 3) == 1 and (bh0 >> 3) == 131071, (
                     "rle_131072 Guard 3 failed: btype=%d bsize=%d" % ((bh0 >> 1) & 3, bh0 >> 3)
                 )
@@ -493,7 +481,7 @@ def run_tests(fast=False):
                     cu.free(ptr)
 
             # Frame header for 131072 bytes: 4B magic + 1B FHD (0xA0) + 4B FCS = 9B.
-            bh0 = frame[9] | (frame[10] << 8) | (frame[11] << 16)
+            bh0 = from_le(frame[9:12])
             assert ((bh0 >> 1) & 3) == 0 and (bh0 >> 3) == 131072, (
                 "erratum_csize_131072 Guard 1 failed: btype=%d bsize=%d" % ((bh0 >> 1) & 3, bh0 >> 3)
             )
@@ -601,7 +589,7 @@ def run_bench():
             ("ceo2_u32", "ceo2_u32_zstd2_256k.h5", np.uint32),
         ):
             with h5py.File(os.path.join(ex, fname), "r") as f:
-                arr = f["entry_0000/ESRF-ID11/eiger/data"][0].astype(dt, copy=False)
+                arr = read_dataset(f["entry_0000/ESRF-ID11/eiger/data"], 0).astype(dt, copy=False)
             elem = arr.dtype.itemsize
             raw = np.ascontiguousarray(arr).tobytes()
             frame_bytes = len(raw)

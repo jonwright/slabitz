@@ -64,7 +64,7 @@ def run_gpu(drv, fn, counters, data_words, huf_refs, weight_count, out_len):
     kparams.check_args("DecodeHuffmanWeights", args)
     fn(grid=(1, 1, 1), block=(32, 1, 1), args=args)
     drv.synchronize()
-    return list(oM.to_host(out_len))
+    return list(bytearray(oM.to_host(out_len)))   # ints on Python 2 too
 
 
 def main():

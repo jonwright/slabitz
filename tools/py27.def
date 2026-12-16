@@ -1,6 +1,8 @@
 # Python 2.7 image for the slabitz tests (T29, T29b): the snakepit legacy image
 # (Ubuntu 18.04, Python 2.7.17, numpy 1.16.6, h5py 2.10.0 on HDF5 1.10.4) plus the
-# packages the tests import, at the last releases for Python 2. The user site
+# packages the tests import, at the last releases for Python 2, and bslz4_to_sparse
+# 0.0.23 (its decompress is the zstd reference decoder on 2.7: tests/h5compat.py
+# decode_chunk; its py2.py3 wheel, never a source build). The user site
 # (~/.local) is switched off, so a run sees these packages and nothing else.
 # libzstd and liblz4 come from the slabitz environment through SLABITZ_LIBZSTD and
 # SLABITZ_LIBLZ4 (tests/zstd_compat.py, tests/lz4_compat.py); Ubuntu 18.04's
@@ -14,10 +16,11 @@ From: /data/id11/jon/hdftest/slabitz/shared/py27/snakepit-legacy.sif
 
 %post
     python2.7 -m pip install --no-cache-dir hdf5plugin==2.3.2 pytest==4.6.11
-    PYTHONNOUSERSITE=1 python2.7 -c "import numpy, h5py, hdf5plugin, pytest; print(numpy.__version__, h5py.version.version, hdf5plugin.version, pytest.__version__)"
+    python2.7 -m pip install --no-cache-dir --only-binary bslz4_to_sparse bslz4_to_sparse==0.0.23
+    PYTHONNOUSERSITE=1 python2.7 -c "import numpy, h5py, hdf5plugin, pytest, bslz4_to_sparse; print(numpy.__version__, h5py.version.version, hdf5plugin.version, pytest.__version__, bslz4_to_sparse.version)"
 
 %environment
     export PYTHONNOUSERSITE=1
 
 %test
-    python2.7 -c "import numpy, h5py, hdf5plugin, pytest"
+    python2.7 -c "import numpy, h5py, hdf5plugin, pytest, bslz4_to_sparse; assert bslz4_to_sparse.version == '0.0.23'; assert numpy.__version__ == '1.16.6'"

@@ -161,6 +161,7 @@ def main():
     g_lits = as_bytes(raw[:lit_byte_len])
     print("GPU literals len=%d" % lit_byte_len)
 
+    g_lits, cpu_lits, truth = bytearray(g_lits), bytearray(cpu_lits), bytearray(truth)  # ints on 2.7
     mism_g = [i for i in range(min(len(g_lits), len(truth))) if g_lits[i] != truth[i]]
     ok_g = (not mism_g) and len(g_lits) == len(truth)
     print("%s: GPU literals vs oracle (%d vs %d, %d mismatch)"

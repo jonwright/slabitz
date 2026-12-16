@@ -34,6 +34,7 @@ import tempfile
 import time
 
 from py23 import run, TimeoutExpired, temp_dir, as_bytes, monotonic, default_rng
+from h5compat import read_chunk, bitshuffle_filter
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LIB = os.path.join(ROOT, "build", "libslabitz.so")
@@ -135,7 +136,7 @@ def make_h5(specs, dirpath):
             a = gen_data(kind, dt, n, seed)
             chunk = (ces,) if ces else (n,)
             f.create_dataset(name, data=a, chunks=chunk,
-                             **hdf5plugin.Bitshuffle(nelems=nel, cname="lz4"))
+                             **bitshuffle_filter(nel, "lz4"))
     out = []
     with h5py.File(fn, "r") as f:
         for name, dt, n, nel, ces, seed, kind in specs:
@@ -145,7 +146,7 @@ def make_h5(specs, dirpath):
             nch = int(math.ceil(n / csz))
             raw = []
             for i in range(nch):
-                _, chunk = ds.id.read_direct_chunk((i,))
+                chunk = read_chunk(ds.id, (i,))
                 raw.append(as_bytes(chunk))
             out.append((name, dt, raw, ds[()].tobytes(), csz, n))
     return out
@@ -511,7 +512,7 @@ def run_h5_both(path, frames):
         nchunks = int(np.ceil(ds.shape[0] / ds.chunks[0]))
         raw = []
         for i in range(min(nframes, nchunks)):
-            _, chunk = ds.id.read_direct_chunk(tuple([i] + [0] * (ds.ndim - 1)))
+            chunk = read_chunk(ds.id, tuple([i] + [0] * (ds.ndim - 1)))
             raw.append(as_bytes(chunk))
         nout = sum(struct.unpack(">Q", r[0:8])[0] for r in raw)
         want = ds[0:nframes].reshape(-1).tobytes()[:nout]
@@ -633,7 +634,7 @@ def run_h5(path, frames):
         nchunks = int(np.ceil(ds.shape[0] / ds.chunks[0]))
         raw = []
         for i in range(min(nframes, nchunks)):
-            _, chunk = ds.id.read_direct_chunk(tuple([i] + [0] * (ds.ndim - 1)))
+            chunk = read_chunk(ds.id, tuple([i] + [0] * (ds.ndim - 1)))
             raw.append(as_bytes(chunk))
         nout = sum(struct.unpack(">Q", r[0:8])[0] for r in raw)
         want = ds[0:nframes].reshape(-1).tobytes()[:nout]

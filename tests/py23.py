@@ -119,6 +119,7 @@ def run(cmd, timeout=None, capture=False, text=False, check=False, input=None, *
     finally:
         if timer is not None:
             timer.cancel()
+            timer.join()   # else a timer thread still waiting at exit prints an exception
     if fired:
         raise TimeoutExpired(cmd, timeout, out, err)
     r = Completed(cmd, p.returncode, out, err)
