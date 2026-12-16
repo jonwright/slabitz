@@ -183,9 +183,12 @@ to an output buffer.
 ## Plan and next steps
 
 The single actionable plan is `docs/dev/README.md`. Before the release, in
-order: `T19b` encoder gate, `T28` encoder API, `T23` test harness speed, `ext`
-validators, then `T27` (release hygiene and the release checks: `T16` wheel
-install, `T15` bslz4_to_sparse hook, `T05` old cards). `T21` and `T10` part 2
+order (from the 2026-12-16 audit, `docs/dev/release_audit.md`): `T30` tests that
+can fail (absorbs `T23`), `T31` cleanup for maintainers, `T32` correctness
+fixes, `T19b` encoder gate, `T33` public API (absorbs `T28`), `T34` centre +
+zigzag, `ext` validators, then `T27` (release hygiene, docs for people, and the
+release checks: `T16` wheel install, `T15` bslz4_to_sparse hook, `T05` old
+cards). `T21` and `T10` part 2
 are wontfix. Completed task files and reports live in `docs/archive/dev/` and
 `docs/history.md`.
 

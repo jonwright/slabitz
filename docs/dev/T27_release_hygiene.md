@@ -1,12 +1,12 @@
-# T27: Release hygiene, header contract, plan-doc refresh, release checks
+# T27: Release hygiene, docs for people, plan-doc refresh, release checks
 
 Status: todo, the last task before the release
-Executor: worker (DeepSeek) for Parts A, C, D, E; Claude for Part B (C
-contract text needs the runtime read); the user for Part F (hardware, pip).
+Executor: worker (DeepSeek) for Parts A, C, D, E, with Claude checking every
+sentence of Part C against the code; the user for Part F (hardware, pip).
 Reviewed by Claude.
-Depends on: T25 (merged; the async contract it wrote is the base for Part B),
-and every task in the "Before the release" table of `docs/dev/README.md`:
-T29, T19b, T28, T23, ext (T26 merged). Do not start until they are merged.
+Depends on: every task in the "Before the release" table of `docs/dev/README.md`:
+T30, T31, T32, T19b, T33, T34, ext (T26, T29, T29b merged; T23 went into T30,
+T28 into T33). Do not start until they are merged.
 Branch: `t27-release-hygiene` (a fresh branch from `main` at that point; the
 old remote branch of that name only carried this task file)
 
@@ -86,7 +86,10 @@ No kernel or C runtime behaviour changes here, so no gate run.
 6. **No sdist.** Out of scope (the build needs slangc and CUDA). Record the
    decision in the report and in `docs/dev/README.md` minor items.
 
-## Part B: header and docs contract (Claude)
+## Part B: moved (2026-12-16)
+
+Items 1-6 (the header contract) moved to T33, which rewrites `include/slabitz.h`;
+items 7-9 (Python validation) moved to T32. The text is kept below for those tasks.
 
 T25 wrote the queueing contract (inputs live until the wait, RETRY, 64-byte
 `dev_src` slack). Still missing in `include/slabitz.h`, each to be checked
@@ -122,7 +125,10 @@ Python (small validation, `slabitz/__init__.py`):
    the caller passes `elem_size` (already works). Say so in the docstring
    (a `uint8` view of `uint16` frames needs `elem_size=2`).
 
-## Part C: user docs (worker)
+## Part C: user docs, written for people (worker drafts, Claude checks)
+
+Audit items D1-D9 (`release_audit.md`), B5's interop docs and A8's variable table.
+Items 1-4 are from the 2026-12-03 review; items 5-14 are from the 2026-12-16 audit.
 
 1. `docs/api.md` C API list: add `sbz_version`, `sbz_ctx_error`,
    `sbz_zstd_frame_sizes`, `sbz_bshuf_output_bytes`. Same in `README.md:127`.
@@ -135,6 +141,76 @@ Python (small validation, `slabitz/__init__.py`):
    same stream, is required before another stream reads `out`.
 4. `docs/index.md`: the plain-`.zst` limits apply to the C API only (Python
    has no plain-zstd entry). Say so.
+5. **README for users first.** Order:
+   1. what slabitz is (two sentences);
+   2. `pip install slabitz` (wheels for x86_64 and ppc64le, any Python 2.7+);
+   3. requirements: an NVIDIA driver with CUDA 12 support for sm_50+; driver
+      340 for Kepler sm_35, from the fatbins; Linux; no CUDA toolkit;
+   4. a 10-line example with `slabitz.Codec`;
+   5. limits and security (the `docs/index.md` wording; no task numbers);
+   6. links to the docs site.
+
+   Building from source moves to `CONTRIBUTING.md` (item 6). Drop "MVP". Add
+   V100 `sm_70` to the verified GPUs, and "newer via PTX".
+6. **`CONTRIBUTING.md` for people,** not agents:
+   - the build outside ESRF, step by step, as T30 Part F left it working: pixi,
+     `tools/setup_workspace.sh`, `bash tools/sbz.sh build|test|pytest|lint`;
+   - pac-zstd as an optional test dependency, and `patchelf`;
+   - where the data comes from: the example data on Zenodo,
+     `10.5281/zenodo.23361659` (as in bslz4_to_sparse), thaumatin from Zenodo
+     2412270, and `python3 -m tools.synth` for `SLABITZ_SYNTH`;
+   - the repository layout (after T31);
+   - how kernels are built (Slang -> CUDA -> cubin/fatbin, one module per
+     kernel, the kernel ID);
+   - the test rules that matter (compared counts, NOT RUN, `timeout`);
+   - the py2/py3 rule and `sbz lint`;
+   - the gate;
+   - how a release is made (`release.yml`, tag `v<version>`).
+
+   It links to `AGENTS.md` for the ESRF agent workflow, and `AGENTS.md` links
+   back.
+7. **CUDA interop page** `docs/interop.md`, modelled on bslz4_to_sparse's
+   `docs/real/ex14_gpu_libraries.md`:
+   - decoded frames handed to cupy, torch, jax, numba and pycuda, through
+     `__cuda_array_interface__` and DLPack;
+   - whose memory, and when the data is complete (the implicit wait of T33);
+   - using a result on another library's stream;
+   - `decode_device` into a buffer the caller owns.
+
+   It is backed by `examples/interop.py`, which skips each library that is not
+   installed and says so.
+8. **C example** `examples/c/decode_encode.c` with a Makefile line. It encodes
+   one frame and decodes it back through the public header only. Run it in
+   acceptance 9.
+9. **Environment variables:** one table in `docs/api.md`, from the T32 report,
+   with the test-only switches marked.
+10. **`CHANGELOG.md`:**
+    - a `0.0.1` entry (the first release, 2026-11-29);
+    - the `0.0.2` entry covering T11b (call-wide `CORRUPT`), T24 (speed), T25
+      (several calls in flight, RETRY, inputs live until the wait), T26, T29
+      and T29b (Python 2.7), T30-T34 (API changes and breaks from the T32 and
+      T33 reports, the uncompressed bitshuffle codec, zigzag marked
+      experimental).
+
+    Written for users, with no task numbers in the text.
+11. **No task numbers** in the user-facing text (README, CHANGELOG, the site
+    pages, docstrings): `git grep -n -E '\bT[0-9]{2}[a-z]?\b' -- README.md
+    CHANGELOG.md CONTRIBUTING.md docs/*.md ':!docs/history.md' slabitz` prints
+    nothing.
+12. **`docs/history.md`:**
+    - out of the `mkdocs.yml` navigation and the README;
+    - it stays in the repository;
+    - retitle it from "gpuzstd history" to "slabitz development history", and
+      say that it covers 2026-11-18 to the release.
+13. **Authors (README and `docs/index.md`, once).** Jon Wright (direction,
+    testing on hardware). Claude (Anthropic) drove the DeepSeek V4 worker
+    (served at ESRF) for the decoder, host library, tests and docs. Gemini (in
+    Google Antigravity) did significant work on the encoder. The maintainer
+    gives the exact model names. Drop "Bug reports may be looked at.": say
+    where to report bugs (GitHub issues).
+14. **Remote branches:** list the merged remote branches (`git branch -r
+    --merged origin/main`) and the old `t20-proto-*`, for the maintainer to
+    delete (agents do not push).
 
 ## Part D: plan docs (worker)
 
@@ -145,18 +221,17 @@ T15 and T16 status lines, and the AGENTS.md status table (date, T24/T25/T26,
 wheel, T15, CI, T10 part 2 wontfix). What is left for this task:
 
 1. **Archive** the task files and reports of the tasks merged since then (T29,
-   T19b, T28, T23), list them under "Completed tasks (archived)", and fix the
-   links that break (`grep -rn 'T19b\|T23_\|T28_\|T29_\|reports/T19b\|reports/T2[389]'
-   docs AGENTS.md`).
+   T29b, T30-T34, T19b) and `release_audit.md`, list them under "Completed tasks
+   (archived)", and fix the links that break (acceptance 6).
 2. **`docs/dev/README.md`:** drop their rows from "Before the release"; the
    T27 row stays until this task merges. Minor items: record "No sdist" (Part
    A item 6); drop items done by then.
-3. **`docs/history.md`:** one entry each for T29, T19b, T28, T23 (two or three
-   lines, from their reports).
+3. **`docs/history.md`:** one entry each for T29, T29b, T30-T34 and T19b (two
+   or three lines, from their reports).
 4. **`AGENTS.md`:** status date; kernel ID row = the value in
    `src/sbz_kernels_gen.h` (check it, do not copy it from here); "Encoder gate:
-   deferred to `T19b`" -> the encode cells in `bench/gate.py`; a line for T28
-   (encoder API); "Plan and next steps": what remains after the release (T05
+   deferred to `T19b`" -> the encode cells in `bench/gate.py`; rows for the
+   public API (T33), the uncompressed codec and zigzag (T34); "Plan and next steps": what remains after the release (T05
    sm_50, and anything the README still lists).
 
 ## Part E: pull-request CI (worker)
@@ -218,10 +293,8 @@ From the worktree with `. $SLABITZ_DEV_ROOT/env.sh`, `PYTHONPATH=$PWD`.
    test_codec_and_geom -v`: passes, and the new "imports the installed
    package" test ran (not skipped). Without `SLABITZ_TEST_INSTALLED` the same
    command imports `./slabitz` as before.
-5. `sbz pytest` and `sbz test` pass (Part B touches Python validation); the
-   new validation has tests: `geom_from_chunk` on a 3-byte dtype raises
-   `ValueError`; `encode`/`encode_device` with `block_bytes=0` raise
-   `ValueError`; `block_bytes=None` still encodes.
+5. `sbz pytest` and `sbz test` pass. (The Part B validation tests moved to
+   T32.)
 6. Links. `mkdocs` is not in the shared env (do not install it), and
    `mkdocs.yml` excludes `dev/**` and `archive/**`, so `mkdocs build --strict`
    would not see the moved files anyway. Write
@@ -244,6 +317,13 @@ From the worktree with `. $SLABITZ_DEV_ROOT/env.sh`, `PYTHONPATH=$PWD`.
 8. `git diff --stat main` touches no file under `kernels/` or `src/`, nor
    `tools/transform_ds_for_slang.py`. In `include/slabitz.h` only comments and
    `SBZ_VERSION_STRING` change.
+9. Part C: `examples/c/decode_encode.c` builds against the installed header
+   (T33 `make install`) and passes on `gpu-run`; `examples/interop.py` runs and
+   prints which libraries it tested and which it skipped; `CONTRIBUTING.md`'s
+   outside-ESRF steps are followed once in a fresh clone under
+   `tmp/t27-release-hygiene/` without `$SLABITZ_DEV_ROOT` in the environment
+   (`env -u SLABITZ_DEV_ROOT ...`), and `sbz test` there reports only NOT RUN
+   for data it was not given, no failures.
 
 ## Reviewer checks
 
@@ -252,8 +332,8 @@ From the worktree with `. $SLABITZ_DEV_ROOT/env.sh`, `PYTHONPATH=$PWD`.
   fail on the mismatch with the header.
 - Remove `SLABITZ_TEST_INSTALLED` handling from `test_python.py`: acceptance 4's
   "installed package" test must fail (it imports `./slabitz`).
-- Read every new sentence in `include/slabitz.h` against the code path it
-  describes (Part B items 1-6); the worker does not write these.
+- Read every new sentence of Part C (README, CONTRIBUTING, interop page, CHANGELOG)
+  against the code; run every command those pages show.
 - Rerun `check_links.py` (acceptance 6) on the branch; then break one link
   in a moved report by hand: it must be reported.
 - Run acceptance 4 without `PYTHONSAFEPATH=1` and without the `sys.path`
