@@ -36,6 +36,7 @@ sys.path.insert(0, os.path.join(ROOT, "tools"))
 sys.path.insert(0, HERE)
 from py23 import run  # noqa: E402
 from h5compat import hdf5plugin_decode  # noqa: E402
+from outcome import finish  # noqa: E402
 LIB = os.path.join(ROOT, "build", "libslabitz.so")
 KDIR = os.environ.get("SLABITZ_KERNEL_DIR", os.path.join(ROOT, "build"))
 DATA = os.path.join(ROOT, "data", "pac")
@@ -148,8 +149,8 @@ def check_case(lib, case, chunk_bin, index, failures):
           % (case["case"], "ok  " if ok else "FAIL", total, total, cpu_compared))
     if total == 0 or cpu_compared == 0:
         failures.append("%s: compared zero bytes" % case["case"])
-        return False
-    return ok
+        return False, total
+    return ok, total
 
 
 # ---------------------------------------------------------------------- stats
@@ -214,12 +215,16 @@ def main():
     seq_cases = []
 
     names = sorted(f for f in os.listdir(DATA) if f.endswith(".json"))
+    total_compared = 0
+    failed_cases = 0
     for name in names:
         case = json.load(open(os.path.join(DATA, name)))
         with open(os.path.join(DATA, case["case"] + ".chunk.bin"), "rb") as fh:
             chunk_bin = fh.read()
         index = json.load(open(os.path.join(DATA, case["case"] + ".index")))
-        ok = check_case(lib, case, chunk_bin, index, failures)
+        ok, nb = check_case(lib, case, chunk_bin, index, failures)
+        total_compared += nb
+        failed_cases += not ok
         if stats and case["codec"] == "zstd":
             c1, cP_le, cP_gt, nseq = case_match_kinds(case, chunk_bin, index, failures)
             seq_cases.append((case["case"], c1, cP_le, cP_gt, nseq))
@@ -237,14 +242,15 @@ def main():
             if not (c1 > 0 and cP_le > 0 and cP_gt > 0):
                 failures.append("%s: SEQ fast-path counts missing one of the three kinds "
                                 "(off1=%d offP<=off=%d offP>off=%d)" % (cs, c1, cP_le, cP_gt))
+                failed_cases += 1
 
     if failures:
         print("FAILURES:")
         for f in failures:
             print("  " + f)
-        return 1
-    print("all pac fixtures decoded and matched")
-    return 0
+    else:
+        print("all pac fixtures decoded and matched")
+    finish(total_compared, failed_cases, 0, "fixtures missing", unit="bytes")
 
 
 if __name__ == "__main__":

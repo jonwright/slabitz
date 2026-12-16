@@ -30,6 +30,7 @@ from slabitz import loader  # noqa: E402
 import kparams  # noqa: E402
 import pac_ref  # noqa: E402
 from h5compat import read_dataset  # noqa: E402
+from outcome import finish, data_missing  # noqa: E402
 
 LIB = os.path.join(ROOT, "build", "libslabitz.so")
 KDIR = os.environ.get("SLABITZ_KERNEL_DIR", os.path.join(ROOT, "build"))
@@ -241,6 +242,7 @@ def test_transpose(lib, ec, drv, fn_slow, fast=False):
     dtypes = [np.uint8, np.uint16, np.uint32, np.uint64]
     total_blocks = 0
     total_bytes = 0
+    cases = 0
 
     for dt in dtypes:
         e = np.dtype(dt).itemsize
@@ -270,21 +272,23 @@ def test_transpose(lib, ec, drv, fn_slow, fast=False):
                 )
                 total_blocks += lib.sbz_ectx_block_count(ec)
                 total_bytes += fb
+                cases += 1
 
     assert total_blocks > 0 and total_bytes > 0
     print("Test 1 (GPU transpose + roundtrip) PASS: %d blocks, %d bytes compared" % (
         total_blocks, total_bytes
     ))
+    return cases
 
 
 def load_matrix_cases():
+    """(cases, not_run_delta). The matrix dataset cases, or ([], 1) when SLABITZ_EXAMPLES
+    is missing (reported through outcome.data_missing)."""
     ex = os.environ.get("SLABITZ_EXAMPLES", "")
     needed = ["silicon_u16_zstd2_256k.h5", "ceo2_u32_zstd2_256k.h5", "thaumatin_9_1_000001.h5", "mask.h5"]
     if not ex or not all(os.path.isfile(os.path.join(ex, fn)) for fn in needed):
-        if os.environ.get("SLABITZ_REQUIRE_DATA") in ("1", "true", "TRUE", "yes"):
-            raise RuntimeError("SLABITZ_EXAMPLES missing required files (%s)" % ex)
         print("matrix: not run (SLABITZ_EXAMPLES unset or incomplete)")
-        return []
+        return [], data_missing("real data", ex or None)
 
     import h5py
     import hdf5plugin  # noqa: F401
@@ -307,7 +311,7 @@ def load_matrix_cases():
                 a = raw.astype(dt, copy=True)
                 a[m] = 0 if mode == "mask0" else np.iinfo(dt).max
                 out.append(("%s_%s_%s" % (name, np.dtype(dt).name, mode), a))
-    return out
+    return out, 0
 
 
 def check_parse_case(lib, ec, label, frames_list, elem_size, block_bytes, codec, narrow):
@@ -390,8 +394,10 @@ def check_parse_case(lib, ec, label, frames_list, elem_size, block_bytes, codec,
 
 
 def test_parse(lib, ec, fast=False):
+    """(cases, not_run_delta)."""
     total_blocks = 0
     total_seqs = 0
+    cases = 0
 
     rng = default_rng(1702)
     synth_cases = [
@@ -407,8 +413,9 @@ def test_parse(lib, ec, fast=False):
                 nb, ns = check_parse_case(lib, ec, label, frs, frs[0].dtype.itemsize, blk, codec, narrow)
                 total_blocks += nb
                 total_seqs += ns
+                cases += 1
 
-    matrix = load_matrix_cases()
+    matrix, not_run = load_matrix_cases()
     if fast and matrix:
         matrix = matrix[:2]
     for label, arr in matrix:
@@ -418,11 +425,13 @@ def test_parse(lib, ec, fast=False):
                 nb, ns = check_parse_case(lib, ec, "%s_c%d_n%d" % (label, codec, narrow), [arr], e, blk, codec, narrow)
                 total_blocks += nb
                 total_seqs += ns
+                cases += 1
 
     assert total_blocks > 0 and total_seqs > 0
     print("Test 2 (GPU sequence lists & block grouping) PASS: %d blocks, %d sequences compared" % (
         total_blocks, total_seqs
     ))
+    return cases, not_run
 
 
 def run_bench(lib, ec, drv):
@@ -535,8 +544,9 @@ def main():
 
     try:
         if not a.bench:
-            test_transpose(lib, ec, drv, fn_slow, fast=a.fast)
-            test_parse(lib, ec, fast=a.fast)
+            c1 = test_transpose(lib, ec, drv, fn_slow, fast=a.fast)
+            c2, not_run = test_parse(lib, ec, fast=a.fast)
+            finish(c1 + c2, 0, not_run, "real data missing", unit="cases")
         else:
             run_bench(lib, ec, drv)
     finally:

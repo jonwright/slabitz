@@ -34,7 +34,8 @@ sys.path.insert(0, os.path.join(ROOT, "tests"))
 from py23 import temp_dir, as_bytes  # noqa: E402
 from h5compat import read_chunk, zstd_fallback, decode_chunk  # noqa: E402
 from run_bshuf_chain import (load, read_buf, make_h5, Span, KDIR, find_chunked,  # noqa: E402
-                             SBZ_ERR_CORRUPT, data_required)
+                             SBZ_ERR_CORRUPT)
+from outcome import finish, data_missing  # noqa: E402
 
 
 CASES = [("u16 8k tails", "uint16", 300003, 0),
@@ -94,6 +95,7 @@ def main():
         return 1
     bad = [0]
     compared = [0]
+    not_run = [0]
 
     def stats():
         v = [ct.c_uint32() for _ in range(4)]
@@ -235,7 +237,7 @@ def main():
     for name in ("silicon_u16_zstd2_256k.h5", "ceo2_u32_zstd2_256k.h5"):
         path = os.path.join(examples, name)
         if not os.path.exists(path):
-            bad[0] += data_required(path)
+            not_run[0] += data_missing("real data", path)
             continue
         import h5py
         import hdf5plugin  # noqa: F401
@@ -254,7 +256,7 @@ def main():
     lib.sbz_dctx_destroy(dc)
     ok = bad[0] == 0 and compared[0] > 0
     print("%s: %d B compared, %d failed" % ("PASS" if ok else "FAIL", compared[0], bad[0]))
-    return 0 if ok else 1
+    finish(compared[0], bad[0], not_run[0], "real data missing", unit="bytes")
 
 
 if __name__ == "__main__":
