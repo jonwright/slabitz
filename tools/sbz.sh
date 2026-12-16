@@ -18,7 +18,10 @@
 #
 # SBZ_PYTHON (default python3) runs `sbz test`, `test-kernels` and `pytest` under another
 # interpreter, e.g. the Python 2.7 image:
-#   SBZ_PYTHON="singularity exec --nv $SLABITZ_DEV_ROOT/shared/py27/snakepit-legacy.sif python2.7" sbz test
+#   SBZ_PYTHON="singularity exec --nv $SLABITZ_DEV_ROOT/shared/py27/slabitz-py27.sif python2.7" sbz test
+# (with SLABITZ_LIBZSTD / SLABITZ_LIBLZ4 set to the environment's libzstd.so.1 / liblz4.so.1).
+# `sbz test` runs every script and prints passed / failed / not run; a script exits 3
+# ("not run") only under Python 2, for cases the 2.7 image cannot run (T29b).
 #
 # Root mode: SLABITZ_DEV_ROOT is set and the shared environment is active
 # (. $SLABITZ_DEV_ROOT/env.sh). Kernel sets are cached in
@@ -250,6 +253,17 @@ run_t() {  # run_t <script> [args]: one test under timeout, named in the output
     timeout "${SBZ_TEST_TIMEOUT:-900}" ${SBZ_PYTHON:-python3} "$@"
 }
 
+T_PASSED=() T_FAILED=() T_NOTRUN=()
+run_each() {  # run_each <script> [args]: run_t, record the result, never stop the run (T29b)
+    local rc=0
+    run_t "$@" || rc=$?
+    case $rc in
+        0) T_PASSED+=("$1") ;;
+        3) T_NOTRUN+=("$1"); echo "NOT RUN: $1 (exit 3: cases this interpreter cannot run)" ;;
+        *) T_FAILED+=("$1"); echo "FAILED: $1 (exit $rc)" ;;
+    esac
+}
+
 cmd_lint() {  # T29: the py2/py3 subset (AGENTS.md); a 2.7 check that cannot run is a failure
     # the test image (tools/py27.def) if it is built, else the plain legacy image:
     # the lint needs only the standard library
@@ -270,30 +284,34 @@ cmd_lint() {  # T29: the py2/py3 subset (AGENTS.md); a 2.7 check that cannot run
     return $rc
 }
 
-cmd_test() {
+cmd_test() {  # every script runs; exit 3 is NOT RUN (Python 2 only, see tests/h5compat.py)
     cmd_build "$@"
-    run_t tests/run_kernel_id.py
-    run_t tests/run_host_walk.py
-    run_t tests/run_features.py
-    run_t tests/run_compat.py
-    run_t tests/run_frame_bounds.py
-    run_t tests/run_chain_stage01.py
-    run_t tests/run_chain_stage2.py
-    run_t tests/run_chain_frames.py
-    run_t tests/run_bshuf_chain.py
-    run_t tests/run_bslz4_chain.py
-    run_t tests/run_zstd_async.py
-    run_t tests/run_bslz4_device.py
-    run_t tests/run_bshuf_device.py
-    run_t tests/run_api.py
-    run_t tests/run_unshuffle_slow.py
-    run_t tests/run_unshuffle_warp.py
-    run_t tests/run_synth_decode.py
-    run_t tests/run_pac_fixtures.py
-    run_t tests/run_encode_stages.py
-    run_t tests/run_lz4_encode.py
-    run_t tests/run_zstd_encode.py
-    echo "sbz test: all passed"
+    run_each tests/run_kernel_id.py
+    run_each tests/run_host_walk.py
+    run_each tests/run_features.py
+    run_each tests/run_compat.py
+    run_each tests/run_frame_bounds.py
+    run_each tests/run_chain_stage01.py
+    run_each tests/run_chain_stage2.py
+    run_each tests/run_chain_frames.py
+    run_each tests/run_bshuf_chain.py
+    run_each tests/run_bslz4_chain.py
+    run_each tests/run_zstd_async.py
+    run_each tests/run_bslz4_device.py
+    run_each tests/run_bshuf_device.py
+    run_each tests/run_api.py
+    run_each tests/run_unshuffle_slow.py
+    run_each tests/run_unshuffle_warp.py
+    run_each tests/run_synth_decode.py
+    run_each tests/run_pac_fixtures.py
+    run_each tests/run_encode_stages.py
+    run_each tests/run_lz4_encode.py
+    run_each tests/run_zstd_encode.py
+    echo "sbz test: ${#T_PASSED[@]} passed, ${#T_FAILED[@]} failed, ${#T_NOTRUN[@]} not run"
+    local t
+    for t in "${T_NOTRUN[@]}"; do echo "  not run: $t"; done
+    for t in "${T_FAILED[@]}"; do echo "  failed:  $t"; done
+    [ ${#T_FAILED[@]} -eq 0 ]
 }
 
 cmd_where() {
