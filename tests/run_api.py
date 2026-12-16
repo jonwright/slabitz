@@ -44,6 +44,9 @@ SBZ_ERR_UNSUPPORTED = -7
 SBZ_ERR_BUSY = -8
 SBZ_CODEC_LZ4 = 1
 SBZ_CODEC_ZSTD = 2
+# dev_src must hold 64 bytes behind the last chunk (include/slabitz.h): the decoder
+# reads ahead; compute-sanitizer reports any upload allocated without them
+SLACK = 64
 
 
 def d_alloc(cu, nbytes):
@@ -162,7 +165,7 @@ def main():
     out_bytes = ct.c_uint64()
     assert lib.sbz_bshuf_output_bytes(src0, sp0, len(raw0), ct.byref(out_bytes)) == SBZ_OK
     assert out_bytes.value == len(raw0) * g0.chunkBytes
-    d_src0 = d_alloc(cu, len(src0))
+    d_src0 = d_alloc(cu, len(src0) + SLACK)
     d_dst0 = d_alloc(cu, g0.chunkBytes * len(raw0))
     assert cu.cuMemcpyHtoD_v2(d_src0, src0, len(src0)) == 0
     rc = lib.sbz_bshuf_decode_device(c0, SBZ_CODEC_ZSTD, ct.byref(g0), d_src0, sp0, len(raw0),
@@ -189,7 +192,7 @@ def main():
         codec = SBZ_CODEC_LZ4 if ent["codec"] == "lz4" else SBZ_CODEC_ZSTD
         stride = g.chunkBytes + 4096
         cap = (len(raws) - 1) * stride + g.chunkBytes
-        d_src = d_alloc(cu, len(src))
+        d_src = d_alloc(cu, len(src) + SLACK)
         d_dst = d_alloc(cu, cap)
         d_err = d_alloc(cu, len(raws) * 4)
         assert cu.cuMemcpyHtoD_v2(d_src, src, len(src)) == 0
@@ -238,7 +241,7 @@ def main():
         for ctx_h, st, b_raws, b_wants in batches:
             src, sp = make_spans(b_raws)
             hp = h_alloc_pinned(cu, src)
-            d_src = d_alloc(cu, len(src))
+            d_src = d_alloc(cu, len(src) + SLACK)
             cap = (len(b_raws) - 1) * stride + g.chunkBytes
             d_dst = d_alloc(cu, cap)
             d_err = d_alloc(cu, len(b_raws) * 4)
@@ -281,7 +284,7 @@ def main():
     g_u = Geom(2, arr[0].nbytes, 8192)
     stride_u = g_u.chunkBytes + 2  # not 4-byte or 16-byte aligned!
     cap_u = stride_u + g_u.chunkBytes
-    d_src_u = d_alloc(cu, len(src_u))
+    d_src_u = d_alloc(cu, len(src_u) + SLACK)
     d_dst_u = d_alloc(cu, cap_u)
     assert cu.cuMemcpyHtoD_v2(d_src_u, src_u, len(src_u)) == 0
     assert cu.cuMemsetD8_v2(d_dst_u, 0xA5, cap_u) == 0
@@ -302,7 +305,7 @@ def main():
     # 5a. LZ4 corrupt block
     bad_lz4 = raw_u[:16] + b"\xff\xff\x00\x00" + raw_u[20:]
     src_bl, sp_bl = make_spans([raw_u, bad_lz4, raw_u])
-    d_src_bl = d_alloc(cu, len(src_bl))
+    d_src_bl = d_alloc(cu, len(src_bl) + SLACK)
     d_dst_bl = d_alloc(cu, 3 * g_u.chunkBytes)
     d_err_bl = d_alloc(cu, 12)
     assert cu.cuMemcpyHtoD_v2(d_src_bl, src_bl, len(src_bl)) == 0
@@ -330,7 +333,7 @@ def main():
     bad_z_dict = bytearray(raw_z_ok)
     bad_z_dict[20] = (bad_z_dict[20] & ~0x03) | 0x01
     src_bz, sp_bz = make_spans([raw_z_ok, as_bytes(bad_z_magic), as_bytes(bad_z_dict), raw_z_ok])
-    d_src_bz = d_alloc(cu, len(src_bz))
+    d_src_bz = d_alloc(cu, len(src_bz) + SLACK)
     d_dst_bz = d_alloc(cu, 4 * g_z.chunkBytes)
     d_err_bz = d_alloc(cu, 16)
     assert cu.cuMemcpyHtoD_v2(d_src_bz, src_bz, len(src_bz)) == 0
@@ -409,7 +412,7 @@ def main():
 
     for codec, (t_raws, t_g, t_wants) in timing_samples.items():
         t_src, t_sp = make_spans(t_raws)
-        d_tsrc = d_alloc(cu, len(t_src))
+        d_tsrc = d_alloc(cu, len(t_src) + SLACK)
         d_tdst = d_alloc(cu, len(t_raws) * t_g.chunkBytes)
         d_terr = d_alloc(cu, len(t_raws) * 4)
         assert cu.cuMemcpyHtoD_v2(d_tsrc, t_src, len(t_src)) == 0
@@ -469,8 +472,8 @@ def main():
     r_b = list(reversed(r_a))
     src_oa, sp_oa = make_spans(r_a)
     src_ob, sp_ob = make_spans(r_b)
-    d_ina = d_alloc(cu, len(src_oa))
-    d_inb = d_alloc(cu, len(src_ob))
+    d_ina = d_alloc(cu, len(src_oa) + SLACK)
+    d_inb = d_alloc(cu, len(src_ob) + SLACK)
     out_sz = len(r_a) * g_oa.chunkBytes
     d_outa = d_alloc(cu, out_sz)
     d_outb = d_alloc(cu, out_sz)

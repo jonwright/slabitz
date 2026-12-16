@@ -278,6 +278,20 @@ static int encode_args_valid(uint32_t elem_size, uint32_t block_bytes, uint64_t 
     return 1;
 }
 
+/* The argument encode_args_valid refused, by name. */
+static int encode_args_fail(sbz_ectx *ec, uint32_t elem_size, uint32_t block_bytes,
+                            uint64_t frame_bytes)
+{
+    if (elem_size != 1u && elem_size != 2u && elem_size != 4u && elem_size != 8u)
+        return fail(ec, SBZ_ERR_ARGS, "elem_size %u is not 1, 2, 4 or 8", elem_size);
+    if (block_bytes == 0u || (block_bytes % (8u * elem_size)) != 0u || block_bytes > (1u << 27))
+        return fail(ec, SBZ_ERR_ARGS,
+                    "block_bytes %u is not a nonzero multiple of 8 * elem_size (%u) up to 128 MiB",
+                    block_bytes, 8u * elem_size);
+    return fail(ec, SBZ_ERR_ARGS, "frame_bytes %llu is not a multiple of elem_size %u",
+                (unsigned long long)frame_bytes, elem_size);
+}
+
 uint64_t sbz_bshuf_encode_bound(uint32_t elem_size, uint32_t block_bytes,
                                 uint32_t nframes, uint64_t frame_bytes)
 {
@@ -364,7 +378,7 @@ static int sbz_ectx_transpose_and_parse_device_impl(sbz_ectx *ec, uint64_t dev_s
         return SBZ_ERR_ARGS;
     ec->err[0] = 0;
     if (!encode_args_valid(elem_size, block_bytes, frame_bytes))
-        return fail(ec, SBZ_ERR_ARGS, "invalid elem_size/block_bytes/frame_bytes");
+        return encode_args_fail(ec, elem_size, block_bytes, frame_bytes);
     if (codec != SBZ_CODEC_LZ4 && codec != SBZ_CODEC_ZSTD)
         return fail(ec, SBZ_ERR_ARGS, "invalid codec %d", codec);
 
@@ -495,7 +509,7 @@ static int encode_device_async_common(sbz_ectx *ec, int codec, uint32_t elem_siz
         return SBZ_ERR_ARGS;
     ec->err[0] = 0;
     if (!encode_args_valid(elem_size, block_bytes, frame_bytes))
-        return fail(ec, SBZ_ERR_ARGS, "invalid elem_size/block_bytes/frame_bytes");
+        return encode_args_fail(ec, elem_size, block_bytes, frame_bytes);
     if (nframes == 0u)
         return fail(ec, SBZ_ERR_ARGS, "nframes must be nonzero");
     if (!dev_src || !dev_dst)
