@@ -32,7 +32,7 @@ import tempfile
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "tests"))
 from py23 import temp_dir, as_bytes  # noqa: E402
-from h5compat import read_chunk, h5_zstd_ok, decode_chunk  # noqa: E402
+from h5compat import read_chunk, zstd_fallback, decode_chunk  # noqa: E402
 from run_bshuf_chain import (load, read_buf, make_h5, Span, KDIR, find_chunked,  # noqa: E402
                              SBZ_ERR_CORRUPT, data_required)
 
@@ -242,7 +242,7 @@ def main():
         with h5py.File(path, "r") as f:
             ds = find_chunked(f)
             raws = [as_bytes(read_chunk(ds.id, (i, 0, 0))) for i in range(16)]
-            if h5_zstd_ok():
+            if not zstd_fallback():
                 want = ds[:16].tobytes()
             else:  # T29b: Python 2 (no hdf5plugin-zstd): the CPU reference decoder
                 want = b"".join(decode_chunk(r, ds.dtype) for r in raws)

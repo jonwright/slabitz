@@ -28,7 +28,7 @@ import sys
 
 
 __all__ = ["NOT_RUN", "ZSTD_REASON", "bitshuffle_filter", "h5_zstd_ok", "not_run_allowed",
-           "chunk_coords", "read_chunk", "write_chunk", "hdf5plugin_decode", "decode_chunk",
+           "zstd_fallback", "chunk_coords", "read_chunk", "write_chunk", "hdf5plugin_decode", "decode_chunk",
            "bshuf_zstd_chunks", "fixture_dir", "recording", "read_dataset", "chunk_slices",
            "decoded_chunk_part", "finish"]
 
@@ -49,6 +49,18 @@ def h5_zstd_ok():
     except TypeError:
         return False
     return True
+
+
+def zstd_fallback():
+    """Whether to use the Python 2 stand-ins for hdf5plugin-zstd (the py27 fixture,
+    decode_chunk as the reference): False where hdf5plugin has zstd, True on Python 2
+    without it. On Python 3 without it, RuntimeError: there it is a failure, and no test
+    passes by a fallback."""
+    if h5_zstd_ok():
+        return False
+    if not_run_allowed():
+        return True
+    raise RuntimeError(ZSTD_REASON + " (Python 3: a failure, no fallback)")
 
 
 def not_run_allowed():
@@ -174,7 +186,7 @@ def hdf5plugin_decode(chunk, shape, dtype, cname, nelems=0):
     write_chunk). Where hdf5plugin has no zstd (Python 2), zstd chunks go through
     decode_chunk instead."""
     import numpy as np
-    if cname == "zstd" and not h5_zstd_ok():
+    if cname == "zstd" and zstd_fallback():
         n = int(np.prod(shape))
         return np.frombuffer(decode_chunk(chunk, dtype), dtype)[:n].reshape(shape)
     import shutil
@@ -257,7 +269,7 @@ def read_dataset(ds, frames=None):
     """ds[()], or ds[frames] for an int or a step-1 slice on the first axis; where
     hdf5plugin cannot decode it (bitshuffle-zstd on Python 2) the same array assembled from
     decode_chunk of the chunks it covers."""
-    if h5_zstd_ok() or 32008 not in _filter_ids(ds):
+    if 32008 not in _filter_ids(ds) or not zstd_fallback():
         return ds[()] if frames is None else ds[frames]
     import numpy as np
     if frames is None:
@@ -341,7 +353,7 @@ def bshuf_zstd_chunks(key, data, chunks, nelems=0, clevel=None):
     failure, never a skip."""
     import h5py
     import numpy as np
-    if h5_zstd_ok():
+    if not zstd_fallback():
         import hdf5plugin  # noqa: F401  (registers the filters)
         a = np.ascontiguousarray(data)
         with h5py.File("bshuf_zstd_%d.h5" % id(a), "w", driver="core", backing_store=False) as f:

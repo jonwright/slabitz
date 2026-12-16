@@ -30,7 +30,7 @@ import time
 import math
 
 from py23 import run, TimeoutExpired, temp_dir, monotonic, as_bytes, default_rng
-from h5compat import read_chunk, bshuf_zstd_chunks, h5_zstd_ok, decode_chunk
+from h5compat import read_chunk, bshuf_zstd_chunks, zstd_fallback, decode_chunk
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LIB = os.path.join(ROOT, "build", "libslabitz.so")
@@ -352,7 +352,7 @@ def run_h5(path, frames):
         if nout == 0:
             print("FAIL h5 %s: zero bytes compared" % path)
             return 1
-        if h5_zstd_ok():
+        if not zstd_fallback():
             want = ds[0:nframes].reshape(-1).tobytes()[:nout]
         else:  # T29b: Python 2 (no hdf5plugin-zstd): the CPU reference decoder
             want = b"".join(decode_chunk(r, ds.dtype) for r in raw)[:nout]

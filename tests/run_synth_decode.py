@@ -33,7 +33,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 from py23 import run, as_bytes  # noqa: E402
-from h5compat import (read_chunk, h5_zstd_ok, decode_chunk, decoded_chunk_part,  # noqa: E402
+from h5compat import (read_chunk, zstd_fallback, decode_chunk, decoded_chunk_part,  # noqa: E402
                       chunk_coords, chunk_slices, read_dataset)
 DATA = os.path.join(HERE, "data", "synth")
 LIB = os.path.join(ROOT, "build", "libslabitz.so")
@@ -105,7 +105,7 @@ def chunks_of(ds):
     out = []
     for off in chunk_coords(ds):
         raw = read_chunk(ds.id, off)
-        if h5_zstd_ok():
+        if not zstd_fallback():
             want = ds[chunk_slices(ds, off)]
         else:  # T29b: Python 2 (no hdf5plugin-zstd): the CPU reference decoder
             want = decoded_chunk_part(ds, off, decode_chunk(raw, ds.dtype))

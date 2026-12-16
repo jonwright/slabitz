@@ -232,7 +232,7 @@ def test_decode_chunk_vs_hdf5plugin():
     """decode_chunk (each backend) against hdf5plugin: LZ4, and zstd where hdf5plugin has
     it (on Python 2 the fixture test covers zstd)."""
     import h5py
-    cnames = ("lz4", "zstd") if h5compat.h5_zstd_ok() else ("lz4",)
+    cnames = ("lz4",) if h5compat.zstd_fallback() else ("lz4", "zstd")
     rng = np.random.RandomState(3)
     compared = {}
     for value, label in _decode_backends():
@@ -254,14 +254,14 @@ def test_decode_chunk_vs_hdf5plugin():
 
 def test_bshuf_zstd_fixture_roundtrip():
     """bshuf_zstd_chunks: record (Python 3, hdf5plugin-zstd), then replay as Python 2 does."""
-    if not h5compat.h5_zstd_ok():
+    if h5compat.zstd_fallback():
         print("bshuf_zstd_chunks: no hdf5plugin-zstd here: replay only (the suite covers it)")
         return
     import tempfile
     import shutil
     d = tempfile.mkdtemp(prefix="sbz_fixture_")
     env = dict(os.environ)
-    ok_fn = h5compat.h5_zstd_ok
+    fb_fn = h5compat.zstd_fallback
     try:
         os.environ["SLABITZ_PY27_FIXTURES"] = d
         os.environ["SLABITZ_PY27_FIXTURES_WRITE"] = "1"
@@ -269,7 +269,7 @@ def test_bshuf_zstd_fixture_roundtrip():
         raws, ref = h5compat.bshuf_zstd_chunks("t/case 1", a, (10000,), 0)
         assert len(raws) == 4 and ref.tobytes() == a.tobytes()
         os.environ.pop("SLABITZ_PY27_FIXTURES_WRITE")
-        h5compat.h5_zstd_ok = lambda: False         # as on Python 2
+        h5compat.zstd_fallback = lambda: True       # as on Python 2
         raws2, ref2 = h5compat.bshuf_zstd_chunks("t/case 1", None, (10000,), 0)
         assert raws2 == raws and ref2.tobytes() == a.tobytes() and ref2.dtype == a.dtype
         for k, r in enumerate(raws2):
@@ -288,7 +288,7 @@ def test_bshuf_zstd_fixture_roundtrip():
         else:
             raise AssertionError("a fixture for other parameters was accepted")
     finally:
-        h5compat.h5_zstd_ok = ok_fn
+        h5compat.zstd_fallback = fb_fn
         os.environ.clear()
         os.environ.update(env)
         shutil.rmtree(d, ignore_errors=True)

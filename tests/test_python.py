@@ -21,7 +21,7 @@ if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "tests"))
 from py23 import perf_counter, default_rng, as_bytes  # noqa: E402
-from h5compat import read_chunk, h5_zstd_ok, decode_chunk, hdf5plugin_decode  # noqa: E402
+from h5compat import read_chunk, zstd_fallback, decode_chunk, hdf5plugin_decode  # noqa: E402
 
 import slabitz  # noqa: E402
 try:
@@ -75,7 +75,7 @@ def _read_real_chunks(fname, limit):
         for i in range(n):
             buf = read_chunk(ds.id, (i,) + (0,) * (ds.ndim - 1))
             raw_chunks.append(as_bytes(buf))
-        if h5_zstd_ok():
+        if not zstd_fallback():
             ref = np.asarray(ds[:n])
         else:  # T29b: Python 2 (no hdf5plugin-zstd): the CPU reference decoder
             ref = np.frombuffer(b"".join(decode_chunk(c, dtype) for c in raw_chunks),
