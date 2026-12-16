@@ -21,7 +21,7 @@ jobs:
         run: python tools/lint_py.py
       - name: lint_py self-test and the py23 helpers
         run: |
-          python -m pip install --quiet pytest
+          python -m pip install --quiet pytest numpy
           python -m pytest -q tests/test_lint_py.py
 
   python27:
