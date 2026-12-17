@@ -46,7 +46,7 @@ shows up as a hang.
 | Public C API & Python package | `include/slabitz.h` (non-blocking, caller-owned device buffers & CUDA streams) and `slabitz/` (`Decoder.decode`, `Decoder.decode_device`, `Decoder.encode`, `Decoder.encode_device`, `encode_bound`, `__cuda_array_interface__` v3 & `__dlpack__`). Several calls in flight (`T25`): each call is checked at `sbz_ctx_wait`; a scratch overflow is found on the device, sets `SBZ_ERR_RETRY` and is decoded again at the wait; inputs stay live until the wait. Multi-GPU (`T26`): the caller's CUDA context is restored, `device` is honoured, `sbz_ctx_device`. Wheel (`T16`) released v0.0.1 on PyPI; `bslz4_to_sparse` hook (`T15`) on its branch `slabitz-decoder` (`c483f9e`), merged once checked against the release-candidate wheel (T27 Part F) |
 | Examples & docs | `examples/` (`quickstart.py`, `hdf5_roundtrip.py`, `bench_simple.py`) and `docs/` + `mkdocs.yml` (MVP). Pages and release workflows; pull-request CI is T27 Part E |
 | `src/host_walk.c` | Bounds-checked (`SBZ_OK` / `CORRUPT` / `LIMIT` / `UNSUPPORTED`, 200k-mutant ASan fuzz). GPU kernels check corrupt block contents since `T11b` (call-wide `SBZ_ERR_CORRUPT`; 0 faults in 20,008 fuzz inputs) |
-| Test harness & gates | `sbz test` (24 scripts from `tests/suite.txt`, incl. encode), `sbz test-kernels` (30 pass), `sbz pytest`. Shared test helpers: `tests/sbzlib.py` (loads the library), `tests/paths.py` (data paths). `SLABITZ_REQUIRE_DATA=1` enforces real/synth data; `SLABITZ_SKIP_EXTERNAL=1` skips unbuilt `pac-zstd` external validators. Decode gate: `bench/gate.py` (164 cells, L40S baseline). Encoder gate: deferred to `T19b` |
+| Test harness & gates | `sbz test` (24 scripts from `tests/suite.txt`, incl. encode), `sbz test-kernels` (30 pass), `sbz pytest`. Shared test helpers: `tests/sbzlib.py` (loads the library), `tests/paths.py` (data paths). `SLABITZ_REQUIRE_DATA=1` enforces real/synth data; `SLABITZ_SKIP_EXTERNAL=1` skips unbuilt `pac-zstd` external validators. Gate: `bench/gate.py`, 164 decode and 54 encode cells (encode output size gated too, T19b), L40S baseline on the hpc7 nodes |
 | Slang targets (compile survey, `T22`) | Survey at 23 decode kernels: SPIR-V 23/23, HLSL 23/23, Metal 17/23, C++ 11/23 (`docs/archive/dev/reports/T22.md`) |
 
 Output lives on the device (`UnCompressedFramesData` / `BshufOutput`);
@@ -139,19 +139,24 @@ diffing one stage against `kernels/cpu_ref_*.py`).
   short Slurm job: `--partition=low-gpu --gres=gpu:nvidia_l40s:1` (example:
   `$SLABITZ_WS/tmp/p3chk/slurm/overlap.sbatch`).
 - Timing: performance claims come from the regression gate, `bench/gate.py`
-  (`sbz gate`), over the whole matrix (164 cells: 5 codecs x 3 datasets x
-  u16/u32 x 2 masks x sync/async/device, plus synthetic twins and worst cases),
+  (`sbz gate`), over the whole matrix (164 decode cells: 5 codecs x 3 datasets x
+  u16/u32 x 2 masks x sync/async/device, plus synthetic twins and worst cases;
+  54 encode cells `enc-*`, whose compressed size must stay within +0.1%),
   never from the one case a change targets. `--compare` checks a run against
   `bench/baselines/<gpu>.json`; `sbatch bench/slurm/gate.sbatch` writes the L40S
-  baseline on an idle GPU. A compare may run on any L40S node. L40S nodes
-  differ by up to 16% in many cells, so on a node other than the baseline's
-  the wall limit is +20% (same node: +5% and 3 IQR); kernels are +20% and
-  20 us on any node. A cell over a limit is measured once more and fails
+  baseline on an idle GPU. `gate.sbatch` runs on the hpc7 L40S nodes (EPYC 9454),
+  the baseline's CPU class, except gpu5l40s-04: `gate.py` fails a compare across
+  CPU models or from a host whose one-thread memcpy is more than 15% below the
+  baseline's, because the host-walk-bound LZ4 cells ran x1.30-1.55 slower on hpc7
+  than on the one hpc8 node, frcrg-gpu5l40s-01, and x1.38 on gpu5l40s-04 (16.7
+  GB/s against 22) than on the other hpc7 nodes (T19b). On a node other than the
+  baseline's the wall limit is +20% (same node: +5% and 3 IQR); kernels are +20%
+  and 20 us on any node. A cell over a limit is measured once more and fails
   only if the re-run is also over (decided 2026-11-28). Old cards (1050 Ti,
   960M) are checked for correctness only, with no timing baseline. Rules:
   - A PR touching `kernels/`, `src/` or `tools/transform_ds_for_slang.py`
     includes the `--compare` table in its report, from
-    `sbatch bench/slurm/gate.sbatch --compare` (any L40S; the baseline's node,
+    `sbatch bench/slurm/gate.sbatch --compare` (any node it selects; the baseline's node,
     `-w $(SLABITZ_GATE_GPU=l40s python3 bench/gate.py --baseline-node)`,
     gives the tighter wall check).
   - A PR that makes cells faster refreshes the baseline

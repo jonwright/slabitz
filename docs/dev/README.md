@@ -23,7 +23,7 @@ T30, T28 is part of T33, and T27 Part B is split between T32 and T33.
 | T30 | [Tests that can fail, run everywhere, and run fast](T30_tests_that_fail.md): fuzz and reproducers fail on faults, `run_async_queue` runs, `compared N>0` rule, NOT RUN for missing optional inputs, one suite list, the crunch set in `sbz test`; absorbs T23 | worker + Claude | - | done ([report](reports/T30.md)) |
 | T31 | [Cleanup for human maintainers](T31_maintainer_cleanup.md): delete orphan scripts, ESRF infra to `tools/esrf/`, shared test helpers and paths, dead Python and C code, contradicting comments, dead links | worker + Claude (C) | T30 | done ([report](reports/T31.md)) |
 | T32 | [Correctness fixes](T32_correctness_fixes.md): error messages and codes, lost errors, encoder frees, 4 GiB chunk check, env vars read at create; Python tuple form, slack check, readback size, error detail, validation; examples | Claude | T31 | done |
-| T19b | [Encoder cells in the gate, and the gate's node and noise problems](T19b_encoder_gate.md): 54 encode cells with a size check, A/B against the T19 merge, the node-dependent LZ4 async cells and noisy LZ4 sync cells (minor item 4), a new baseline | Claude (+ worker for the cells) | T32 | todo |
+| T19b | [Encoder cells in the gate, and the gate's node and noise problems](T19b_encoder_gate.md): 54 encode cells with a size check, A/B against the T19 merge, the node-dependent LZ4 async cells and noisy LZ4 sync cells (minor item 4), a new baseline | Claude (+ worker for the cells) | T32 | done ([report](reports/T19b.md)) |
 | T33 | [The public API](T33_public_api.md): exported list, internals hidden (test build), soname and `make install`, `Codec`, `slabitz.cuda`, exceptions, uncompressed bitshuffle codec, `sbz_options`, non-blocking encoder; absorbs T28 and the header contract | Claude | T32, T19b | todo |
 | T34 | [Centre + zigzag before bitshuffle](T34_zigzag.md) (from neoshuf), experimental API option for every codec | Claude + worker | T33 | todo |
 | ext | External validators built on the ESRF root (minor item 3) | worker | - | todo |
@@ -56,16 +56,12 @@ T30, T28 is part of T33, and T27 Part B is split between T32 and T33.
    which pac-zstd's Makefile takes as its build directory (a stray
    `x86_64-conda-linux-gnu/` made that way was removed on 2026-12-15;
    `tests/slurm/multi_gpu.sbatch` already unsets it).
-4. **Gate noise in the LZ4 cells (`T19b`):** single runs of
-   `lz4/*_u32_maskmax-1/sync` and `twin/ceo2_lz4_8k.mask0/sync` vary by up to
-   1.33x on one node, beyond the IQR rule (T26 report section 3, A/B table). It
-   predates T26. T19b changes the gate anyway: find the cause (host walk timing,
-   clocks) and make those cells stable, or widen their limit with the reason.
-   Also node-dependent: on gpu5l40s-02 and -03, `lz4/ceo2_u32_mask0/async`,
-   `lz4/ceo2_u32_maskmax-1/async` and `lz4/thaumatin_u32_maskmax-1/async` fail
-   the +20% other-node limit by x1.31-1.56 on every compare (T29, T29b reports),
-   and pass on the baseline's node (x1.02-1.09). A compare off the baseline's
-   node cannot pass today: fix the cause or give those cells a per-node reason.
+4. **Gate noise in the LZ4 cells:** done in T19b ([report](reports/T19b.md), Part C).
+   The node dependence was the CPU (EPYC 9355 on the one hpc8 node against EPYC 9454
+   on hpc7) and, on gpu5l40s-04, slow host memory, in host-walk-bound cells. The gate
+   runs on hpc7 without gpu5l40s-04, and fails a compare across CPU models or from a
+   host with more than 15% slower memcpy. The sync noise is host-walk time that comes
+   and goes; no limit was widened.
 
 The cupy/torch venv check is T27 Part F item 2, the encoder API polish (was
 `T28`) is part of T33, and the PR CI is T27 Part E (the lint workflow is T29's). The separate
