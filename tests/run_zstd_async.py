@@ -9,14 +9,16 @@ exactly if the capacities overflowed. Checked here, every output byte-exact:
   bitshuffle-zstd, one context:
     3 small calls (not exact, no replay; the defaults fit, so nothing is
     learned: the learned capacities stay 0 and no scratch is reallocated),
-    1 bigger and denser call with SLABITZ_FORCE_OVERFLOW=2 (one replay; the
-    capacities are learned, nonzero from then on),
+    1 bigger and denser call forced to overflow (SLABITZ_FORCE_OVERFLOW=2@3, set
+    when the context is created: its call 3 only; one replay; the capacities are
+    learned, nonzero from then on),
     1 more bigger call (no replay), then small again;
   bitshuffle-zstd async: two contexts alternated from one thread with
     sbz_dctx_bshuf_decompress_async + sbz_dctx_wait, 3 rounds;
   plain zstd frames (sbz_dctx_decompress_frames), one context, frames of growing
     size and level vs libzstd (zstd_compat);
-  SLABITZ_CHECK_SYNC=1 forces the exact path on a warm context.
+  SLABITZ_CHECK_SYNC=1 (at create) makes every call of a context exact, the
+  second call too.
 """
 
 from __future__ import print_function, division
@@ -90,23 +92,29 @@ def main():
         sraw, swant = inputs(small)
         braw, bwant = inputs(big)
         err = ct.create_string_buffer(512)
-        dc = lib.sbz_dctx_create_cuda(0, KDIR.encode(), err, len(err))
+
+        def new_dctx(name, value):
+            """a context created with one switch set (the library reads it at create)"""
+            os.environ[name] = value
+            try:
+                return lib.sbz_dctx_create_cuda(0, KDIR.encode(), err, len(err))
+            finally:
+                os.environ.pop(name)
+
+        dc = new_dctx("SLABITZ_FORCE_OVERFLOW", "2@3")  # the plan's call 3
         if not dc:
             print("FAIL create: %s" % err.value.decode())
             return 1
         try:
-            # (exact calls, replays), forced overflow, learned capacities nonzero
-            plan = [("small 1", sraw, swant, (0, 0), None, False),
-                    ("small 2", sraw, swant, (0, 0), None, False),
-                    ("small 3", sraw, swant, (0, 0), None, False),
-                    ("big 1 (forced overflow, replay)", braw, bwant, (1, 1), "2", True),
-                    ("big 2", braw, bwant, (1, 1), None, True),
-                    ("small 4", sraw, swant, (1, 1), None, True)]
-            for name, raws, want, (ne, nr), force, learned in plan:
-                if force:
-                    os.environ["SLABITZ_FORCE_OVERFLOW"] = force
+            # (exact calls, replays), learned capacities nonzero
+            plan = [("small 1", sraw, swant, (0, 0), False),
+                    ("small 2", sraw, swant, (0, 0), False),
+                    ("small 3", sraw, swant, (0, 0), False),
+                    ("big 1 (forced overflow, replay)", braw, bwant, (1, 1), True),
+                    ("big 2", braw, bwant, (1, 1), True),
+                    ("small 4", sraw, swant, (1, 1), True)]
+            for name, raws, want, (ne, nr), learned in plan:
                 rc, _ = bshuf_call(lib, dc, raws, 2)
-                os.environ.pop("SLABITZ_FORCE_OVERFLOW", None)
                 got = read_buf(lib, dc, "BshufOutput")[:len(want)]
                 st = stats(lib, dc)
                 caps_ok = (st[2] > 0 and st[3] > 0) if learned else st[2:] == (0, 0)
@@ -116,14 +124,20 @@ def main():
                       "seq %d" % (rc, "match" if got == want else "DIFFER", st[0], ne, st[1],
                                   nr, st[2], st[3]))
                 compared += len(want)
-            os.environ["SLABITZ_CHECK_SYNC"] = "1"
-            rc, _ = bshuf_call(lib, dc, sraw, 2)
-            os.environ.pop("SLABITZ_CHECK_SYNC")
-            got = read_buf(lib, dc, "BshufOutput")[:len(swant)]
-            st = stats(lib, dc)
-            check("bshuf SLABITZ_CHECK_SYNC=1 on a warm context", rc == 0 and got == swant
-                  and st[0] == 2, "exact calls %d (want 2)" % st[0])
+        finally:
+            lib.sbz_dctx_destroy(dc)
+        dc = new_dctx("SLABITZ_CHECK_SYNC", "1")
+        if not dc:
+            print("FAIL create: %s" % err.value.decode())
+            return 1
+        try:
+            for k in range(2):
+                rc, _ = bshuf_call(lib, dc, sraw, 2)
+            got = read_buf(lib, dc, "BshufOutput")[:len(swant)]  # the second call's
             compared += len(swant)
+            st = stats(lib, dc)
+            check("bshuf SLABITZ_CHECK_SYNC=1: both calls exact", rc == 0 and got == swant
+                  and st[:2] == (2, 0), "exact calls %d (want 2), replays %d" % st[:2])
         finally:
             lib.sbz_dctx_destroy(dc)
 

@@ -8,7 +8,7 @@
 - `slabitz.DEFAULT_BLOCK_BYTES`: default bitshuffle block size (`8192`).
 - `slabitz.version() -> str`: C library version string (`"v0.0.2dev0"`).
 - `slabitz.codec_of_chunk(buf) -> int`: detect `LZ4` or `ZSTD` from a bitshuffle chunk header.
-- `slabitz.geom_from_chunk(buf, dtype) -> Geom`: extract `Geom(elem_size, chunk_bytes, block_bytes)` from a chunk header.
+- `slabitz.geom_from_chunk(buf, dtype) -> Geom`: extract `Geom(elem_size, chunk_bytes, block_bytes)` from a chunk header (element sizes 1, 2, 4 or 8 bytes; `ValueError` otherwise).
 - `slabitz.encode_bound(elem_size, block_bytes, nframes, frame_bytes) -> int`: worst-case compressed buffer size in bytes.
 
 ### `slabitz.Decoder(device=0, kernel_dir=None)`
@@ -23,24 +23,31 @@ is current.
 
 - `dec.decode(chunks, codec, dtype, shape, stream=None, out=None, offsets=None, lengths=None) -> (out, err)`
   Uploads host chunks via pinned staging and queues GPU decode onto `stream`.
-  `chunks` can be a list of bytes-like objects, a `(buf, offsets, lengths)` tuple,
-  or `buf` with `offsets`/`lengths` keyword arguments. Every chunk must decode to
+  `chunks` can be a list or tuple of bytes-like objects (a tuple is always a
+  sequence of chunks), or `buf` with `offsets`/`lengths` keyword arguments. Every chunk must decode to
   one frame of `shape` and `dtype` (`ValueError` otherwise). The Decoder keeps the
   call's staging buffers until the next `dec.wait()`.
 - `dec.decode_device(src, offsets, lengths, out, codec=..., geom=..., stride=None, err=None, stream=None)`
   Non-blocking decode from caller-owned device buffers (`__cuda_array_interface__`).
   Zero hot-path allocations after warmup. `src` must not be changed before
-  `dec.wait()` returns, and should have 64 bytes of slack behind the last chunk
-  (the zstd decoder reads ahead).
+  `dec.wait()` returns. For ZSTD, `src` must hold 64 bytes past the last chunk
+  (the decoder reads ahead): `ValueError` if it is shorter than
+  `max(offsets + lengths) + 64` bytes. `geom` values are range-checked
+  (`ValueError`).
 - `dec.encode(frames, codec=slabitz.ZSTD, block_bytes=None) -> bytes | list[bytes]`
   Encodes a `numpy.ndarray` (or sequence of same-shape/dtype `ndarray`s) into
-  filter-32008 chunks. Default `block_bytes` is `57344` for LZ4 and `253952` for ZSTD.
+  filter-32008 chunks. `block_bytes=None` is `57344` for LZ4 and `253952` for
+  ZSTD; `0` raises `ValueError`. Copies back only the compressed bytes.
 - `dec.encode_device(src, dst, chunk_offs=None, codec=slabitz.ZSTD, elem_size=None, block_bytes=None, nframes=1, frame_bytes=None, stream=None, dst_capacity=None)`
   Non-blocking encode from device memory `src` into back-to-back chunks in `dst`.
   `chunk_offs` (if provided) receives `uint64[nframes + 1]` byte offsets.
+  `elem_size` defaults to the itemsize of `src`'s dtype: pass it when that is not
+  the data's (a `uint8` view of `uint16` frames needs `elem_size=2`).
 - `dec.wait()`
   Waits for every call queued on `dec` since the last wait and raises
-  `CorruptChunk`, `Unsupported`, `LimitError`, or `SlabitzError` on failure.
+  `CorruptChunk`, `Unsupported`, `LimitError`, or `SlabitzError` on failure. The
+  exception's `call` is the failing call's position among the calls queued since
+  the last wait (decode, decode_device and encode_device each count, from 0).
   Several calls may be queued before one wait. A zstd call whose scratch was too
   small is skipped on the GPU, with every `err` entry set to `-9`
   (`SBZ_ERR_RETRY`); `wait()` decodes it again and rewrites `out` and `err`.
@@ -53,10 +60,14 @@ is current.
 
 ### Exceptions
 
-- `SlabitzError`: base exception.
+- `SlabitzError`: base exception; `call` as described under `wait()` (None if
+  not known).
 - `CorruptChunk(message, indices=(), codes=None)`: corrupt/truncated chunk(s), with failing indices.
-- `Unsupported(message, indices=())`: valid zstd feature outside v1 scope (dictionaries, window `>= 2^29`).
-- `LimitError`: capacity or 1 GiB/4 GiB limit exceeded.
+- `Unsupported(message, indices=(), codes=None)`: valid zstd feature outside v1 scope (dictionaries, window `>= 2^29`).
+- `LimitError(message, indices=(), codes=None)`: capacity or 1 GiB/4 GiB limit exceeded.
+
+`indices` are the chunks of the failing call with a nonzero status; `codes` is
+that call's whole `int32` status array.
 
 ### Encoder Scratch Memory
 

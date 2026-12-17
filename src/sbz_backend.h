@@ -19,6 +19,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <stdlib.h>
 
 #include "slabitz.h"
 
@@ -32,6 +33,14 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+/* An integer environment switch: atoi of its value, or dflt when it is unset.
+ * The library reads every switch once, when a context is created. */
+static inline int sbz_env_int(const char *name, int dflt)
+{
+    const char *v = getenv(name);
+    return v ? atoi(v) : dflt;
+}
 
 typedef uint64_t sbz_devptr;
 

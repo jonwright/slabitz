@@ -1,6 +1,6 @@
 # T32: Correctness fixes in the C library, the Python package and the examples
 
-Status: todo
+Status: done (report: reports/T32.md)
 Executor: Claude (C runtime and Python); the worker may draft the tests in Part C
 Depends on: T31
 Branch: `t32-correctness-fixes`

@@ -263,6 +263,15 @@ struct sbz_dctx {
     sbz_CountFramesAndBlocksInfo host_count;
     int stage_done; /* last completed stage, -1 none */
     int lz4_fused;  /* 1: fused LZ4 decode+unshuffle kernel (default); 0: SLABITZ_LZ4_FUSED=0 */
+    /* Environment switches, read once by sbz_dctx_create (a later change of the
+     * variable does not affect this context). env_debug_sync: SLABITZ_DEBUG_SYNC > 0,
+     * a sync and check after each zstd stage-2 kernel; env_check_sync:
+     * SLABITZ_CHECK_SYNC > 0, every zstd call in exact (readback) mode;
+     * env_force_overflow, env_force_call: SLABITZ_FORCE_OVERFLOW=<mode>[@<k>]
+     * (tests), see force_overflow(). */
+    int env_debug_sync, env_check_sync, env_force_overflow, env_force_call;
+    int force_now;        /* this call is forced to overflow (force_overflow()) */
+    uint32_t n_nonexact;  /* non-exact calls started on this context */
     uint32_t lz4_fused_blocks, lz4_unfused_blocks; /* last bslz4 call's split (debug/tests) */
     /* bitshuffle-zstd frames unshuffled inside ExecuteSequences: 1 (default) blocks up
      * to SBZ_ZSTD_FUSED_MAX_BLOCK bytes; 2 (SLABITZ_ZSTD_FUSED=2, tests) every eligible
@@ -346,6 +355,22 @@ static int fail(sbz_dctx *dc, int code, const char *fmt, ...)
 static int be_fail(sbz_dctx *dc, int code, const char *what)
 {
     return fail(dc, code, "%s: %s", what, dc->be->err);
+}
+
+/* A public call's argument check: SBZ_ERR_ARGS with a message naming the
+ * argument, so sbz_ctx_error never shows an earlier call's message. */
+#define ARG_CHECK(dc, cond, ...)                                                  \
+    do {                                                                          \
+        if (!(cond))                                                              \
+            return fail((dc), SBZ_ERR_ARGS, __VA_ARGS__);                         \
+    } while (0)
+
+/* Plain zstd input: the DS kernels use 32-bit byte offsets into the input padded
+ * to a multiple of 4 (host_prepare). sbz_zstd_decode and sbz_zstd_frame_sizes
+ * both return SBZ_ERR_LIMIT for a larger input. */
+static int zstd_input_too_large(size_t srcSize)
+{
+    return (((uint64_t)srcSize + 3u) & ~(uint64_t)3u) > 0xFFFFFFF0ull;
 }
 
 #define BE_TRY(expr, what)                                                        \
@@ -651,8 +676,7 @@ static int host_prepare(sbz_dctx *dc, const void *src, size_t srcSize,
 
     TRY(check_idle(dc));
     padded = (srcSize + 3u) & ~(size_t)3u;
-    /* DS kernels use 32-bit byte offsets throughout */
-    if (srcSize == 0 || padded > 0xFFFFFFF0u)
+    if (srcSize == 0 || zstd_input_too_large(srcSize))
         return fail(dc, srcSize ? SBZ_ERR_LIMIT : SBZ_ERR_ARGS, "input size %zu", srcSize);
     if (spans) {
         if (nspans == 0)
@@ -1150,12 +1174,27 @@ static void default_lit_seq(uint64_t src, uint64_t decoded, uint32_t *lit, uint3
     *seq = (uint32_t)q;
 }
 
-/* SLABITZ_FORCE_OVERFLOW (tests): 1 = every capacity 1, 2 = literal and sequence
- * capacities 1, for a non-exact call */
-static int force_overflow(void)
+/* SLABITZ_FORCE_OVERFLOW=<mode>[@<k>] (tests): mode 1 = every capacity 1, 2 =
+ * literal and sequence capacities 1, in every non-exact call of the context, or
+ * only in its non-exact call k (counted from 0) when @<k> is given; read when the
+ * context is created, like every switch */
+static int force_overflow(const sbz_dctx *dc)
 {
-    const char *e = getenv("SLABITZ_FORCE_OVERFLOW");
-    return e ? atoi(e) : 0;
+    return dc->force_now ? dc->env_force_overflow : 0;
+}
+
+/* The start of a zstd call (not of a replay, which is exact): exact mode, and
+ * whether this call is forced to overflow. */
+static void call_mode(sbz_dctx *dc)
+{
+    dc->exact = dc->force_exact || dc->env_check_sync;
+    dc->n_exact += dc->exact ? 1u : 0u;
+    dc->force_now = 0;
+    if (!dc->exact) {
+        dc->force_now = dc->env_force_overflow > 0 &&
+                        (dc->env_force_call < 0 || (uint32_t)dc->env_force_call == dc->n_nonexact);
+        ++dc->n_nonexact;
+    }
 }
 
 /* FinaliseSequenceOffsets threads per call (each strides over the sequences) */
@@ -1191,7 +1230,7 @@ static int stage2(sbz_dctx *dc)
          * costs memory only (no kernel grid is sized from it) */
         dc->cur_lit_cap = dc->lit_cap > dl ? dc->lit_cap : dl;
         dc->cur_seq_cap = dc->seq_cap > ds ? dc->seq_cap : ds;
-        if (force_overflow() >= 1)
+        if (force_overflow(dc) >= 1)
             dc->cur_lit_cap = dc->cur_seq_cap = 1u;
     }
     if (dev_bounds || !exact) {
@@ -1254,7 +1293,7 @@ static int stage2(sbz_dctx *dc)
                                 { "literalsPerGroup", DS_DECOMPRESS_LITERALS_STREAMS_PER_GROUP } };
         TRY(launch_items(dc, SBZK_ComputePrefixSum, cmp, NULL, 0, s, NB(s)));
     }
-    if (getenv("SLABITZ_DEBUG_SYNC")) BE_TRY(dc->be->ops->sync(dc->be), "chk:ComputePrefixSum");
+    if (dc->env_debug_sync) BE_TRY(dc->be->ops->sync(dc->be), "chk:ComputePrefixSum");
     if (exact)
         TRY(read_counters(dc)); /* pick up DecompressLiteralsGroups */
 
@@ -1273,7 +1312,7 @@ static int stage2(sbz_dctx *dc)
         TRY(init_fse_table(dc, cmp + 1u, ~0u, 2u, 2u * cmp + 1u, fse_data_start_offs(cmp), DS_FSE_ELEM_MAX_OFFS));
         TRY(init_fse_table(dc, cmp + 1u, ~0u, 3u, 3u * cmp + 2u, fse_data_start_mlen(cmp), DS_FSE_ELEM_MAX_MLEN));
     }
-    if (getenv("SLABITZ_DEBUG_SYNC")) BE_TRY(dc->be->ops->sync(dc->be), "chk:InitFseTable");
+    if (dc->env_debug_sync) BE_TRY(dc->be->ops->sync(dc->be), "chk:InitFseTable");
 
     /* [Decompress Huffman Weights] (FSE-compressed) and [Decode Uncompressed Huffman Weights]. */
     {
@@ -1290,7 +1329,7 @@ static int stage2(sbz_dctx *dc)
                                 { "compressedBufferSizeInBytes", dc->src_bytes_padded } };
         TRY(launch_items(dc, SBZK_DecodeHuffmanWeights, n, NULL, 0, s, NB(s)));
     }
-    if (getenv("SLABITZ_DEBUG_SYNC")) BE_TRY(dc->be->ops->sync(dc->be), "chk:HuffWeights");
+    if (dc->env_debug_sync) BE_TRY(dc->be->ops->sync(dc->be), "chk:HuffWeights");
 
     /* [Decompress Literals] (grid = DecompressLiteralsGroups). */
     {
@@ -1305,7 +1344,7 @@ static int stage2(sbz_dctx *dc)
                                 { "litCapacity", cntLit } };
         TRY(launch(dc, SBZK_InitHuffmanTableAndDecompressLiterals, n, NULL, 0, s, NB(s)));
     }
-    if (getenv("SLABITZ_DEBUG_SYNC")) BE_TRY(dc->be->ops->sync(dc->be), "chk:Literals");
+    if (dc->env_debug_sync) BE_TRY(dc->be->ops->sync(dc->be), "chk:Literals");
 
     /* [Decompress Sequences] (reads BlockSizePrefix as per-block literal size). */
     {
@@ -1313,7 +1352,7 @@ static int stage2(sbz_dctx *dc)
                                 { "seqCapacity", cntSeq } };
         TRY(launch_items(dc, SBZK_DecompressSequencesMultiStream, seqStreams, NULL, 0, s, NB(s)));
     }
-    if (getenv("SLABITZ_DEBUG_SYNC")) BE_TRY(dc->be->ops->sync(dc->be), "chk:Sequences");
+    if (dc->env_debug_sync) BE_TRY(dc->be->ops->sync(dc->be), "chk:Sequences");
 
     /* [Prefix Block Sizes] (inclusive) now turns BlockSizePrefix into cumulative-inclusive. */
     TRY(prefix_sum(dc, B_BlockSizePrefix, B_BlockSizePrefixLookback,
@@ -1325,7 +1364,7 @@ static int stage2(sbz_dctx *dc)
                                 { "frameCount", nf } };
         TRY(launch_items(dc, SBZK_PrefixSequenceOffsets, seqStreams, NULL, 0, s, NB(s)));
     }
-    if (getenv("SLABITZ_DEBUG_SYNC")) BE_TRY(dc->be->ops->sync(dc->be), "chk:PrefixSeqOffsets");
+    if (dc->env_debug_sync) BE_TRY(dc->be->ops->sync(dc->be), "chk:PrefixSeqOffsets");
 
     /* [Compute Dest Block Offsets]. */
     {
@@ -1344,7 +1383,7 @@ static int stage2(sbz_dctx *dc)
                                 { "seqCapacity", cntSeq } };
         TRY(launch_items(dc, SBZK_FinaliseSequenceOffsets, fso, NULL, 0, s, NB(s)));
     }
-    if (getenv("SLABITZ_DEBUG_SYNC")) BE_TRY(dc->be->ops->sync(dc->be), "chk:Finalise");
+    if (dc->env_debug_sync) BE_TRY(dc->be->ops->sync(dc->be), "chk:Finalise");
 
     /* [Check Sequence Offsets]: one wave per compressed block; a match that
      * reaches before its frame's start marks the block unwritten and sets the frame
@@ -1353,7 +1392,7 @@ static int stage2(sbz_dctx *dc)
         const sbz_scalar s[] = { { "seqCapacity", cntSeq }, { "frameCount", nf } };
         TRY(launch(dc, SBZK_CheckSequenceOffsets, cmp, NULL, 0, s, NB(s)));
     }
-    if (getenv("SLABITZ_DEBUG_SYNC")) BE_TRY(dc->be->ops->sync(dc->be), "chk:CheckSeqOffsets");
+    if (dc->env_debug_sync) BE_TRY(dc->be->ops->sync(dc->be), "chk:CheckSeqOffsets");
 
     /* [Memcpy RAW blocks, Memset RLE blocks]: one 256-thread group per block (grid.x =
      * block count; the kernel has no binary search). Bytes are stored through the u8 view
@@ -1372,7 +1411,7 @@ static int stage2(sbz_dctx *dc)
         const sbz_scalar s[] = { { "tgOffset", 0 }, { "flags", 0 } };
         TRY(launch(dc, SBZK_MemsetMemcpy, rle, b, NB(b), s, NB(s)));
     }
-    if (getenv("SLABITZ_DEBUG_SYNC")) BE_TRY(dc->be->ops->sync(dc->be), "chk:MemsetMemcpy");
+    if (dc->env_debug_sync) BE_TRY(dc->be->ops->sync(dc->be), "chk:MemsetMemcpy");
 
     /* [Execute Sequences] (one threadgroup per frame). */
     {
@@ -1389,7 +1428,7 @@ static int stage2(sbz_dctx *dc)
                                  { "unshuffleElemSize", dc->unsh_elem } };
         TRY(launch(dc, SBZK_ExecuteSequences, nf, b, NB(b), s, NB(s)));
     }
-    if (getenv("SLABITZ_DEBUG_SYNC")) BE_TRY(dc->be->ops->sync(dc->be), "chk:Execute");
+    if (dc->env_debug_sync) BE_TRY(dc->be->ops->sync(dc->be), "chk:Execute");
 
     if (!exact) { /* queued only: sbz_dctx_wait checks the counters */
         dc->call_checked = 1;
@@ -1438,13 +1477,18 @@ sbz_dctx *sbz_dctx_create(sbz_backend *be, int own_backend)
     dc->be = be;
     dc->own_be = own_backend;
     dc->stage_done = -1;
-    dc->lz4_fused = 1;
-    if (getenv("SLABITZ_LZ4_FUSED") && atoi(getenv("SLABITZ_LZ4_FUSED")) == 0)
-        dc->lz4_fused = 0;
-    dc->zstd_fused = 1;
-    if (getenv("SLABITZ_ZSTD_FUSED")) {
-        const int m = atoi(getenv("SLABITZ_ZSTD_FUSED"));
+    dc->lz4_fused = sbz_env_int("SLABITZ_LZ4_FUSED", 1) != 0;
+    {
+        const int m = sbz_env_int("SLABITZ_ZSTD_FUSED", 1);
         dc->zstd_fused = m == 0 ? 0 : (m == 2 ? 2 : 1);
+    }
+    dc->env_debug_sync = sbz_env_int("SLABITZ_DEBUG_SYNC", 0) > 0;
+    dc->env_check_sync = sbz_env_int("SLABITZ_CHECK_SYNC", 0) > 0;
+    {
+        const char *v = getenv("SLABITZ_FORCE_OVERFLOW");
+        const char *at = v ? strchr(v, '@') : NULL;
+        dc->env_force_overflow = v ? atoi(v) : 0;
+        dc->env_force_call = at ? atoi(at + 1) : -1;
     }
     return dc;
 }
@@ -1537,9 +1581,7 @@ static int decompress_frames_internal(sbz_dctx *dc, const void *src, size_t srcS
     /* exact (readback) mode on a replay and on demand (SLABITZ_CHECK_SYNC);
      * otherwise queued with no host wait before sbz_dctx_wait: the capacities
      * start from default_lit_seq, and an overflow is replayed by the wait */
-    dc->exact = dc->force_exact ||
-                (getenv("SLABITZ_CHECK_SYNC") && atoi(getenv("SLABITZ_CHECK_SYNC")) > 0);
-    dc->n_exact += dc->exact ? 1u : 0u;
+    call_mode(dc);
     TRY(stage0(dc));
     TRY(stage1(dc));
     TRY(stage2(dc));
@@ -1686,6 +1728,11 @@ static int bshuf_walk_chunk(sbz_dctx *dc, const uint8_t *c, uint64_t clen, uint6
         return fail(dc, SBZ_ERR_CORRUPT, "chunk too short (%llu bytes)", (unsigned long long)clen);
     total = sbz_be64(c);
     blockBytes = sbz_be32(c + 8);
+    /* one call decodes at most 4 GiB (32-bit offsets): refuse a larger chunk before
+     * any count below is narrowed to 32 bits or added to the call's totals */
+    if (total > 0xFFFFFFFFull)
+        return fail(dc, SBZ_ERR_LIMIT, "chunk %u decodes to %llu bytes > 4 GiB", chunkIdx,
+                    (unsigned long long)total);
     if (total % elemSize)
         return fail(dc, SBZ_ERR_CORRUPT, "chunk total %llu not a multiple of e=%u",
                     (unsigned long long)total, elemSize);
@@ -2193,9 +2240,7 @@ static int bshuf_decode_zstd_device(sbz_dctx *dc, size_t srcSize,
     if (nf == 0)
         return SBZ_OK;
 
-    dc->exact = dc->force_exact ||
-                (getenv("SLABITZ_CHECK_SYNC") && atoi(getenv("SLABITZ_CHECK_SYNC")) > 0);
-    dc->n_exact += dc->exact ? 1u : 0u;
+    call_mode(dc);
     if (!dc->exact) {
         const uint32_t blocks_per_frame = (uint32_t)((c0->blockBytes + 131071ull) / 131072ull);
         uint64_t est = (uint64_t)nf * (blocks_per_frame ? blocks_per_frame : 1u);
@@ -2216,7 +2261,7 @@ static int bshuf_decode_zstd_device(sbz_dctx *dc, size_t srcSize,
         dc->cur_lit_cap = dc->lit_cap > init_lit ? dc->lit_cap : init_lit;
         dc->cur_seq_cap = dc->seq_cap > init_seq ? dc->seq_cap : init_seq;
         {
-            const int ov = force_overflow();
+            const int ov = force_overflow(dc);
             if (ov == 1) {
                 dc->cur_raw_cap = dc->cur_rle_cap = dc->cur_cmp_cap = dc->cur_all_cap = 1u;
                 dc->cur_lit_cap = dc->cur_seq_cap = 1u;
@@ -2882,7 +2927,12 @@ struct sbz_ctx {
     sbz_dctx *dc;
     sbz_ectx *ec;
     int pending_encode;
+    /* sbz_ctx_error reads the message of the last call: err when own_err (a wait
+     * where the encode and the decode both failed), else the encoder's when
+     * last_was_encode, else the decoder's */
     int last_was_encode;
+    int own_err;
+    char err[700];
 };
 
 const char *sbz_version(void)
@@ -2903,6 +2953,16 @@ sbz_ctx *sbz_ctx_create(int device, const char *kernel_dir, char *err, size_t er
         free(ctx);
         return NULL;
     }
+    /* the encoder shares the backend; its buffers are allocated by the first
+     * encode, but it is created (and reads its environment switches) here */
+    ctx->ec = sbz_ectx_create(ctx->dc->be, 0);
+    if (!ctx->ec) {
+        sbz_dctx_destroy(ctx->dc);
+        free(ctx);
+        if (err && errlen)
+            snprintf(err, errlen, "out of host memory");
+        return NULL;
+    }
     return ctx;
 }
 
@@ -2910,6 +2970,13 @@ void sbz_ctx_destroy(sbz_ctx *ctx)
 {
     if (!ctx)
         return;
+    /* Encode and decode calls form one chain on the shared backend (each call
+     * waits for the previous call's done event): waiting for the last done event
+     * waits for both, before either context frees memory a call may still use. */
+    if (sbz_be_enter(ctx->dc->be) == SBZ_OK) {
+        (void)ctx->dc->be->ops->sync_done(ctx->dc->be);
+        sbz_be_leave(ctx->dc->be);
+    }
     sbz_ectx_destroy(ctx->ec);
     sbz_dctx_destroy(ctx->dc);
     free(ctx);
@@ -2919,6 +2986,8 @@ const char *sbz_ctx_error(const sbz_ctx *ctx)
 {
     if (!ctx)
         return "null context";
+    if (ctx->own_err)
+        return ctx->err;
     return (ctx->last_was_encode && ctx->ec) ? sbz_ectx_error(ctx->ec) : sbz_dctx_error(ctx->dc);
 }
 
@@ -2950,9 +3019,9 @@ int sbz_bshuf_output_bytes(const void *host_src, const sbz_chunk *chunks, uint32
             return SBZ_ERR_CORRUPT;
         p = (const uint8_t *)host_src + chunks[i].offs;
         cbytes = sbz_be64(p);
-        if (total > UINT64_MAX - cbytes)
+        if (cbytes > 0xFFFFFFFFull) /* no call can decode it (bshuf_walk_chunk) */
             return SBZ_ERR_LIMIT;
-        total += cbytes;
+        total += cbytes; /* n < 2^32 chunks of < 2^32 bytes: no wrap */
     }
     *bytes = total;
     return SBZ_OK;
@@ -2964,8 +3033,10 @@ int sbz_zstd_frame_sizes(const void *host_src, size_t src_size, const sbz_chunk 
 {
     uint32_t nf, i;
     uint64_t tot = 0;
-    if (!host_src || src_size == 0 || src_size > 0xFFFFFFFFu)
+    if (!host_src || src_size == 0)
         return SBZ_ERR_ARGS;
+    if (zstd_input_too_large(src_size))
+        return SBZ_ERR_LIMIT;
     if (frames) {
         if (n == 0)
             return SBZ_ERR_ARGS;
@@ -3163,9 +3234,7 @@ static int run_rec(sbz_dctx *dc, const sbz_call_rec *r)
     }
     if (rc == SBZ_OK) {
         dc->ext_err_count = dc->frame_count;
-        dc->exact = dc->force_exact ||
-                    (getenv("SLABITZ_CHECK_SYNC") && atoi(getenv("SLABITZ_CHECK_SYNC")) > 0);
-        dc->n_exact += dc->exact ? 1u : 0u;
+        call_mode(dc);
         stage_reserve(dc, (size_t)dc->frame_count * 16u + 512u + 64u * 16u);
         rc = stage0(dc);
         if (rc == SBZ_OK)
@@ -3455,12 +3524,15 @@ static int bshuf_decode_device_impl(sbz_ctx *ctx, int codec, const sbz_bshuf_geo
     sbz_dctx *dc;
     sbz_call_rec r;
     size_t src_bytes;
-    if (!ctx || !ctx->dc || !geom || !dev_src || !chunks || n == 0 || !dev_dst)
+    if (!ctx || !ctx->dc)
         return SBZ_ERR_ARGS;
-    ctx->last_was_encode = 0;
-    if (codec != SBZ_CODEC_LZ4 && codec != SBZ_CODEC_ZSTD)
-        return fail(ctx->dc, SBZ_ERR_ARGS, "unknown codec %d", codec);
     dc = ctx->dc;
+    ARG_CHECK(dc, codec == SBZ_CODEC_LZ4 || codec == SBZ_CODEC_ZSTD, "unknown codec %d", codec);
+    ARG_CHECK(dc, geom, "geom is NULL");
+    ARG_CHECK(dc, dev_src, "dev_src is 0");
+    ARG_CHECK(dc, chunks, "chunks is NULL");
+    ARG_CHECK(dc, n > 0, "n is 0");
+    ARG_CHECK(dc, dev_dst, "dev_dst is 0");
     src_bytes = spans_max_end(chunks, n);
     if (src_bytes == 0 || src_bytes + 3u > 0xFFFFFFFFull)
         return fail(dc, src_bytes ? SBZ_ERR_LIMIT : SBZ_ERR_ARGS, "input size %zu", src_bytes);
@@ -3487,12 +3559,14 @@ static int bshuf_decode_impl(sbz_ctx *ctx, int codec, uint32_t elem_size, const 
     sbz_dctx *dc;
     sbz_call_rec r;
     size_t src_bytes;
-    if (!ctx || !ctx->dc || !host_src || !chunks || n == 0 || !dev_dst)
+    if (!ctx || !ctx->dc)
         return SBZ_ERR_ARGS;
-    ctx->last_was_encode = 0;
-    if (codec != SBZ_CODEC_LZ4 && codec != SBZ_CODEC_ZSTD)
-        return fail(ctx->dc, SBZ_ERR_ARGS, "unknown codec %d", codec);
     dc = ctx->dc;
+    ARG_CHECK(dc, codec == SBZ_CODEC_LZ4 || codec == SBZ_CODEC_ZSTD, "unknown codec %d", codec);
+    ARG_CHECK(dc, host_src, "host_src is NULL");
+    ARG_CHECK(dc, chunks, "chunks is NULL");
+    ARG_CHECK(dc, n > 0, "n is 0");
+    ARG_CHECK(dc, dev_dst, "dev_dst is 0");
     src_bytes = spans_max_end(chunks, n);
     if (src_bytes == 0 || src_bytes + 3u > 0xFFFFFFFFull)
         return fail(dc, src_bytes ? SBZ_ERR_LIMIT : SBZ_ERR_ARGS, "input size %zu", src_bytes);
@@ -3517,17 +3591,24 @@ static int zstd_decode_impl(sbz_ctx *ctx, const void *host_src, size_t src_size,
                             uint64_t dev_err, void *stream)
 {
     sbz_call_rec r;
-    if (!ctx || !ctx->dc || !host_src || src_size == 0 || !dev_dst)
+    sbz_dctx *dc;
+    if (!ctx || !ctx->dc)
         return SBZ_ERR_ARGS;
-    ctx->last_was_encode = 0;
+    dc = ctx->dc;
+    ARG_CHECK(dc, host_src, "host_src is NULL");
+    ARG_CHECK(dc, src_size > 0, "src_size is 0");
+    ARG_CHECK(dc, dev_dst, "dev_dst is 0");
+    ARG_CHECK(dc, !frames || n > 0, "frames is not NULL and n is 0");
+    if (zstd_input_too_large(src_size))
+        return fail(dc, SBZ_ERR_LIMIT, "input %zu bytes > 4 GiB", src_size);
     memset(&r, 0, sizeof(r));
     r.kind = CALL_ZSTD_OUT;
     r.src = host_src;
     r.dev = (sbz_devptr)dev_src;
     r.size = src_size;
     r.spans = frames ? copy_spans(frames, n) : NULL;
-    if (frames && n > 0 && !r.spans)
-        return fail(ctx->dc, SBZ_ERR_NOMEM, "frame list copy");
+    if (frames && !r.spans)
+        return fail(dc, SBZ_ERR_NOMEM, "frame list copy");
     r.n = n;
     r.dst = (sbz_devptr)dev_dst;
     r.dst_cap = dst_capacity;
@@ -3542,17 +3623,11 @@ static int bshuf_encode_device_impl(sbz_ctx *ctx, int codec, uint32_t elem_size,
                                     uint64_t dev_chunk_offs, void *stream)
 {
     int rc;
-    if (!ctx || !ctx->dc)
+    if (!ctx || !ctx->dc || !ctx->ec)
         return SBZ_ERR_ARGS;
-    if (codec != SBZ_CODEC_LZ4 && codec != SBZ_CODEC_ZSTD) {
-        ctx->last_was_encode = 0; /* the message is on the decode context */
-        return fail(ctx->dc, SBZ_ERR_ARGS, "unknown codec %d", codec);
-    }
-    if (!ctx->ec) {
-        ctx->ec = sbz_ectx_create(ctx->dc->be, 0);
-        if (!ctx->ec)
-            return SBZ_ERR_NOMEM;
-    }
+    /* the encoder names its own argument errors */
+    ARG_CHECK(ctx->dc, codec == SBZ_CODEC_LZ4 || codec == SBZ_CODEC_ZSTD, "unknown codec %d",
+              codec);
     ctx->last_was_encode = 1;
     if (codec == SBZ_CODEC_ZSTD)
         rc = sbz_ectx_encode_zstd_device_async(ctx->ec, elem_size, block_bytes, dev_src,
@@ -3579,6 +3654,13 @@ static int ctx_wait_impl(sbz_ctx *ctx)
     }
     if (!had_enc || ctx->dc->nrec)
         rc_dec = public_wait(ctx->dc);
+    if (rc_enc != SBZ_OK && rc_dec != SBZ_OK) {
+        /* both chains failed: the encode's code, and a message holding both */
+        snprintf(ctx->err, sizeof(ctx->err), "encode: %s; decode: %s", sbz_ectx_error(ctx->ec),
+                 sbz_dctx_error(ctx->dc));
+        ctx->own_err = 1;
+        return rc_enc;
+    }
     if (rc_enc != SBZ_OK) {
         ctx->last_was_encode = 1;
         return rc_enc;
@@ -3596,8 +3678,10 @@ static int ctx_query_impl(sbz_ctx *ctx)
     if (!ctx || !ctx->dc)
         return SBZ_ERR_ARGS;
     rc = ctx->dc->be->ops->query_done(ctx->dc->be);
-    if (rc != SBZ_OK)
+    if (rc == SBZ_ERR_BUSY)
         return rc;
+    if (rc != SBZ_OK)
+        return be_fail(ctx->dc, rc, "query");
     return ctx_wait_impl(ctx);
 }
 
@@ -3755,13 +3839,14 @@ int sbz_dctx_read_buffer(sbz_dctx *dc, const char *name, void *dst, size_t *byte
 static int ctx_enter(sbz_ctx *ctx, void *stream)
 {
     sbz_backend *be = ctx->dc->be;
-    int rc = sbz_be_enter(be);
-    if (rc != SBZ_OK) {
-        ctx->last_was_encode = 0;
+    int rc;
+    /* every call reports through the decode context unless it says otherwise */
+    ctx->last_was_encode = 0;
+    ctx->own_err = 0;
+    rc = sbz_be_enter(be);
+    if (rc != SBZ_OK)
         return fail(ctx->dc, rc, "%s", be->err);
-    }
     if (stream && be->ops->check_stream && (rc = be->ops->check_stream(be, stream)) != SBZ_OK) {
-        ctx->last_was_encode = 0;
         fail(ctx->dc, rc, "%s", be->err);
         sbz_be_leave(be);
         return rc;

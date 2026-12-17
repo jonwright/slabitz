@@ -1,18 +1,14 @@
 #!/usr/bin/env python3
-"""Minimal quickstart: GPU bitshuffle-ZSTD and bitshuffle-LZ4 encode + decode."""
-from __future__ import print_function, division
+"""Minimal quickstart: GPU bitshuffle-ZSTD and bitshuffle-LZ4 encode + decode.
 
-import os
-import sys
+With an installed slabitz wheel, run it as it is; from a built checkout, run it
+with PYTHONPATH=. (the repository root).
+"""
+from __future__ import print_function, division
 
 import numpy as np
 
-# Allow running directly from a source checkout before pip-installing a wheel.
-_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-if _ROOT not in sys.path:
-    sys.path.insert(0, _ROOT)
-
-import slabitz  # noqa: E402
+import slabitz
 
 
 def make_synthetic_detector_frame(shape=(512, 512), dtype=np.uint16, seed=42):

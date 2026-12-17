@@ -120,19 +120,24 @@ SBZ_API int sbz_ctx_device(const sbz_ctx *ctx);
 
 SBZ_API void sbz_ctx_destroy(sbz_ctx *ctx);
 
-/* Last error message on ctx (empty string if none). */
+/* Message of the last failed call on ctx (an argument error names the
+ * argument). Read it before the next call: a successful call may leave the
+ * previous message in place. */
 SBZ_API const char *sbz_ctx_error(const sbz_ctx *ctx);
 
 /* Compute total uncompressed output bytes from host bitshuffle chunk headers
- * (no decompression). */
+ * (no decompression). SBZ_ERR_LIMIT if one chunk decodes to more than 4 GiB
+ * (no call can decode it). */
 SBZ_API int sbz_bshuf_output_bytes(const void *host_src,
                                    const sbz_chunk *chunks, uint32_t n,
                                    uint64_t *bytes);
 
 /* Inspect back-to-back or listed plain zstd frames in host_src.
- * If frames != NULL, checks those n spans; if frames == NULL, walks up to
- * n frames (or all frames if out_sizes == NULL) and sets *out_count.
- * Returns SBZ_ERR_UNSUPPORTED if any frame lacks Frame_Content_Size. */
+ * If frames != NULL, checks those n spans (n == 0 is SBZ_ERR_ARGS); if
+ * frames == NULL, walks up to n frames (or all frames if out_sizes == NULL)
+ * and sets *out_count. Returns SBZ_ERR_UNSUPPORTED if any frame lacks
+ * Frame_Content_Size, SBZ_ERR_LIMIT for an input over 4 GiB - 16 bytes
+ * (as sbz_zstd_decode). */
 SBZ_API int sbz_zstd_frame_sizes(const void *host_src, size_t src_size,
                                  const sbz_chunk *frames, uint32_t n,
                                  uint64_t *out_sizes, uint32_t *out_count,
@@ -165,8 +170,10 @@ SBZ_API int sbz_bshuf_decode(sbz_ctx *ctx, int codec, uint32_t elem_size,
                              void *stream);
 
 /* Decode plain zstd frames (back-to-back if frames == NULL, or n listed
- * spans). Output is packed into dev_dst up to dst_capacity bytes.
- * If dev_src != 0, reads compressed bytes from device; else uploads host_src. */
+ * spans; frames != NULL with n == 0 is SBZ_ERR_ARGS). Output is packed into
+ * dev_dst up to dst_capacity bytes. If dev_src != 0, reads compressed bytes
+ * from device; else uploads host_src. SBZ_ERR_LIMIT for an input over
+ * 4 GiB - 16 bytes. */
 SBZ_API int sbz_zstd_decode(sbz_ctx *ctx, const void *host_src,
                             size_t src_size, uint64_t dev_src,
                             const sbz_chunk *frames, uint32_t n,
@@ -176,11 +183,14 @@ SBZ_API int sbz_zstd_decode(sbz_ctx *ctx, const void *host_src,
 /* Wait for every call queued on ctx since the last wait. Checks each decode
  * call, decodes again any call marked SBZ_ERR_RETRY, and returns SBZ_OK or the
  * first error (the message names the call: 0 = first queued since the wait).
- * For encodes, SBZ_ERR_LIMIT if any queued encode overflowed dst_capacity. */
+ * For encodes, SBZ_ERR_LIMIT if any queued encode overflowed dst_capacity.
+ * When both an encode and a decode failed, returns the encode's code and
+ * sbz_ctx_error holds both messages. */
 SBZ_API int sbz_ctx_wait(sbz_ctx *ctx);
 
 /* Non-blocking check: returns SBZ_ERR_BUSY if GPU work is still running,
- * otherwise completes (same as sbz_ctx_wait). */
+ * otherwise completes (same as sbz_ctx_wait). A driver error is returned with
+ * its message in sbz_ctx_error. */
 SBZ_API int sbz_ctx_query(sbz_ctx *ctx);
 
 /* Total device memory allocations performed by ctx (for testing hot-path
@@ -197,7 +207,8 @@ SBZ_API uint64_t sbz_bshuf_encode_bound(uint32_t elem_size, uint32_t block_bytes
  * dev_chunk_offs (if nonzero) receives uint64_t[nframes + 1] chunk byte
  * offsets (chunk i is [offs[i], offs[i+1])). Queues work on stream and
  * returns SBZ_OK without synchronizing; sbz_ctx_wait reports SBZ_ERR_LIMIT
- * if dst_capacity was exceeded. */
+ * if dst_capacity was exceeded. SBZ_ERR_NOMEM if the encoder's device or
+ * pinned scratch cannot be allocated. */
 SBZ_API int sbz_bshuf_encode_device(sbz_ctx *ctx, int codec,
                                     uint32_t elem_size, uint32_t block_bytes,
                                     uint64_t dev_src, uint32_t nframes,

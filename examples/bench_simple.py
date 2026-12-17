@@ -1,16 +1,26 @@
 #!/usr/bin/env python3
-"""Simple CPU (hdf5plugin) vs GPU (slabitz) encode & decode benchmark.
+"""Simple GPU (slabitz) vs CPU (h5py + hdf5plugin) encode & decode benchmark.
 
+The two sides do not measure the same thing:
+  GPU: encode_device and decode_device on frames already in GPU memory, outputs
+       left there (device-resident, no host transfers);
+  CPU: writing the frames to an HDF5 file through the hdf5plugin bitshuffle
+       filter, and reading them back (compression plus file I/O).
 Builds inputs outside the timed loops, warms up once, and reports the median
-of `--reps` repetitions. Always verifies GPU outputs byte-exact against CPU.
+of `--reps` repetitions.
+
+Checks: the GPU-encoded chunks decode on the GPU (decode and decode_device) to
+the frames, and hdf5plugin decodes the same GPU chunks to the frames too; the CPU
+round trip reproduces the frames.
+
+With an installed slabitz wheel, run it as it is; from a built checkout, run it
+with PYTHONPATH=. (the repository root).
 Runs on Python 2.7 too. There hdf5plugin 2.3.2 has no bitshuffle-zstd, so only LZ4 runs.
 """
 
 from __future__ import print_function, division
 
 import argparse
-import os
-import sys
 import tempfile
 
 try:
@@ -32,12 +42,8 @@ def _median(xs):
     return (xs[n // 2 - 1] + xs[n // 2]) / 2
 
 
-_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-if _ROOT not in sys.path:
-    sys.path.insert(0, _ROOT)
-
-import slabitz  # noqa: E402
-from slabitz import _backend_drv as drv  # noqa: E402
+import slabitz
+from slabitz import _backend_drv as drv
 
 
 def bitshuffle_filter(nelems, cname):
@@ -84,6 +90,21 @@ def cpu_encode_hdf5(frames, codec_name, block_bytes):
     return comp_bytes, t_enc, t_dec
 
 
+def hdf5plugin_decode(chunks, frames, codec_name, block_bytes):
+    """The GPU chunks written as they are into an HDF5 dataset with the bitshuffle
+    filter, read back through hdf5plugin (the CPU decoder)."""
+    nelems = block_bytes // frames.dtype.itemsize
+    with tempfile.NamedTemporaryFile(suffix=".h5", delete=True) as tmp:
+        with h5py.File(tmp.name, "w") as f:
+            ds = f.create_dataset("d", shape=frames.shape, dtype=frames.dtype,
+                                  chunks=(1,) + frames.shape[1:],
+                                  **bitshuffle_filter(nelems, codec_name))
+            for i, c in enumerate(chunks):
+                ds.id.write_direct_chunk((i,) + (0,) * (frames.ndim - 1), c)
+        with h5py.File(tmp.name, "r") as f:
+            return f["d"][:]
+
+
 def bench_codec(dec, frames, codec, codec_name, block_bytes, reps):
     nframes = frames.shape[0]
     frame_shape = frames.shape[1:]
@@ -121,6 +142,9 @@ def bench_codec(dec, frames, codec, codec_name, block_bytes, reps):
     dec.wait()
     assert (err_chk.get() == 0).all()
     assert np.array_equal(out_chk.get(), frames), "{}: GPU encode->decode mismatch".format(codec_name)
+    # ... and through hdf5plugin
+    assert np.array_equal(hdf5plugin_decode(gpu_chunks, frames, codec_name, block_bytes), frames), \
+        "{}: hdf5plugin decode of the GPU chunks mismatch".format(codec_name)
 
     # Time GPU encode_device
     enc_times = []
@@ -143,7 +167,8 @@ def bench_codec(dec, frames, codec, codec_name, block_bytes, reps):
     c_offs = np.zeros(nframes, dtype=np.uint64)
     if nframes > 1:
         np.cumsum(lens[:-1], out=c_offs[1:])
-    d_dec_src = drv.asarray(np.frombuffer(gpu_blob, dtype=np.uint8))
+    # 64 zero bytes after the chunks: the zstd decoder may read that far ahead
+    d_dec_src = drv.asarray(np.frombuffer(gpu_blob + b"\0" * 64, dtype=np.uint8))
     d_dec_out = drv.empty((nframes,) + frame_shape, dtype)
     d_dec_err = drv.empty((nframes,), np.int32)
     geom = slabitz.geom_from_chunk(gpu_chunks[0], dtype)
@@ -172,17 +197,19 @@ def bench_codec(dec, frames, codec, codec_name, block_bytes, reps):
             codec_name.upper(), block_bytes, gpu_comp_bytes / 1e6, raw_bytes / gpu_comp_bytes,
             cpu_comp_bytes / 1e6, raw_bytes / cpu_comp_bytes)
     )
+    print("          {:<40s} | {}".format("GPU, device-resident, no transfers",
+                                          "HDF5 write+read (CPU, hdf5plugin)"))
     print(
-        "  Encode: GPU {:6.2f} ms ({:6.2f} GB/s) | "
-        "CPU hdf5plugin {:7.2f} ms ({:5.2f} GB/s)".format(
-            gpu_enc_s * 1e3, gb / gpu_enc_s, cpu_enc_s * 1e3, gb / cpu_enc_s)
+        "  Encode: {:9.2f} ms ({:7.2f} GB/s){:13s} | "
+        "write {:9.2f} ms ({:5.2f} GB/s)".format(
+            gpu_enc_s * 1e3, gb / gpu_enc_s, "", cpu_enc_s * 1e3, gb / cpu_enc_s)
     )
     print(
-        "  Decode: GPU {:6.2f} ms ({:6.2f} GB/s) | "
-        "CPU hdf5plugin {:7.2f} ms ({:5.2f} GB/s)".format(
-            gpu_dec_s * 1e3, gb / gpu_dec_s, cpu_dec_s * 1e3, gb / cpu_dec_s)
+        "  Decode: {:9.2f} ms ({:7.2f} GB/s){:13s} | "
+        "read  {:9.2f} ms ({:5.2f} GB/s)".format(
+            gpu_dec_s * 1e3, gb / gpu_dec_s, "", cpu_dec_s * 1e3, gb / cpu_dec_s)
     )
-    return raw_bytes * 2
+    return raw_bytes * 3
 
 
 def main():

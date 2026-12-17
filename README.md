@@ -102,7 +102,7 @@ gpu-run sbz test                 # run on an idle Slurm L40S
 ```bash
 pixi run -e kepler build-sm35    # sm_35 cubins (NVRTC 11.8)
 pixi run build-fatbins           # one .fatbin per kernel in build/kernels/
-SLABITZ_KERNEL_DIR=$PWD/build/kernels python3 examples/quickstart.py
+SLABITZ_KERNEL_DIR=$PWD/build/kernels PYTHONPATH=. python3 examples/quickstart.py
 ```
 
 ### Without pixi
@@ -118,9 +118,10 @@ make
 ```
 
 Runtime/test environment variables:
-- `SLABITZ_KERNEL_DIR`: override kernel directory (default: `<libdir>/kernels` or `build/`).
+- `SLABITZ_KERNEL_DIR`: override kernel directory (C library default: `<libdir>/kernels`; the Python package also tries the library's own directory).
 - `SLABITZ_LIB`: override path to `libslabitz.so`.
-- `SLABITZ_DEBUG_SYNC=1`: synchronize after each kernel stage.
+- `SLABITZ_DEBUG_SYNC=1`: synchronize and check after each zstd stage-2 kernel (debugging).
+  The library reads its variables once, when a context is created.
 - `PAC_LIB`: path to `pac-zstd/build/libpac.so` for encoder parity/ratio tests.
 - `SLABITZ_SKIP_EXTERNAL=1`: skip `pac-zstd`'s external `check_rfc` / `build-compat` validators in `tests/run_zstd_encode.py` when not built.
 
