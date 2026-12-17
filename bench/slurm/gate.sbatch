@@ -15,7 +15,7 @@
 # already places the job's CPUs on the GPU's NUMA node, and numactl binding changed nothing.
 # The baseline is written on hpc7 (ten nodes); gate.py fails a compare across CPU models.
 # One hpc7 node is excluded: gpu5l40s-04 copies 16.5-16.7 GB/s host to host on one thread, the
-# seven others probed 21.8-22.1 (2026-12-17), and its host-bound cells ran x1.38. gate.py
+# eight others probed 21.8-22.1 (2026-12-17), and its host-bound cells ran x1.38. gate.py
 # records the host copy figure and fails a compare from a host more than 15% below the baseline.
 #SBATCH --partition=low-gpu
 #SBATCH --constraint=hpc7

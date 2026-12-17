@@ -85,7 +85,7 @@ SIZE_SMALLER = 0.999      # ... more than 0.1% below: listed (refresh the baseli
 # differ by 5-16% in many cells (frcrg-gpu5l40s-01 vs gpbm18-34), so the wall check uses the
 # kernel limit instead of WALL_SLOWER, and "faster" is not reported
 CROSS_NODE_WALL_SLOWER = 1.20
-# Host memory (T19b): the hpc7 L40S nodes copy 21.8-22.0 GB/s on one thread, except
+# Host memory (T19b): the hpc7 L40S nodes copy 21.8-22.1 GB/s on one thread, except
 # gpu5l40s-04 at 16.5-16.7, where the cells whose host walk is most of the call ran x1.38. A run
 # whose host copy is below this share of the baseline's is not comparable (as another CPU model)
 HOST_COPY_SLOWER = 0.85
