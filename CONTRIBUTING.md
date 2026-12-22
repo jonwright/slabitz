@@ -31,11 +31,12 @@ pixi run wheel                    # dist/slabitz-*.whl
 pixi run make install PREFIX=/opt/slabitz
 ```
 
-Without pixi: CUDA 12 with `nvcc`, a C compiler, `make`, `patchelf`, `curl`, and Python 3
+Without pixi: CUDA 12 with `nvcc`, a C compiler, `make`, `curl`, and Python 3
 with numpy, h5py, hdf5plugin, bitshuffle and pytest. Then `tools/fetch_slangc.sh`,
 `CUDA_ARCH=... python3 tools/build_all.py`, `make`.
 
-The host library alone needs only a C compiler: `make`.
+The host library alone needs only a C compiler: `make`. (A conda compiler needs `patchelf`
+too, to take its search path out of the library.)
 
 ## Test
 

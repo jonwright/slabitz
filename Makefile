@@ -58,13 +58,15 @@ $(BUILD)/fuzz_encode: tests/fuzz_encode.c src/sbz_encode.c $(HEADERS) | $(BUILD)
 # No RPATH in the libraries: they need only libc and libdl. A conda compiler
 # (pixi, or a module env) bakes `-rpath <its env>/lib` into its specs file, and
 # dlopen("libcuda.so.1") then searches that directory first: from a cvmfs env on a
-# machine where that path is broken, every load hammers cvmfs. patchelf strips it;
-# the check fails the build if one is left. PATCHELF=true skips it (system gcc).
+# machine where that path is broken, every load hammers cvmfs. patchelf strips it,
+# and the build fails if one is left. Without one (system gcc) patchelf is not used.
 PATCHELF ?= patchelf
 define no_rpath
-	$(PATCHELF) --remove-rpath $(1)
-	@if readelf -d $(1) | grep -q -E 'RPATH|RUNPATH'; then \
-	    echo "error: $(1) still has an RPATH/RUNPATH" >&2; rm -f $(1); exit 1; fi
+	@has() { readelf -d $(1) | grep -q -E 'RPATH|RUNPATH'; }; \
+	(readelf -d $(1) >/dev/null) || { rm -f $(1); exit 1; }; \
+	if has; then echo "$(PATCHELF) --remove-rpath $(1)"; $(PATCHELF) --remove-rpath $(1); fi; \
+	if has; then echo "error: $(1) has an RPATH/RUNPATH, which needs patchelf to remove" >&2; \
+	    rm -f $(1); exit 1; fi
 endef
 
 $(BUILD)/libslabitz.so: $(LIB_OBJ)

@@ -33,7 +33,7 @@ and T19b. All are done and archived.
 |---|---|---|
 | T16 | [Wheel](T16_wheel.md) | released v0.0.1 (PyPI, 2026-11-29); the 0.0.2rc1 wheel passes on the L40S (Python 3 and 2.7), crunch, POWER9 and 1050 Ti |
 | T15 | [bslz4_to_sparse decoder hook (other repo)](T15_bslz4_to_sparse_hook.md) | fixed for 0.0.2 and passing against the 0.0.2rc1 wheel (`601767f`, on current `main`); to be pushed and merged there |
-| T05 | [Portable kernels and old cards re-check](T05_old_cards.md) | open: the suite on crunch (sm_35; the machine went down); 1050 Ti (sm_61) passed 28 of 28 (`tests/check_wheel.sh`, kernel ID `8b8c4d23211357ba`); sm_50 (960M) waits for the hardware and does not block the release |
+| T05 | [Portable kernels and old cards re-check](T05_old_cards.md) | open: the suite on crunch (sm_35; the machine is off, 9 of 28 scripts passed before); 1050 Ti (sm_61) passed 28 of 28 (`tests/check_wheel.sh`, kernel ID `8b8c4d23211357ba`); sm_50 (960M) waits for the hardware and does not block the release |
 
 ### Wontfix (decided 2026-12-13)
 
