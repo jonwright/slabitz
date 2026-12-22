@@ -1,6 +1,6 @@
 # T31: Cleanup for human maintainers
 
-Status: done (report `docs/dev/reports/T31.md`)
+Status: done (report `docs/archive/dev/reports/T31.md`)
 Executor: worker (DeepSeek) for Parts A-D and F-G; Claude for Part E (C runtime) and
 the review
 Depends on: T30 (its tests must show that nothing changed)
@@ -214,7 +214,7 @@ From the worktree, with `. $SLABITZ_DEV_ROOT/env.sh` and `export PYTHONPATH=$PWD
 
 ## Report
 
-`docs/dev/reports/T31.md` holds:
+`docs/archive/dev/reports/T31.md` holds:
 - the deleted files, each with the grep evidence for it;
 - the moved files and their new paths;
 - the change the maintainer must make to the `dev-root` wrapper;

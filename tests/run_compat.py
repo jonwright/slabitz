@@ -43,7 +43,6 @@ from py23 import run, from_le  # noqa: E402
 from outcome import finish, data_missing  # noqa: E402
 from sbzlib import load, read_buf, FrameSpan, make_dctx  # noqa: E402
 
-LIB = os.path.join(ROOT, "build", "libslabitz.so")
 KDIR = os.environ.get("SLABITZ_KERNEL_DIR", os.path.join(ROOT, "build"))
 BSHUF_LIB = os.environ.get("SLABITZ_BSHUF040",
                            os.path.join(os.environ.get("SLABITZ_DEV_ROOT", ""),

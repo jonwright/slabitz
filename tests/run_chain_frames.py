@@ -28,7 +28,6 @@ from py23 import run, TimeoutExpired, as_bytes, default_rng  # noqa: E402
 from h5compat import bshuf_zstd_chunks  # noqa: E402
 from sbzlib import load, read_buf, Span  # noqa: E402
 
-LIB = os.path.join(ROOT, "build", "libslabitz.so")
 KDIR = os.environ.get("SLABITZ_KERNEL_DIR", os.path.join(ROOT, "build"))  # e.g. build/sm_35
 TIMEOUT = 120
 SBZ_ERR_ARGS, SBZ_ERR_CORRUPT = -3, -5

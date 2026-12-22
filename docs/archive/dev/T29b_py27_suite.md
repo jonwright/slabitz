@@ -164,5 +164,5 @@ through `gpu-run`.
 
 ## Report
 
-`docs/dev/reports/T29b.md`: each acceptance command with its numbers, the table
+`docs/archive/dev/reports/T29b.md`: each acceptance command with its numbers, the table
 from acceptance 5, and each change that was not mechanical.

@@ -30,6 +30,17 @@
 #define SBZ_PRINTF(fmt_idx, first_arg)
 #endif
 
+/* Functions shared between the library's files, not part of the public API: hidden
+ * in the release library, exported by build/libslabitz_internal.so (the tests' and
+ * benchmarks' build of the same sources, -DSBZ_EXPORT_INTERNAL). */
+#if !defined(__GNUC__)
+#define SBZ_INTERNAL
+#elif defined(SBZ_EXPORT_INTERNAL)
+#define SBZ_INTERNAL __attribute__((visibility("default")))
+#else
+#define SBZ_INTERNAL __attribute__((visibility("hidden")))
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -103,9 +114,18 @@ typedef struct sbz_backend_ops {
     int (*check_stream)(sbz_backend *be, void *stream);
     /* The device ordinal of the backend's context. */
     int (*device)(const sbz_backend *be);
+    /* Device to device copy, queued like the uploads. */
+    int (*copy)(sbz_backend *be, sbz_devptr dst, sbz_devptr src, size_t bytes);
+    /* SBZ_OK if the slot's event has completed (or was never recorded),
+     * SBZ_ERR_BUSY if not. Does not wait. */
+    int (*query_slot)(sbz_backend *be, int slot);
 } sbz_backend_ops;
 
-#define SBZ_SLOT_EVENTS 8
+/* Staging slots (sbz_stage.h) of the decoder (events 0 ..) and of the encoder
+ * (events SBZ_STAGE_SLOTS ..): this many calls of each can be in flight before a
+ * further call waits for the oldest. */
+#define SBZ_STAGE_SLOTS 64
+#define SBZ_SLOT_EVENTS (2 * SBZ_STAGE_SLOTS)
 
 struct sbz_backend {
     const sbz_backend_ops *ops;
@@ -135,7 +155,7 @@ static inline void sbz_be_leave(sbz_backend *be)
  *   kernel_dir: directory holding the per-kernel cubins at the paths listed in
  *               sbz_kernels_gen.h (normally the repo `build/`). NULL -> $SLABITZ_KERNEL_DIR.
  * Returns NULL on failure and, if errbuf is non-NULL, writes a message there. */
-SBZ_API sbz_backend *sbz_cuda_create(int device, const char *kernel_dir, char *errbuf, size_t errlen);
+SBZ_INTERNAL sbz_backend *sbz_cuda_create(int device, const char *kernel_dir, char *errbuf, size_t errlen);
 
 #ifdef __cplusplus
 }

@@ -52,14 +52,15 @@ sys.path.insert(0, os.path.join(ROOT, "tests"))
 import pac_matrix as pm  # noqa: E402
 from py23 import perf_counter, makedirs, median  # noqa: E402
 from h5compat import read_chunk  # noqa: E402
-from sbzlib import load, Span, Geom  # noqa: E402
+from sbzlib import lib_path, load, Span, Geom  # noqa: E402
 from paths import examples as paths_examples, pac_lib as paths_pac_lib, synth as paths_synth  # noqa: E402
 
-# SLABITZ_LIB=<checkout>/build/libslabitz.so measures another commit's library and kernels
+# SLABITZ_LIB=<checkout>/build/libslabitz_internal.so (libslabitz.so in commits before there
+# were two) measures another commit's library and kernels
 # with this harness (T04: commits from before the gate; the C API is unchanged since the root
 # commit). The kernel dir then defaults to the library's directory, and the result's "commit"
 # is that checkout's HEAD ("harness_commit" is this one). Not for baselines.
-LIB = os.environ.get("SLABITZ_LIB") or os.path.join(ROOT, "build", "libslabitz.so")
+LIB = os.environ.get("SLABITZ_LIB") or lib_path()
 LIB_ROOT = os.path.dirname(os.path.dirname(os.path.realpath(LIB)))
 KDIR = os.environ.get("SLABITZ_KERNEL_DIR", os.path.dirname(os.path.realpath(LIB)))
 
@@ -767,7 +768,7 @@ class EncRunner(object):
     def encode(self, inp, ctx, st, buf):
         return self.lib.sbz_bshuf_encode_device(
             ctx, inp.codec_id, inp.elem, inp.block, inp.dev_src, inp.n, inp.frame_bytes,
-            buf.dst, buf.cap, buf.offs, st)
+            buf.dst, buf.cap, buf.offs, st, None)
 
     def make_call(self, inp, mode, pairs, bufs):
         lib = self.lib
@@ -815,7 +816,7 @@ class EncRunner(object):
                 g = Geom(inp.elem, inp.frame_bytes, inp.block)
                 self.check(ctx, lib.sbz_bshuf_decode_device(
                     ctx, inp.codec_id, ct.byref(g), buf.dst, spans, inp.n, out, 0,
-                    inp.raw_bytes, err, st), "decode")
+                    inp.raw_bytes, err, st, None), "decode")
                 self.check(ctx, lib.sbz_ctx_wait(ctx), "decode wait")
                 codes = cuda.dtoh(err, 4 * inp.n).view(np.int32)
                 if codes.any():

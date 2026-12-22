@@ -38,7 +38,6 @@ from py23 import run  # noqa: E402
 from h5compat import hdf5plugin_decode  # noqa: E402
 from outcome import finish  # noqa: E402
 from sbzlib import load, read_buf, Span, make_dctx  # noqa: E402
-LIB = os.path.join(ROOT, "build", "libslabitz.so")
 KDIR = os.environ.get("SLABITZ_KERNEL_DIR", os.path.join(ROOT, "build"))
 DATA = os.path.join(ROOT, "data", "pac")
 

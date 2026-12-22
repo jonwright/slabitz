@@ -6,28 +6,25 @@ and summarized in `docs/history.md`.
 
 ## Remaining tasks
 
-Scope decided 2026-12-13: the open technical tasks are resolved first, then
-T27 (release cleanup) closes the release. Merged and wontfix tasks are archived
+Merged and wontfix tasks are archived
 in `docs/archive/dev/`, with a summary (and for wontfix, the reason) in
 `docs/history.md`.
 
-### Before the release, in this order
+### Before the release
 
-The 2026-12-16 audit (`release_audit.md`, items A1-D10 with the maintainer's
-decisions) added T30-T34: tests that can fail, cleanup for maintainers,
-correctness fixes, a deliberate public API, and centre + zigzag. T23 is part of
-T30, T28 is part of T33, and T27 Part B is split between T32 and T33.
+The 2026-12-16 audit ([release_audit.md](../archive/dev/release_audit.md)) gave T30 to T34
+and T19b. All but T34 are done and archived.
 
-| # | Task | Executor | Depends on | Status |
-|---|---|---|---|---|
-| T30 | [Tests that can fail, run everywhere, and run fast](T30_tests_that_fail.md): fuzz and reproducers fail on faults, `run_async_queue` runs, `compared N>0` rule, NOT RUN for missing optional inputs, one suite list, the crunch set in `sbz test`; absorbs T23 | worker + Claude | - | done ([report](reports/T30.md)) |
-| T31 | [Cleanup for human maintainers](T31_maintainer_cleanup.md): delete orphan scripts, ESRF infra to `tools/esrf/`, shared test helpers and paths, dead Python and C code, contradicting comments, dead links | worker + Claude (C) | T30 | done ([report](reports/T31.md)) |
-| T32 | [Correctness fixes](T32_correctness_fixes.md): error messages and codes, lost errors, encoder frees, 4 GiB chunk check, env vars read at create; Python tuple form, slack check, readback size, error detail, validation; examples | Claude | T31 | done |
-| T19b | [Encoder cells in the gate, and the gate's node and noise problems](T19b_encoder_gate.md): 54 encode cells with a size check, A/B against the T19 merge, the node-dependent LZ4 async cells and noisy LZ4 sync cells (minor item 4), a new baseline | Claude (+ worker for the cells) | T32 | done ([report](reports/T19b.md)) |
-| T33 | [The public API](T33_public_api.md): exported list, internals hidden (test build), soname and `make install`, `Codec`, `slabitz.cuda`, exceptions, uncompressed bitshuffle codec, `sbz_options`, non-blocking encoder; absorbs T28 and the header contract | Claude | T32, T19b | todo |
-| T34 | [Centre + zigzag before bitshuffle](T34_zigzag.md) (from neoshuf), experimental API option for every codec | Claude + worker | T33 | todo |
-| ext | External validators built on the ESRF root (minor item 3) | worker | - | todo |
-| T27 | [Release hygiene, docs for people, plan docs, CI, release checks](T27_release_hygiene.md) | worker + Claude + user (Part F) | all of the above | todo, last |
+| # | Task | Executor | Status |
+|---|---|---|---|
+| T27 | [Release hygiene, docs for people, plan docs, CI, release checks](T27_release_hygiene.md) | Claude + user (Part F) | Parts A, C, D and E done with T33 ([report](../archive/dev/reports/T33.md)); **Part F, the release checks below, is open** |
+| ext | External validators built on the ESRF root (minor item 3) | worker | todo; does not block the release |
+
+### After the release
+
+| # | Task | Executor | Status |
+|---|---|---|---|
+| T34 | [Centre + zigzag before bitshuffle](T34_zigzag.md) (from neoshuf), experimental API option for every codec | Claude + worker | todo. A new feature, not needed for the release: `sbz_options` takes it later without a break. The maintainer may move it before |
 
 ### Release checks (T27 Part F)
 
@@ -56,16 +53,15 @@ T30, T28 is part of T33, and T27 Part B is split between T32 and T33.
    which pac-zstd's Makefile takes as its build directory (a stray
    `x86_64-conda-linux-gnu/` made that way was removed on 2026-12-15;
    `tests/slurm/multi_gpu.sbatch` already unsets it).
-4. **Gate noise in the LZ4 cells:** done in T19b ([report](reports/T19b.md), Part C).
+4. **Gate noise in the LZ4 cells:** done in T19b ([report](../archive/dev/reports/T19b.md), Part C).
    The node dependence was the CPU (EPYC 9355 on the one hpc8 node against EPYC 9454
    on hpc7) and, on gpu5l40s-04, slow host memory, in host-walk-bound cells. The gate
    runs on hpc7 without gpu5l40s-04, and fails a compare across CPU models or from a
    host with more than 15% slower memcpy. The sync noise is host-walk time that comes
    and goes; no limit was widened.
 
-The cupy/torch venv check is T27 Part F item 2, the encoder API polish (was
-`T28`) is part of T33, and the PR CI is T27 Part E (the lint workflow is T29's). The separate
-benchmark repo is wontfix (table above).
+5. **No sdist** (decided in T27 Part A): a build needs slangc and CUDA, so only wheels
+   are published.
 
 ## Completed tasks (archived)
 
@@ -74,6 +70,7 @@ All completed task files and reports live in `docs/archive/dev/` and
 - **Environment, data & harness:** `T-1`, `T00`, `T01`, `T02`, `T03`, `T04`, `T04a`
 - **Decoder correctness & hardening:** `T06`, `T07`, `T08` (`pac-zstd` PR #8 `cfb73b8`), `T09`, `T10` (part 1), `T11`, `T11a`, `T11b` (no GPU faults on corrupt blocks)
 - **APIs & Python package:** `T12` (zstd device walk), `T13` (`include/slabitz.h`), `T14` (`slabitz/`), `T25` (several calls in flight), `T26` (caller's context restored, `device` honoured)
+- **Release preparation:** `T29` and `T29b` (Python 2.7), `T30` (tests that can fail), `T31` (cleanup), `T32` (correctness fixes), `T19b` (encoder gate), `T33` (public API, with most of T27)
 - **GPU encoders:** `T17` (bitshuffle + plane-aware parse), `T18` (LZ4), `T19` (zstd + CF-01..CF-06 hardening + `sm_35` runtime)
 - **Performance & portability:** `T20` (closed, no kernel change), `T21d`/`T21e`/`T21f`, `T21` (wontfix, items 4-6 merged), `T22` (Slang target surveys), `T24` (batched ExecuteSequences, fused unshuffle for small blocks)
 

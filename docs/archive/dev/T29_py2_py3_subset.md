@@ -1,6 +1,6 @@
 # T29: Every Python file runs on Python 2.7 and 3
 
-Status: done (report `docs/dev/reports/T29.md`); the 2.7 test suite is T29b
+Status: done (report `docs/archive/dev/reports/T29.md`); the 2.7 test suite is T29b
 Executor: Claude (lint, helpers, kernel-key scripts, CI, review) + worker (the
 conversion of the other files)
 Depends on: -
@@ -142,6 +142,6 @@ $SLABITZ_DEV_ROOT/shared/py27/snakepit-legacy.sif python2.7"`.
 
 ## Report
 
-`docs/dev/reports/T29.md`: each acceptance command with its numbers, the
+`docs/archive/dev/reports/T29.md`: each acceptance command with its numbers, the
 files exempted with `py3-only` (if any) and why, the Python 2.7 failures that
 are the image's, and "not run" for the GitHub workflow until its first run.

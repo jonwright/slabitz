@@ -51,7 +51,6 @@ from py23 import from_le, to_le, as_bytes, makedirs, default_rng  # noqa: E402
 from outcome import finish  # noqa: E402
 from tools.edu_oracle import run_oracle
 
-LIB = os.path.join(ROOT, "build", "libslabitz.so")
 KDIR = os.environ.get("SLABITZ_KERNEL_DIR", os.path.join(ROOT, "build"))
 BUGS = os.path.join(ROOT, "tests", "data", "features_bugs")
 ZSTD_MAGIC = 0xFD2FB528

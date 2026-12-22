@@ -36,7 +36,6 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 import pac_ref  # noqa: E402
 
-LIB = os.path.join(ROOT, "build", "libslabitz.so")
 KDIR = os.environ.get("SLABITZ_KERNEL_DIR", os.path.join(ROOT, "build"))
 
 SBZ_OK = 0
@@ -94,7 +93,7 @@ def gpu_encode_frames(lib, ctx, drv, frames_list, block_bytes):
     try:
         drv.htod(d_src, arr.view(np.uint8).tobytes())
         rc = lib.sbz_bshuf_encode_device(
-            ctx, SBZ_CODEC_LZ4, e, block_bytes, d_src, nframes, fb, d_dst, cap, d_offs, None
+            ctx, SBZ_CODEC_LZ4, e, block_bytes, d_src, nframes, fb, d_dst, cap, d_offs, None, None
         )
         assert rc == SBZ_OK, "sbz_bshuf_encode_device failed: %d (%s)" % (rc, lib.sbz_ctx_error(ctx).decode())
         rc = lib.sbz_ctx_wait(ctx)
@@ -112,7 +111,7 @@ def gpu_encode_frames(lib, ctx, drv, frames_list, block_bytes):
         d_rt = drv.alloc(arr.nbytes)
         try:
             rc = lib.sbz_bshuf_decode_device(
-                ctx, SBZ_CODEC_LZ4, ct.byref(geom), d_dst, spans, nframes, d_rt, fb, arr.nbytes, 0, None
+                ctx, SBZ_CODEC_LZ4, ct.byref(geom), d_dst, spans, nframes, d_rt, fb, arr.nbytes, 0, None, None
             )
             assert rc == SBZ_OK, "sbz_bshuf_decode_device failed: %d" % rc
             rc = lib.sbz_ctx_wait(ctx)
@@ -233,7 +232,7 @@ def run_tests(lib, ctx, drv, pac_path, fast=False):
         drv.htod(d_src, fr0.view(np.uint8).tobytes())
         rc = lib.sbz_bshuf_encode_device(
             ctx, SBZ_CODEC_LZ4, fr0.dtype.itemsize, cases[0][2],
-            d_src, 1, fr0.nbytes, d_dst, 16, d_offs, None
+            d_src, 1, fr0.nbytes, d_dst, 16, d_offs, None, None
         )
         assert rc == SBZ_OK
         rc = lib.sbz_ctx_wait(ctx)
@@ -293,12 +292,12 @@ def run_bench(lib, ctx, drv, pac_path):
         drv.htod(d_src, batch.view(np.uint8).tobytes())
 
         for _ in range(2):
-            assert lib.sbz_bshuf_encode_device(ctx, SBZ_CODEC_LZ4, e, blk, d_src, nframes, fb, d_dst, cap, d_offs, None) == SBZ_OK
+            assert lib.sbz_bshuf_encode_device(ctx, SBZ_CODEC_LZ4, e, blk, d_src, nframes, fb, d_dst, cap, d_offs, None, None) == SBZ_OK
             assert lib.sbz_ctx_wait(ctx) == SBZ_OK
         times = []
         for _ in range(7):
             t0 = perf_counter()
-            rc = lib.sbz_bshuf_encode_device(ctx, SBZ_CODEC_LZ4, e, blk, d_src, nframes, fb, d_dst, cap, d_offs, None)
+            rc = lib.sbz_bshuf_encode_device(ctx, SBZ_CODEC_LZ4, e, blk, d_src, nframes, fb, d_dst, cap, d_offs, None, None)
             assert rc == SBZ_OK
             rc = lib.sbz_ctx_wait(ctx)
             t1 = perf_counter()

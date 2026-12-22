@@ -54,6 +54,7 @@ typedef struct cu_api {
     CUresult (*MemFreeHost)(void *);
     CUresult (*MemcpyHtoDAsync)(CUdeviceptr, const void *, size_t, CUstream);
     CUresult (*MemcpyDtoHAsync)(void *, CUdeviceptr, size_t, CUstream);
+    CUresult (*MemcpyDtoDAsync)(CUdeviceptr, CUdeviceptr, size_t, CUstream);
     CUresult (*MemsetD32Async)(CUdeviceptr, unsigned int, size_t, CUstream);
     CUresult (*LaunchKernel)(CUfunction, unsigned int, unsigned int, unsigned int,
                              unsigned int, unsigned int, unsigned int, unsigned int,
@@ -68,6 +69,8 @@ typedef struct cu_api {
     CUresult (*PrimaryCtxGetState)(CUdevice, unsigned int *, int *); /* optional (7.0+) */
     CUresult (*StreamGetCtx)(CUstream, CUcontext *);      /* optional (9.2+) */
 } cu_api;
+
+#define N_PROF_OPS 7 /* the P_* operations below */
 
 typedef struct sbz_cuda {
     sbz_backend base; /* must be first */
@@ -97,8 +100,8 @@ typedef struct sbz_cuda {
      * wall time is accumulated per kernel / op kind; the table is printed to
      * stderr at destroy. Serialises everything: for finding hot spots only. */
     int prof;
-    double prof_t[SBZK_COUNT + 6];
-    unsigned long prof_n[SBZK_COUNT + 6];
+    double prof_t[SBZK_COUNT + N_PROF_OPS];
+    unsigned long prof_n[SBZK_COUNT + N_PROF_OPS];
     /* SLABITZ_TRACE=1: a CUDA event before and after every upload, download,
      * fill and launch on the stream, no syncs; the device timeline is printed
      * to stderr at destroy, one "sbztrace" line per op, in microseconds on a
@@ -114,8 +117,9 @@ typedef struct sbz_cuda {
 
 static double g_trace_zero; /* host time of the first traced context's origin */
 
-enum { P_UPLOAD = SBZK_COUNT, P_DOWNLOAD, P_FILL, P_SYNC, P_ALLOC, P_FREE };
-static const char *const kProfOps[] = { "upload", "download", "fill32", "sync", "alloc", "free" };
+enum { P_UPLOAD = SBZK_COUNT, P_DOWNLOAD, P_FILL, P_SYNC, P_ALLOC, P_FREE, P_COPY };
+static const char *const kProfOps[N_PROF_OPS] = { "upload", "download", "fill32", "sync",
+                                                 "alloc", "free", "copy" };
 
 static double now_s(void)
 {
@@ -249,6 +253,7 @@ static int load_api(sbz_cuda *c, char *errbuf, size_t errlen)
     SYM(MemFreeHost, "cuMemFreeHost");
     SYM(MemcpyHtoDAsync, "cuMemcpyHtoDAsync_v2");
     SYM(MemcpyDtoHAsync, "cuMemcpyDtoHAsync_v2");
+    SYM(MemcpyDtoDAsync, "cuMemcpyDtoDAsync_v2");
     SYM(MemsetD32Async, "cuMemsetD32Async");
     SYM(LaunchKernel, "cuLaunchKernel");
     SYM(StreamCreate, "cuStreamCreate");
@@ -317,10 +322,10 @@ static void cuda_destroy(sbz_backend *be)
         return;
     if (c->prof) {
         double tot = 0;
-        for (k = 0; k < SBZK_COUNT + 6; ++k)
+        for (k = 0; k < SBZK_COUNT + N_PROF_OPS; ++k)
             tot += c->prof_t[k];
         fprintf(stderr, "slabitz profile (each op synced; ms total, calls, us/call):\n");
-        for (k = 0; k < SBZK_COUNT + 6; ++k)
+        for (k = 0; k < SBZK_COUNT + N_PROF_OPS; ++k)
             if (c->prof_n[k])
                 fprintf(stderr, "  %-40s %9.3f %7lu %9.1f\n",
                         k < SBZK_COUNT ? sbz_kernel_table[k].name : kProfOps[k - SBZK_COUNT],
@@ -533,6 +538,22 @@ static int cuda_download(sbz_backend *be, void *dst, sbz_devptr src, size_t byte
     }
 }
 
+static int cuda_copy(sbz_backend *be, sbz_devptr dst, sbz_devptr src, size_t bytes)
+{
+    sbz_cuda *c = (sbz_cuda *)be;
+    if (bytes == 0)
+        return SBZ_OK;
+    NEED_BRACKET(c, "copy");
+    {
+        int rc;
+        PROF_BEGIN;
+        rc = CU(c->cu.MemcpyDtoDAsync((CUdeviceptr)dst, (CUdeviceptr)src, bytes, c->stream),
+                "cuMemcpyDtoDAsync");
+        PROF_END(P_COPY);
+        return rc;
+    }
+}
+
 static int cuda_fill32(sbz_backend *be, sbz_devptr dst, uint32_t value, size_t count)
 {
     sbz_cuda *c = (sbz_cuda *)be;
@@ -726,6 +747,21 @@ static int cuda_sync_slot(sbz_backend *be, int slot)
     return CU(c->cu.EventSynchronize(c->slot_ev[slot]), "cuEventSynchronize");
 }
 
+static int cuda_query_slot(sbz_backend *be, int slot)
+{
+    sbz_cuda *c = (sbz_cuda *)be;
+    CUresult r;
+    if (slot < 0 || slot >= SBZ_SLOT_EVENTS)
+        return SBZ_ERR_ARGS;
+    if (!c->has_slot_ev[slot])
+        return SBZ_OK;
+    NEED_BRACKET(c, "query_slot");
+    r = c->cu.EventQuery(c->slot_ev[slot]);
+    if (r == 600 /* CUDA_ERROR_NOT_READY */)
+        return SBZ_ERR_BUSY;
+    return CU(r, "cuEventQuery");
+}
+
 static uint64_t cuda_alloc_count(sbz_backend *be)
 {
     sbz_cuda *c = (sbz_cuda *)be;
@@ -765,7 +801,7 @@ static const sbz_backend_ops cuda_ops = {
     cuda_fill32, cuda_launch, cuda_sync, cuda_host_alloc, cuda_host_free,
     cuda_set_stream, cuda_wait_prev, cuda_record_done, cuda_query_done,
     cuda_sync_done, cuda_alloc_count, cuda_record_slot, cuda_sync_slot,
-    cuda_enter, cuda_leave, cuda_check_stream, cuda_device,
+    cuda_enter, cuda_leave, cuda_check_stream, cuda_device, cuda_copy, cuda_query_slot,
 };
 
 /* The kernel directory must hold the kernel set this library was generated
@@ -802,6 +838,40 @@ static int check_kernels_id(const char *kernel_dir, char *errbuf, size_t errlen)
     return 0;
 }
 
+/* The kernels next to this library: <libdir>/kernels (the wheel, build/) or
+ * <libdir>/slabitz/kernels (`make install`), whichever holds a kernel set. With
+ * neither, dir names the first, for the error message. Returns 0 if the library's
+ * own path is not known. */
+static int find_kernel_dir(char *dir, size_t len)
+{
+    static const char *const sub[] = { "/kernels", "/slabitz/kernels" };
+    Dl_info dli;
+    const char *slash;
+    char id[1100];
+    size_t dlen;
+    int i;
+    if (!dladdr((const void *)(uintptr_t)sbz_cuda_create, &dli) || !dli.dli_fname)
+        return 0;
+    slash = strrchr(dli.dli_fname, '/');
+    if (!slash)
+        return 0;
+    dlen = (size_t)(slash - dli.dli_fname);
+    if (dlen + sizeof("/slabitz/kernels") > len)
+        return 0;
+    memcpy(dir, dli.dli_fname, dlen);
+    for (i = 0; i < 2; ++i) {
+        FILE *f;
+        strcpy(dir + dlen, sub[i]);
+        snprintf(id, sizeof(id), "%s/sbz_kernels.id", dir);
+        if ((f = fopen(id, "rb")) != NULL) {
+            fclose(f);
+            return 1;
+        }
+    }
+    strcpy(dir + dlen, sub[0]);
+    return 1;
+}
+
 sbz_backend *sbz_cuda_create(int device, const char *kernel_dir, char *errbuf, size_t errlen)
 {
     char dummy[8];
@@ -817,20 +887,8 @@ sbz_backend *sbz_cuda_create(int device, const char *kernel_dir, char *errbuf, s
     errbuf[0] = 0;
     if (!kernel_dir || !kernel_dir[0])
         kernel_dir = getenv("SLABITZ_KERNEL_DIR");
-    if (!kernel_dir || !kernel_dir[0]) {
-        Dl_info dli;
-        if (dladdr((const void *)(uintptr_t)sbz_cuda_create, &dli) && dli.dli_fname) {
-            const char *slash = strrchr(dli.dli_fname, '/');
-            if (slash) {
-                size_t dlen = (size_t)(slash - dli.dli_fname);
-                if (dlen + 8 < sizeof(dl_kdir)) {
-                    memcpy(dl_kdir, dli.dli_fname, dlen);
-                    strcpy(dl_kdir + dlen, "/kernels");
-                    kernel_dir = dl_kdir;
-                }
-            }
-        }
-    }
+    if ((!kernel_dir || !kernel_dir[0]) && find_kernel_dir(dl_kdir, sizeof(dl_kdir)))
+        kernel_dir = dl_kdir;
     if (!kernel_dir || !kernel_dir[0] || strlen(kernel_dir) >= sizeof(c->kernel_dir)) {
         snprintf(errbuf, errlen, "no kernel dir (pass one or set SLABITZ_KERNEL_DIR)");
         return NULL;

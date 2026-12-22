@@ -182,7 +182,7 @@ def main(argv=None):
 
 # ------------------------------------------------------------ optional report
 def report(data, names):
-    LIB = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "build", "libslabitz.so")
+    LIB = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "build", "libslabitz_internal.so")
     kdir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "build")
     lib = load(LIB)  # sbzlib.py declares create_cuda/bshuf_decompress/counters
     err = ct.create_string_buffer(512)

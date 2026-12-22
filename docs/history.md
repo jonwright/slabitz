@@ -1,6 +1,6 @@
-# gpuzstd history
+# slabitz development history
 
-Compact record of how the port was made, 2026-11-18 to 2026-11-21. It replaces
+How slabitz (first called gpuzstd) was made, from 2026-11-18 to the release. It replaces
 the working notes (handoffs, plans, problem write-ups, worker briefs, benchmark
 report). Current status and next steps: `../AGENTS.md`.
 
@@ -400,8 +400,23 @@ output element by element with the reference and the oracle.
     `tests/run_parse_blocks.py` was retired as a test and renamed to
     `tests/parse_blocks_ref.py` (a helper for `compare_parse_blocks*`).
     `tools/build_cuda.py` stayed: `tests/repro/` builds its cubin with it.
+45. **Python 2.7** (2026-12-16). T29: every Python file runs unchanged on 2.7 and 3,
+    checked by `sbz lint` under both. T29b: the whole GPU suite passes under 2.7.
+46. **Tests that can fail** (2026-12-16). T30: one ending for every script
+    (`tests/outcome.py`: compared nothing = failed, a missing optional input = NOT RUN),
+    one suite list, fuzzers that fail on a fault.
+47. **Correctness fixes** (2026-12-16). T32: argument errors name the argument, an
+    encoder frees nothing that is in use, allocation failures have their own code, the
+    environment is read once, at create.
+48. **Encoder gate** (2026-12-17). T19b: 54 encode cells with a size check; the node
+    dependence of the LZ4 cells was the CPU and the host memory.
+49. **Public API** (2026-12-22). T33: 16 exported functions and a soname, `make install`,
+    `Codec`, `slabitz.cuda`, uncompressed bitshuffle, an encoder that never waits, and
+    the user docs, packaging and CI of T27. Two finds: misaligned device pointers faulted
+    the GPU (fixed), and a "synchronous" upload from pageable memory is not complete for
+    work on another stream (a race in `run_api.py`, now also a warning in `slabitz.h`).
 
-All completed task specifications and reports (`T-1` through `T26`, where done)
+All completed task specifications and reports (`T-1` through `T33`, where done)
 are archived under `docs/archive/dev/` and `docs/archive/dev/reports/`.
 
 ## Publication snapshot

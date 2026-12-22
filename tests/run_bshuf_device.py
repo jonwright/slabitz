@@ -36,7 +36,7 @@ from h5compat import read_chunk, zstd_fallback, decode_chunk  # noqa: E402
 from run_bshuf_chain import (load, read_buf, make_h5, Span, KDIR, find_chunked,  # noqa: E402
                              SBZ_ERR_CORRUPT)
 from sbzlib import Geom  # noqa: E402
-from sbzlib import cuda_driver as cuda  # noqa: E402
+from sbzlib import cuda_driver as cuda, upload  # noqa: E402
 from paths import example  # noqa: E402
 from outcome import finish, data_missing  # noqa: E402
 
@@ -104,14 +104,14 @@ def main():
         if wipe_host:
             host_buf = bytearray(src)
             c_buf = (ct.c_char * len(host_buf)).from_buffer(host_buf)
-            assert cu.cuMemcpyHtoD_v2(d.value, c_buf, len(host_buf)) == 0
+            assert upload(cu, d.value, c_buf, len(host_buf)) == 0
             assert cu.cuCtxSynchronize() == 0
             # Wipe host copy before the call to prove no host access occurs
             for idx in range(len(host_buf)):
                 host_buf[idx] = 0
             del host_buf
         else:
-            assert cu.cuMemcpyHtoD_v2(d.value, src, len(src)) == 0
+            assert upload(cu, d.value, src, len(src)) == 0
             assert cu.cuCtxSynchronize() == 0
         g = Geom(e, chunk_bytes, block_bytes)
         e0, r0 = stats(dc_)[:2]
@@ -203,7 +203,7 @@ def main():
         spans = (Span * len(raws))(*[Span(offs[i], len(r)) for i, r in enumerate(raws)])
         d = ct.c_uint64()
         assert cu.cuMemAlloc_v2(ct.byref(d), len(src)) == 0
-        assert cu.cuMemcpyHtoD_v2(d.value, src, len(src)) == 0
+        assert upload(cu, d.value, src, len(src)) == 0
         assert cu.cuCtxSynchronize() == 0
         g = Geom(e, chunk_bytes, block_bytes)
         r0 = stats(dc)[1]

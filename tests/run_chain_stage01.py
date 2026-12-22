@@ -32,7 +32,6 @@ sys.path.insert(0, os.path.join(ROOT, "tests"))
 from py23 import run, TimeoutExpired  # noqa: E402
 from sbzlib import load, read_buf, Counters  # noqa: E402
 
-LIB = os.path.join(ROOT, "build", "libslabitz.so")
 KDIR = os.environ.get("SLABITZ_KERNEL_DIR", os.path.join(ROOT, "build"))  # e.g. build/sm_35
 TIMEOUT = 60
 

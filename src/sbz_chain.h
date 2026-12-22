@@ -49,21 +49,21 @@ typedef struct sbz_dctx sbz_dctx;
 /* Creates a decode context on a backend. If own_backend, sbz_dctx_destroy also
  * destroys the backend. Buffers are pooled in the context and grow on demand;
  * a context is not thread-safe (use one per thread/stream). */
-SBZ_API sbz_dctx *sbz_dctx_create(sbz_backend *be, int own_backend);
+SBZ_INTERNAL sbz_dctx *sbz_dctx_create(sbz_backend *be, int own_backend);
 
 /* Convenience: CUDA backend on `device`, cubins under kernel_dir (see
  * sbz_cuda_create). Returns NULL on failure with a message in errbuf. */
-SBZ_API sbz_dctx *sbz_dctx_create_cuda(int device, const char *kernel_dir, char *errbuf, size_t errlen);
+SBZ_INTERNAL sbz_dctx *sbz_dctx_create_cuda(int device, const char *kernel_dir, char *errbuf, size_t errlen);
 
-SBZ_API void sbz_dctx_destroy(sbz_dctx *dc);
+SBZ_INTERNAL void sbz_dctx_destroy(sbz_dctx *dc);
 
 /* Last error message (empty string if none). */
-SBZ_API const char *sbz_dctx_error(const sbz_dctx *dc);
+SBZ_INTERNAL const char *sbz_dctx_error(const sbz_dctx *dc);
 
 /* Runs Stage 0 + Stage 1 on `src` (one or more concatenated zstd frames).
  * Returns SBZ_OK or a SBZ_ERR_* code. After it returns SBZ_OK, the counters and
  * every stage-0/1 buffer can be inspected with the accessors below. */
-SBZ_API int sbz_dctx_parse(sbz_dctx *dc, const void *src, size_t srcSize);
+SBZ_INTERNAL int sbz_dctx_parse(sbz_dctx *dc, const void *src, size_t srcSize);
 
 /* Runs the full decode chain (Stage 0 + 1 + 2) on `src` and returns SBZ_OK once the
  * decompressed output is resident on the device in the "UnCompressedFramesData"
@@ -79,7 +79,7 @@ SBZ_API int sbz_dctx_parse(sbz_dctx *dc, const void *src, size_t srcSize);
  *                        call), or another 32-bit limit;
  *   SBZ_ERR_CORRUPT      malformed headers or block sizes (host walk), or, found on
  *                        the GPU, a frame whose blocks are corrupt. */
-SBZ_API int sbz_dctx_decompress(sbz_dctx *dc, const void *src, size_t srcSize);
+SBZ_INTERNAL int sbz_dctx_decompress(sbz_dctx *dc, const void *src, size_t srcSize);
 
 /* One zstd frame or bitshuffle chunk inside a caller's buffer: byte offset and size. */
 typedef sbz_chunk sbz_frame_span;
@@ -90,7 +90,7 @@ typedef sbz_chunk sbz_frame_span;
  * into UnCompressedFramesData, back to back: frame i starts at the sum of the
  * content sizes of frames 0..i-1. SBZ_ERR_CORRUPT if the frame headers do not walk
  * as exactly these frames. */
-SBZ_API int sbz_dctx_decompress_frames(sbz_dctx *dc, const void *src, size_t srcSize,
+SBZ_INTERNAL int sbz_dctx_decompress_frames(sbz_dctx *dc, const void *src, size_t srcSize,
                                      const sbz_frame_span *frames, uint32_t nframes);
 
 /* Decodes nchunks bitshuffle-zstd chunks (HDF5 filter 32008) held in src
@@ -104,7 +104,7 @@ SBZ_API int sbz_dctx_decompress_frames(sbz_dctx *dc, const void *src, size_t src
  * 8 elements; SBZ_ERR_CORRUPT if a frame's content size differs from its block's
  * elems x elemSize; SBZ_ERR_LIMIT if the zstd frames of the call decode to more
  * than 1 GiB (0x3FFFFFFF bytes) or the total output exceeds 4 GiB. */
-SBZ_API int sbz_dctx_bshuf_decompress(sbz_dctx *dc, const void *src, size_t srcSize,
+SBZ_INTERNAL int sbz_dctx_bshuf_decompress(sbz_dctx *dc, const void *src, size_t srcSize,
                                     const sbz_frame_span *chunks, uint32_t nchunks,
                                     uint32_t elemSize);
 
@@ -114,7 +114,7 @@ SBZ_API int sbz_dctx_bshuf_decompress(sbz_dctx *dc, const void *src, size_t srcS
  * SBZ_ERR_CORRUPT on a corrupt LZ4 block (offset 0, offset past the decoded start, a
  * literal or match run past the block's end, a truncated LSIC run, or a block that
  * does not decode to elems x elemSize). */
-SBZ_API int sbz_dctx_bslz4_decompress(sbz_dctx *dc, const void *src, size_t srcSize,
+SBZ_INTERNAL int sbz_dctx_bslz4_decompress(sbz_dctx *dc, const void *src, size_t srcSize,
                                     const sbz_frame_span *chunks, uint32_t nchunks,
                                     uint32_t elemSize);
 
@@ -126,7 +126,7 @@ SBZ_API int sbz_dctx_bslz4_decompress(sbz_dctx *dc, const void *src, size_t srcS
  * pageable src is copied before this call returns), and the context must not
  * decode again (SBZ_ERR_ARGS): its output (BshufOutput) and status are in use.
  * For overlap, alternate two contexts on the same CUDA context (one stream each). */
-SBZ_API int sbz_dctx_bslz4_decompress_async(sbz_dctx *dc, const void *src, size_t srcSize,
+SBZ_INTERNAL int sbz_dctx_bslz4_decompress_async(sbz_dctx *dc, const void *src, size_t srcSize,
                                           const sbz_frame_span *chunks, uint32_t nchunks,
                                           uint32_t elemSize);
 
@@ -136,14 +136,14 @@ SBZ_API int sbz_dctx_bslz4_decompress_async(sbz_dctx *dc, const void *src, size_
  * the call exactly, with the counters read back after each stage, if they
  * overflowed or the input is corrupt. With SLABITZ_CHECK_SYNC=1 every call runs
  * exactly. So `src` and `chunks` must stay valid until sbz_dctx_wait returns. */
-SBZ_API int sbz_dctx_bshuf_decompress_async(sbz_dctx *dc, const void *src, size_t srcSize,
+SBZ_INTERNAL int sbz_dctx_bshuf_decompress_async(sbz_dctx *dc, const void *src, size_t srcSize,
                                           const sbz_frame_span *chunks, uint32_t nchunks,
                                           uint32_t elemSize);
 
 /* zstd calls of this context so far that ran exactly (replays,
  * SLABITZ_CHECK_SYNC) and that were replayed, and the current literal-byte and
  * sequence capacities (debug/test/monitoring helper). Any argument may be NULL. */
-SBZ_API int sbz_dctx_zstd_stats(const sbz_dctx *dc, uint32_t *exact_calls, uint32_t *replays,
+SBZ_INTERNAL int sbz_dctx_zstd_stats(const sbz_dctx *dc, uint32_t *exact_calls, uint32_t *replays,
                               uint32_t *lit_cap, uint32_t *seq_cap);
 
 /* sbz_bshuf_geom is defined in slabitz.h (via sbz_backend.h). */
@@ -161,7 +161,7 @@ SBZ_API int sbz_dctx_zstd_stats(const sbz_dctx *dc, uint32_t *exact_calls, uint3
  * on the device when this is called: the context's stream is non-blocking and
  * does not wait for copies on other streams (a cuMemcpyHtoD from pageable memory
  * can return before its DMA lands; synchronize first). */
-SBZ_API int sbz_dctx_bslz4_decompress_device(sbz_dctx *dc, uint64_t dev_src, size_t srcSize,
+SBZ_INTERNAL int sbz_dctx_bslz4_decompress_device(sbz_dctx *dc, uint64_t dev_src, size_t srcSize,
                                            const sbz_frame_span *chunks, uint32_t nchunks,
                                            const sbz_bshuf_geom *geom);
 
@@ -172,30 +172,30 @@ SBZ_API int sbz_dctx_bslz4_decompress_device(sbz_dctx *dc, uint64_t dev_src, siz
  * with capacity guards in the kernels. sbz_dctx_wait checks chunk status,
  * frame status and capacities, and replays on the host on any mismatch or
  * overflow. */
-SBZ_API int sbz_dctx_bshuf_decompress_device(sbz_dctx *dc, uint64_t dev_src, size_t srcSize,
+SBZ_INTERNAL int sbz_dctx_bshuf_decompress_device(sbz_dctx *dc, uint64_t dev_src, size_t srcSize,
                                            const sbz_frame_span *chunks, uint32_t nchunks,
                                            const sbz_bshuf_geom *geom);
 
 /* Waits for the context's queued work. After an async bslz4 call, reads the
  * per-chunk status: SBZ_ERR_CORRUPT ("chunk N has a corrupt LZ4 block") if any
  * chunk failed. SBZ_OK with nothing queued. */
-SBZ_API int sbz_dctx_wait(sbz_dctx *dc);
+SBZ_INTERNAL int sbz_dctx_wait(sbz_dctx *dc);
 
 /* Counters as read back after the last completed stage. */
-SBZ_API int sbz_dctx_counters(const sbz_dctx *dc, sbz_counters *out);
+SBZ_INTERNAL int sbz_dctx_counters(const sbz_dctx *dc, sbz_counters *out);
 
 /* Last bslz4 call's kernel split (debug/test helper): how many LZ4 blocks were
  * decoded by the fused Lz4DecodeUnshuffle kernel (fused) and how many by
  * Lz4DecodeBlocks + the separate unshuffle (unfused). */
-SBZ_API int sbz_dctx_lz4_blocks(const sbz_dctx *dc, uint32_t *fused, uint32_t *unfused);
+SBZ_INTERNAL int sbz_dctx_lz4_blocks(const sbz_dctx *dc, uint32_t *fused, uint32_t *unfused);
 /* How many zstd frames of the last bitshuffle-zstd call were unshuffled inside
  * ExecuteSequences (0 with SLABITZ_ZSTD_FUSED=0). Debug/tests. */
-SBZ_API int sbz_dctx_zstd_fused_frames(const sbz_dctx *dc, uint32_t *frames);
+SBZ_INTERNAL int sbz_dctx_zstd_fused_frames(const sbz_dctx *dc, uint32_t *frames);
 
 /* Debug hook: copies device buffer `name` (DS resource name, e.g.
  * "BlocksCMPRefs") into dst. *bytes_inout: capacity in, bytes written out.
  * With dst == NULL only the size is returned. Synchronous. */
-SBZ_API int sbz_dctx_read_buffer(sbz_dctx *dc, const char *name, void *dst, size_t *bytes_inout);
+SBZ_INTERNAL int sbz_dctx_read_buffer(sbz_dctx *dc, const char *name, void *dst, size_t *bytes_inout);
 
 #ifdef __cplusplus
 }

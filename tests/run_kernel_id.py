@@ -18,7 +18,6 @@ import shutil
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-LIB = os.path.join(ROOT, "build", "libslabitz.so")
 BUILD = os.path.join(ROOT, "build")
 from sbzlib import load  # noqa: E402
 

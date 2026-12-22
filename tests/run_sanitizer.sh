@@ -19,7 +19,7 @@ cd "$ST"
 . "$ST/../../env.sh" 2>/dev/null || . ../../env.sh
 
 ROOT="$PWD"
-LIB="$ROOT/build/libslabitz.so"
+LIB="$ROOT/build/libslabitz_internal.so"
 KDIR="${SLABITZ_KERNEL_DIR:-$ROOT/build}"
 OUT="$ROOT/build/sanitizer"
 LOG="$OUT/sanitizer.log"

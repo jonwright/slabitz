@@ -44,7 +44,6 @@ from py23 import to_le, from_le  # noqa: E402
 from sbzlib import load, FrameSpan, make_dctx  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-LIB = os.path.join(ROOT, "build", "libslabitz.so")
 KDIR = os.environ.get("SLABITZ_KERNEL_DIR", os.path.join(ROOT, "build"))
 PATCHFROM = os.path.join(ROOT, "tests", "data", "frame_bounds", "patchfrom_frame.zst")
 

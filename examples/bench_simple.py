@@ -43,7 +43,7 @@ def _median(xs):
 
 
 import slabitz
-from slabitz import _backend_drv as drv
+import slabitz.cuda as cuda
 
 
 def bitshuffle_filter(nelems, cname):
@@ -105,7 +105,7 @@ def hdf5plugin_decode(chunks, frames, codec_name, block_bytes):
             return f["d"][:]
 
 
-def bench_codec(dec, frames, codec, codec_name, block_bytes, reps):
+def bench_codec(gpu, frames, codec, codec_name, block_bytes, reps):
     nframes = frames.shape[0]
     frame_shape = frames.shape[1:]
     dtype = frames.dtype
@@ -115,14 +115,14 @@ def bench_codec(dec, frames, codec, codec_name, block_bytes, reps):
     cpu_comp_bytes, cpu_enc_s, cpu_dec_s = cpu_encode_hdf5(frames, codec_name, block_bytes)
 
     # Pre-stage device buffers for device-resident GPU encode/decode timing
-    d_frames = drv.asarray(frames)
+    d_frames = cuda.asarray(frames)
     bound = slabitz.encode_bound(dtype.itemsize, block_bytes, nframes, frames[0].nbytes)
-    d_enc_dst = drv.empty((bound,), np.uint8)
-    d_enc_offs = drv.empty((nframes + 1,), np.uint64)
-    stream = drv.Stream()
+    d_enc_dst = cuda.empty((bound,), np.uint8)
+    d_enc_offs = cuda.empty((nframes + 1,), np.uint64)
+    stream = cuda.Stream()
 
     # Warmup + verify GPU encode
-    dec.encode_device(
+    gpu.encode_device(
         d_frames,
         d_enc_dst,
         chunk_offs=d_enc_offs,
@@ -131,15 +131,15 @@ def bench_codec(dec, frames, codec, codec_name, block_bytes, reps):
         nframes=nframes,
         stream=stream,
     )
-    dec.wait()
+    gpu.wait()
     offs = d_enc_offs.get(stream=stream)
     gpu_comp_bytes = int(offs[nframes])
     gpu_blob = d_enc_dst.get(stream=stream)[:gpu_comp_bytes].tobytes()
     gpu_chunks = [gpu_blob[int(offs[i]) : int(offs[i + 1])] for i in range(nframes)]
 
     # Verify GPU-encoded chunks decode byte-exact via GPU decode
-    out_chk, err_chk = dec.decode(gpu_chunks, codec, dtype, frame_shape)
-    dec.wait()
+    out_chk, err_chk = gpu.decode(gpu_chunks, codec, dtype, frame_shape)
+    gpu.wait()
     assert (err_chk.get() == 0).all()
     assert np.array_equal(out_chk.get(), frames), "{}: GPU encode->decode mismatch".format(codec_name)
     # ... and through hdf5plugin
@@ -150,7 +150,7 @@ def bench_codec(dec, frames, codec, codec_name, block_bytes, reps):
     enc_times = []
     for _ in range(reps):
         t0 = perf_counter()
-        dec.encode_device(
+        gpu.encode_device(
             d_frames,
             d_enc_dst,
             chunk_offs=d_enc_offs,
@@ -159,7 +159,7 @@ def bench_codec(dec, frames, codec, codec_name, block_bytes, reps):
             nframes=nframes,
             stream=stream,
         )
-        dec.wait()
+        gpu.wait()
         enc_times.append(perf_counter() - t0)
 
     # Pre-stage device buffers for decode_device
@@ -168,23 +168,23 @@ def bench_codec(dec, frames, codec, codec_name, block_bytes, reps):
     if nframes > 1:
         np.cumsum(lens[:-1], out=c_offs[1:])
     # 64 zero bytes after the chunks: the zstd decoder may read that far ahead
-    d_dec_src = drv.asarray(np.frombuffer(gpu_blob + b"\0" * 64, dtype=np.uint8))
-    d_dec_out = drv.empty((nframes,) + frame_shape, dtype)
-    d_dec_err = drv.empty((nframes,), np.int32)
+    d_dec_src = cuda.asarray(np.frombuffer(gpu_blob + b"\0" * 64, dtype=np.uint8))
+    d_dec_out = cuda.empty((nframes,) + frame_shape, dtype)
+    d_dec_err = cuda.empty((nframes,), np.int32)
     geom = slabitz.geom_from_chunk(gpu_chunks[0], dtype)
 
     # Warmup + verify GPU decode_device
     for _ in range(2):
-        dec.decode_device(d_dec_src, c_offs, lens, d_dec_out, codec=codec, geom=geom, err=d_dec_err, stream=stream)
-        dec.wait()
+        gpu.decode_device(d_dec_src, c_offs, lens, d_dec_out, codec=codec, geom=geom, err=d_dec_err, stream=stream)
+        gpu.wait()
     assert (d_dec_err.get(stream=stream) == 0).all()
     assert np.array_equal(d_dec_out.get(stream=stream), frames), "{}: decode_device mismatch".format(codec_name)
 
     dec_times = []
     for _ in range(reps):
         t0 = perf_counter()
-        dec.decode_device(d_dec_src, c_offs, lens, d_dec_out, codec=codec, geom=geom, err=d_dec_err, stream=stream)
-        dec.wait()
+        gpu.decode_device(d_dec_src, c_offs, lens, d_dec_out, codec=codec, geom=geom, err=d_dec_err, stream=stream)
+        gpu.wait()
         dec_times.append(perf_counter() - t0)
 
     gpu_enc_s = _median(enc_times)
@@ -226,13 +226,14 @@ def main():
         args.frames, tuple(args.shape), dt.name, frames.nbytes / 1e6))
 
     compared = 0
-    with slabitz.Decoder(device=0) as dec:
-        for codec, name, block_bytes in ((slabitz.LZ4, "lz4", 57344), (slabitz.ZSTD, "zstd", 253952)):
+    with slabitz.Codec(device=0) as gpu:
+        for codec, name in ((slabitz.LZ4, "lz4"), (slabitz.ZSTD, "zstd")):
+            block_bytes = slabitz.ENCODE_BLOCK_BYTES[codec]
             if bitshuffle_filter(block_bytes // dt.itemsize, name) is None:
                 print("{:4s}: not run (hdf5plugin {} has no bitshuffle-{})".format(
                     name.upper(), hdf5plugin.version, name))
                 continue
-            compared += bench_codec(dec, frames, codec, name, block_bytes, args.reps)
+            compared += bench_codec(gpu, frames, codec, name, block_bytes, args.reps)
 
     assert compared > 0
     print("PASS: {} bytes verified".format(compared))

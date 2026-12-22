@@ -97,7 +97,6 @@ def _weighted(rng, population, weights):
     return population[bisect.bisect_right(cum, rng.random() * total)]
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-LIB = os.path.join(ROOT, "build", "libslabitz.so")
 KDIR = os.environ.get("SLABITZ_KERNEL_DIR", os.path.join(ROOT, "build"))
 OUT = os.path.join(ROOT, "build", "corrupt_cases")
 INDEX = os.path.join(OUT, "INDEX.txt")

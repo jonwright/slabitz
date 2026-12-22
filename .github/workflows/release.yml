@@ -47,7 +47,7 @@ jobs:
           /tmp/wheel-test/bin/pip install --quiet --no-deps dist/*x86_64.whl
           WHEEL_SP=$(/tmp/wheel-test/bin/python -c "import sysconfig; print(sysconfig.get_path('purelib'))")
           PYTHONSAFEPATH=1 PYTHONPATH="$WHEEL_SP" pixi run python3 -c "import slabitz; assert '/tmp/wheel-test' in slabitz.__file__, slabitz.__file__; assert slabitz.version() == slabitz.__version__; print('slabitz', slabitz.__version__)"
-          PYTHONPATH="$WHEEL_SP" pixi run python3 -m pytest tests/test_python.py -k test_codec_and_geom -v
+          SLABITZ_TEST_INSTALLED=1 PYTHONSAFEPATH=1 PYTHONPATH="$WHEEL_SP" pixi run python3 -m pytest tests/test_python.py -k "test_which_package or test_codec_and_geom or test_public_names or test_no_device" -v
       - name: Set up QEMU for ppc64le
         uses: docker/setup-qemu-action@v3
         with:
@@ -60,10 +60,21 @@ jobs:
               set -e
               gcc -O2 -Wall -Wextra -std=c99 -D_POSIX_C_SOURCE=200809L -Iinclude \
                 -fPIC -fvisibility=hidden -shared \
+                -Wl,-soname,libslabitz.so.0 \
                 src/host_walk.c src/sbz_cuda.c src/sbz_chain.c src/sbz_encode.c \
                 -o build/ppc64le/libslabitz.so -ldl
             "
           pixi run python3 tools/build_wheel.py --lib build/ppc64le/libslabitz.so --arch ppc64le
+      - name: Load the ppc64le wheel (no GPU)
+        run: |
+          docker run --rm --platform linux/ppc64le -v "$PWD:/w:ro" -w / \
+            quay.io/pypa/manylinux_2_28_ppc64le bash -c "
+              set -e
+              /opt/python/cp312-cp312/bin/python -m venv /tmp/v
+              /tmp/v/bin/pip install --quiet --only-binary :all: numpy
+              /tmp/v/bin/pip install --quiet --no-deps /w/dist/*ppc64le.whl
+              /tmp/v/bin/python -c 'import slabitz; print(slabitz.__file__, slabitz.version()); assert slabitz.version() == slabitz.__version__'
+            "
       - uses: actions/upload-artifact@v4
         with:
           name: wheels

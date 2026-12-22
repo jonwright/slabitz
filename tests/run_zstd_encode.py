@@ -35,7 +35,6 @@ from sbzlib import PrimaryCuda  # noqa: E402
 from paths import pac_lib as paths_pac_lib, examples as paths_examples, example  # noqa: E402
 import pac_ref  # noqa: E402
 
-LIB = os.path.join(ROOT, "build", "libslabitz.so")
 KDIR = os.environ.get("SLABITZ_KERNEL_DIR", os.path.join(ROOT, "build"))
 # libpac.so (paths.pac_lib: PAC_LIB, else $SLABITZ_DEV_ROOT/ext/pac-zstd/build);
 # its pac-zstd source root holds build/check_rfc and build-compat/verify_* (none
@@ -141,7 +140,7 @@ def gpu_encode_batch(lib, ctx, cu, frames, elem_size, block_bytes, cap_override=
         cu.htod(d_src, b"".join(raw_list))
         rc = lib.sbz_bshuf_encode_device(
             ctx, SBZ_CODEC_ZSTD, elem_size, block_bytes,
-            d_src, nframes, frame_bytes, d_dst, cap, d_offs, None,
+            d_src, nframes, frame_bytes, d_dst, cap, d_offs, None, None,
         )
         if rc != SBZ_OK:
             return rc, None
@@ -176,7 +175,7 @@ def gpu_decode_verify(lib, ctx, cu, chunks, expected_frames, elem_size, block_by
         cu.htod(d_in, blob)
         rc = lib.sbz_bshuf_decode_device(
             ctx, SBZ_CODEC_ZSTD, ct.byref(geom), d_in, c_arr, nframes,
-            d_out, frame_bytes, nframes * frame_bytes, 0, None,
+            d_out, frame_bytes, nframes * frame_bytes, 0, None, None,
         )
         assert rc == SBZ_OK, "sbz_bshuf_decode_device rc=%d (%s)" % (rc, lib.sbz_ctx_error(ctx))
         wrc = lib.sbz_ctx_wait(ctx)
@@ -540,7 +539,7 @@ def run_bench():
                 cu.htod(d_src, raw * nf_try)
                 rc = lib.sbz_bshuf_encode_device(
                     ctx, SBZ_CODEC_ZSTD, elem, blk,
-                    d_src, nf_try, frame_bytes, d_dst, bound, d_offs, None,
+                    d_src, nf_try, frame_bytes, d_dst, bound, d_offs, None, None,
                 )
                 if rc == SBZ_OK:
                     break
@@ -556,7 +555,7 @@ def run_bench():
             def one_gpu():
                 rc2 = lib.sbz_bshuf_encode_device(
                     ctx, SBZ_CODEC_ZSTD, elem, blk,
-                    d_src, nf_try, frame_bytes, d_dst, bound, d_offs, None,
+                    d_src, nf_try, frame_bytes, d_dst, bound, d_offs, None, None,
                 )
                 assert rc2 == SBZ_OK
                 assert lib.sbz_ctx_wait(ctx) == SBZ_OK

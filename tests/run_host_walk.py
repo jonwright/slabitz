@@ -40,7 +40,6 @@ from outcome import finish  # noqa: E402
 from tools.edu_oracle import run_oracle
 from sbzlib import load, read_buf, Counters  # noqa: E402
 
-LIB = os.path.join(ROOT, "build", "libslabitz.so")
 FUZZ = os.path.join(ROOT, "build", "fuzz_host_walk")
 CORPUS = os.path.join(ROOT, "build", "fuzz_corpus.bin")
 KDIR = os.environ.get("SLABITZ_KERNEL_DIR", os.path.join(ROOT, "build"))

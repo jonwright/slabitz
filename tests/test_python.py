@@ -17,10 +17,14 @@ import numpy as np
 import pytest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-if ROOT not in sys.path:
+# SLABITZ_TEST_INSTALLED=1: test the installed package, not the checkout's ./slabitz
+INSTALLED = os.environ.get("SLABITZ_TEST_INSTALLED") == "1"
+if INSTALLED:
+    sys.path[:] = [p for p in sys.path if os.path.abspath(p or ".") != ROOT]
+elif ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "tests"))
-from py23 import perf_counter, default_rng, as_bytes  # noqa: E402
+from py23 import perf_counter, default_rng, as_bytes, run  # noqa: E402
 from h5compat import read_chunk, zstd_fallback, decode_chunk, hdf5plugin_decode  # noqa: E402
 from paths import examples as paths_examples  # noqa: E402
 
@@ -106,6 +110,16 @@ def _make_zstd_dict_chunk(frame_bytes, block_bytes=8192):
     hdr = struct.pack(">QI", frame_bytes, block_bytes)
     blk = struct.pack(">I", len(zframe)) + zframe
     return hdr + blk
+
+
+def test_which_package():
+    """The package under test: the installed one under SLABITZ_TEST_INSTALLED=1."""
+    here = os.path.realpath(slabitz.__file__)
+    in_checkout = here.startswith(os.path.realpath(os.path.join(ROOT, "slabitz")) + os.sep)
+    assert in_checkout != INSTALLED, here
+    if INSTALLED:
+        assert not os.path.exists(os.path.join(os.path.dirname(here), "loader.py"))
+    print("testing %s" % here)
 
 
 def test_codec_and_geom():
@@ -637,6 +651,204 @@ def test_t32_decode_forms_and_wait_errors():
         assert dec._held == [] and any(b is held for b in dec._pinned_free)
     print("t32 decode forms compared=%d bytes" % compared)
     assert compared > 0
+
+
+def _codec_forcing_retry():
+    """A Codec whose first call overflows its scratch: decoded only inside wait()."""
+    os.environ["SLABITZ_FORCE_OVERFLOW"] = "1@0"
+    try:
+        return slabitz.Codec(device=0)
+    finally:
+        os.environ.pop("SLABITZ_FORCE_OVERFLOW")
+
+
+@pytest.mark.gpu
+def test_arrays_wait_for_their_call():
+    """Reading an array decode() returned before wait() gives the final data, also when
+    the wait has to decode the call again; every way of reading it."""
+    dt, _geom, npix, chunks, shas = _zstd_case()
+    reads = {
+        "get": lambda a: a.get(),
+        "numpy": np.asarray,
+        "slice": lambda a: np.concatenate([a[:1].get(), a[1:].get()]),
+        "cai": lambda a: drv.ndarray(a.shape, a.dtype, a._alloc,
+                                     a.__cuda_array_interface__["data"][0] - a._alloc.ptr).get(),
+        "dlpack": lambda a: (a.__dlpack__(), a.get())[1],
+    }
+    compared = 0
+    for name, read in sorted(reads.items()):
+        with _codec_forcing_retry() as dec:
+            out, err = dec.decode(chunks[:3], slabitz.ZSTD, dt, (npix,))
+            assert dec._pending and out._call is not None
+            compared += _check_frames(read(out), shas[:3])
+            assert not dec._pending, "%s did not wait" % name
+            assert (np.asarray(err) == 0).all()
+        # and an array read only after its Codec is closed
+        with _codec_forcing_retry() as dec:
+            out, err = dec.decode(chunks[:3], slabitz.ZSTD, dt, (npix,))
+        compared += _check_frames(read(out), shas[:3])
+    # `ptr` is the bare address: no wait
+    with slabitz.Codec(device=0) as dec:
+        out, err = dec.decode(chunks[:3], slabitz.ZSTD, dt, (npix,))
+        assert out.ptr and dec._pending
+        assert "shape=(3, %d)" % npix in repr(out) and len(out) == 3 and dec._pending
+    print("implicit waits compared=%d bytes" % compared)
+    assert compared > 0
+
+
+@pytest.mark.gpu
+def test_errors_are_not_lost():
+    """An unread error of a corrupt call: raised at the end of a with block, by the array
+    after close(), and left for wait() by an encode() in between."""
+    dt, _geom, npix, chunks, _shas = _zstd_case()
+    bad = bytearray(chunks[1])
+    bad[12:16] = struct.pack(">I", len(bad))
+    args = ([chunks[0], as_bytes(bad), chunks[2]], slabitz.ZSTD, dt, (npix,))
+    frame = np.arange(512 * 64, dtype=np.uint16).reshape(512, 64)
+
+    with pytest.raises(slabitz.CorruptChunk):
+        with slabitz.Codec(device=0) as dec:
+            dec.decode(*args)
+    # the block's own exception is not replaced
+    with pytest.raises(KeyError):
+        with slabitz.Codec(device=0) as dec:
+            dec.decode(*args)
+            raise KeyError("mine")
+    dec = slabitz.Codec(device=0)
+    out, _err = dec.decode(*args)
+    dec.close()
+    with pytest.raises(slabitz.CorruptChunk):
+        out.get()
+
+    with slabitz.Codec(device=0) as dec:
+        want = dec.encode(frame)
+        dec.decode(chunks[:3], slabitz.ZSTD, dt, (npix,))
+        dec.decode(*args)
+        assert dec.encode(frame) == want  # does not raise the decode's error
+        with pytest.raises(slabitz.CorruptChunk) as ei:
+            dec.wait()
+        assert ei.value.call == 1 and ei.value.indices == (1,)
+        dec.wait()
+
+
+@pytest.mark.gpu
+def test_encode_shapes_and_streams():
+    """encode(): a 3-D array is a chunk per frame; stream=; any codec."""
+    rng = default_rng(33)
+    stack = rng.integers(0, 300, size=(3, 200, 131), dtype=np.uint16)
+    compared = 0
+    with slabitz.Codec(device=0) as dec:
+        for codec in ("lz4", "zstd", "bitshuffle"):
+            chunks = dec.encode(stack, codec=codec)
+            assert isinstance(chunks, list) and len(chunks) == 3
+            assert chunks == dec.encode(list(stack), codec=codec)
+            assert chunks[1] == dec.encode(stack[1], codec=codec)
+            assert chunks == dec.encode(stack, codec=codec, stream=drv.Stream())
+            out, err = dec.decode(chunks, codec, stack.dtype, stack.shape[1:])
+            assert np.array_equal(out.get(), stack) and (err.get() == 0).all()
+            compared += stack.nbytes
+        with pytest.raises(ValueError, match="4 dimensions"):
+            dec.encode(stack[None])
+
+        # uncompressed: the block size is an argument, the chunk size must be the frame's
+        raw = dec.encode(stack, codec=slabitz.BITSHUFFLE, block_bytes=4096)
+        out, err = dec.decode(raw, slabitz.BITSHUFFLE, stack.dtype, stack.shape[1:],
+                              block_bytes=4096)
+        assert np.array_equal(out.get(), stack)
+        assert [len(c) for c in raw] == [stack[0].nbytes] * 3
+        with pytest.raises(ValueError, match="chunk 1 decodes to"):
+            dec.decode([raw[0], raw[1][:-2]], slabitz.BITSHUFFLE, stack.dtype, stack.shape[1:])
+        with pytest.raises(ValueError, match="block_bytes is for BITSHUFFLE"):
+            dec.decode(chunks, slabitz.ZSTD, stack.dtype, stack.shape[1:], block_bytes=8192)
+        blob, offs, lens = _pack_chunks(raw)
+        d_out = drv.empty(stack.shape, stack.dtype)
+        dec.decode_device(drv.asarray(np.frombuffer(blob, np.uint8)), offs, lens, d_out,
+                          codec="bitshuffle", geom=(2, stack[0].nbytes, 4096))
+        dec.wait()
+        assert np.array_equal(d_out.get(), stack)
+        compared += 2 * stack.nbytes
+    print("encode shapes compared=%d bytes" % compared)
+    assert compared > 0
+
+
+@pytest.mark.gpu
+def test_scratch_bytes():
+    """encode_scratch_bytes is what an encode makes the context allocate."""
+    frames = np.zeros((4, 512, 512), np.uint16)
+    fb = frames[0].nbytes
+    src = drv.asarray(frames)
+    for codec, block in sorted(slabitz.ENCODE_BLOCK_BYTES.items()):
+        want = slabitz.encode_scratch_bytes(2, block, 4, fb, codec)
+        dst = drv.empty((slabitz.encode_bound(2, block, 4, fb, codec=codec),), np.uint8)
+        with slabitz.Codec(device=0) as dec:
+            n0 = dec.alloc_count
+            dec.encode_device(src, dst, codec=codec, nframes=4)
+            dec.wait()
+            n1 = dec.alloc_count
+            assert n1 > n0
+            dec.encode_device(src, dst, codec=codec, nframes=4)
+            dec.wait()
+            assert dec.alloc_count == n1
+        print("codec %d: %d allocations, %d bytes for %d of frames" % (codec, n1 - n0, want, 4 * fb))
+        assert want > 0
+    with pytest.raises(ValueError):
+        slabitz.encode_scratch_bytes(2, 8192, 64, 1 << 28, slabitz.ZSTD)
+
+
+def test_public_names():
+    assert slabitz.Decoder is slabitz.Codec
+    for name in slabitz.__all__:
+        assert getattr(slabitz, name) is not None
+    for name in ("CudaError", "NoDevice", "OutOfMemory", "CorruptChunk", "Unsupported", "LimitError"):
+        assert issubclass(getattr(slabitz, name), slabitz.SlabitzError)
+    assert issubclass(slabitz.OutOfMemory, MemoryError) and issubclass(slabitz.NoDevice, ImportError)
+    assert slabitz.encode_bound(2, 8192, 3, 1000, codec=slabitz.BITSHUFFLE) == 3000
+
+
+def test_no_device():
+    """Without a driver `import slabitz` works and Codec() raises NoDevice (in a process
+    of its own: the driver is loaded once)."""
+    code = (
+        "import slabitz\n"
+        "assert slabitz.version() == slabitz.__version__\n"
+        "for f in (slabitz.Codec, lambda: __import__('slabitz.cuda')):\n"
+        "    try:\n"
+        "        f()\n"
+        "    except slabitz.NoDevice as e:\n"
+        "        print('NoDevice: %s' % e)\n"
+        "    else:\n"
+        "        raise SystemExit('no NoDevice')\n")
+    # no such driver, and none under the usual names either
+    code = ("import ctypes\nreal = ctypes.CDLL\n"
+            "def no_cuda(name, *a, **k):\n"
+            "    if name and 'cuda' in str(name) and 'slabitz' not in str(name):\n"
+            "        raise OSError(name)\n"
+            "    return real(name, *a, **k)\n"
+            "ctypes.CDLL = no_cuda\n") + code
+    env = dict(os.environ, CUDA_DRIVER="/nonexistent/libcuda.so.1")
+    r = run([sys.executable, "-c", code], capture=True, text=True, timeout=120, env=env)
+    assert r.returncode == 0 and r.stdout.count("NoDevice: ") == 2, r.stdout + r.stderr
+
+
+@pytest.mark.gpu
+def test_cuda_module():
+    import slabitz.cuda as cuda
+    a = np.arange(24, dtype=np.float32).reshape(4, 6)
+    d = cuda.asarray(a)
+    assert np.array_equal(np.asarray(d), a) and np.asarray(d, dtype=np.int32).dtype == np.int32
+    assert "float32" in repr(d) and len(d) == 4
+    z = cuda.zeros((2, 3), "uint16")
+    assert not z.get().any()
+    s = cuda.Stream()
+    e = cuda.empty((4, 6), np.float32)
+    e.set(a + 1, stream=s)
+    s.synchronize()
+    cuda.synchronize()
+    assert np.array_equal(e.get(), a + 1)
+    with pytest.raises(slabitz.NoDevice):
+        slabitz.Codec(device=cuda.device_count() + 7)
+    with pytest.raises(slabitz.OutOfMemory):
+        cuda.empty((1 << 50,), np.uint8)
 
 
 @pytest.mark.gpu

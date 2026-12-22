@@ -1,0 +1,39 @@
+name: ci
+
+# What can be checked without a GPU: the host library compiles without a CUDA toolkit
+# and warnings, the package imports and its CPU-only tests pass, the docs build. The GPU
+# suites run by hand (CONTRIBUTING.md).
+
+on:
+  pull_request:
+  push:
+  workflow_dispatch:
+
+jobs:
+  host:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build both libraries with -Werror
+        run: make -j2 CFLAGS="-O2 -Werror" PATCHELF=true
+      - name: Host-only fuzz tests (ASan, no GPU)
+        run: |
+          make PATCHELF=true build/fuzz_encode
+          setarch "$(uname -m)" -R build/fuzz_encode
+      - name: CPU-only tests of the package
+        run: |
+          python -m pip install --quiet numpy h5py hdf5plugin pytest
+          python -m pytest -v tests/test_python.py -k "test_which_package or test_codec_and_geom or test_public_names or test_no_device"
+
+  docs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install --quiet -r docs/requirements.txt
+      - run: mkdocs build --strict

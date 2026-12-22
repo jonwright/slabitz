@@ -1,56 +1,69 @@
 # Changelog
 
-## v0.0.2 (unreleased)
+## 0.0.2 (unreleased)
 
-### Changed
+### Breaking changes
 
-- `sbz_ctx_create(device, ...)` always honours `device` (T26). It uses the
-  calling thread's current CUDA context only when that context is on `device`,
-  otherwise the device's primary context. Before, any current context was used,
-  so asking for device 1 while a device-0 context was current silently gave a
-  device-0 context. `device = -1` now means "the current context" (an error if
-  none is current).
-- Every C API call, and every `slabitz.Decoder` method, leaves the calling
-  thread's current CUDA context as it found it (T26). Before, the library's
-  context stayed current after a call: code that relied on that (driver calls
-  right after `sbz_ctx_create` with no context of its own) must make a context
-  current itself, before `sbz_ctx_create` so the library uses the same one.
-- A caller stream of another CUDA context is refused with `SBZ_ERR_ARGS` before
-  anything is queued (drivers with `cuStreamGetCtx`, CUDA 9.2+) (T26).
-- **Break:** `Decoder.decode` no longer takes a `(buf, offsets, lengths)`
-  3-tuple; use `decode(buf, ..., offsets=..., lengths=...)`. A tuple of chunks
-  is now a list of chunks whatever its length: before, a tuple of exactly three
-  chunks was taken for the 3-tuple form (T32).
-- `Decoder.decode_device` with ZSTD raises `ValueError` when `src` holds fewer
-  than `max(offsets + lengths) + 64` bytes: the decoder may read 64 bytes past
-  the last chunk (T32).
-- `encode`/`encode_device`: `block_bytes=None` takes the default, `0` raises
-  `ValueError` (before, 0 also meant the default). Element sizes other than 1,
-  2, 4 and 8 bytes raise `ValueError` in `geom_from_chunk` and in a `geom`
-  argument (T32).
-- The library reads its environment variables once, when a context is
-  created; `SLABITZ_DEBUG_SYNC=0` no longer turns the syncs on (T32).
-- Error codes: an encoder allocation failure is `SBZ_ERR_NOMEM` (was
-  `SBZ_ERR_BACKEND`); `sbz_zstd_decode` with `frames != NULL` and `n == 0` is
-  `SBZ_ERR_ARGS` (it walked the input as back-to-back frames);
-  `sbz_zstd_frame_sizes` over 4 GiB is `SBZ_ERR_LIMIT` (was `SBZ_ERR_ARGS`); a
-  bitshuffle chunk claiming more than 4 GiB is `SBZ_ERR_LIMIT` (T32).
+- C: `sbz_bshuf_decode`, `sbz_bshuf_decode_device` and `sbz_bshuf_encode_device` have a
+  last argument `const sbz_options *`; pass `NULL`. The library now has the soname
+  `libslabitz.so.0` and exports only the functions in `slabitz.h`.
+- Python: `encode` takes a 3-D array as a stack of frames and returns a list with one
+  chunk per frame. It used to return one chunk with all of it. Pass
+  `array.reshape(array.shape[0], -1)` for that.
+- Python: `decode` no longer takes a `(buf, offsets, lengths)` tuple: use
+  `decode(buf, ..., offsets=..., lengths=...)`. A tuple is now always a sequence of
+  chunks; one of exactly three used to be misunderstood.
+- Python: `decode_device` raises `ValueError` if `src` does not reach 64 bytes past the
+  last zstd chunk, which the decoder may read.
+- Python: `block_bytes=0` in an encode is an error (`None` is the default), and so are
+  elements that are not of 1, 2, 4 or 8 bytes.
+- `sbz_ctx_create(device, ...)` always uses `device`. A current CUDA context on another
+  device used to win, silently. `device = -1` means the current context.
+- Every call leaves the thread's current CUDA context as it was. The library's own used
+  to stay current, so a program without a context now has to make one current for its own
+  driver calls.
+- The versions are `0.0.2` without a `v`, in Python and in C.
+- Error codes: out of memory in an encoder is `SBZ_ERR_NOMEM` (was `SBZ_ERR_BACKEND`), too
+  large inputs are `SBZ_ERR_LIMIT`, and an empty frame list is `SBZ_ERR_ARGS`. A CUDA
+  stream of another context is refused.
+- The variable `SLABITZ_ENC_NARROW` is gone (`SBZ_OPT_ENC_WIDE` for tests). The others are
+  read once, when a context is created.
 
-### Added
+### New
 
-- `sbz_ctx_device(ctx)`: the device ordinal of a context's CUDA context;
-  `Decoder.device` reports it (T26).
-- Exceptions raised by `wait()`/`query()` carry `call`, the failing call's
-  position since the last wait; `Unsupported` and `LimitError` carry `indices`
-  and `codes` as `CorruptChunk` does (T32).
+- `slabitz.Codec`, the new name of `Decoder`, which still works.
+- Uncompressed bitshuffle chunks: `slabitz.BITSHUFFLE`, `SBZ_CODEC_BITSHUFFLE`.
+- Several calls can be in flight before one `wait`, which checks them all. Exceptions say
+  which call failed (`.call`) and which chunks (`.indices`, `.codes`).
+- Encodes no longer wait for earlier work: a warm `Codec` never blocks in
+  `encode_device`. `encode` has a `stream`.
+- Reading an array from `decode` before `wait` waits first. It used to give unfinished
+  data.
+- `slabitz.cuda`: GPU arrays and streams for programs without cupy or torch.
+- `NoDevice`, `OutOfMemory` and `CudaError`, all `SlabitzError`. The end of a `with` block
+  raises errors that nobody asked for.
+- `encode_scratch_bytes` and `sbz_bshuf_encode_scratch_bytes`: the GPU memory an encode
+  needs. `sbz_ctx_device`.
+- `make install`, and a C example.
+- Python 2.7 works, and is tested.
+
+### Faster
+
+- zstd decoding: the slowest kernel by 1.2 to 2.2 times on large blocks; whole calls by
+  7 to 16 % on 8 KiB blocks.
 
 ### Fixed
 
-- Every argument error of a C call sets a message naming the argument;
-  `sbz_ctx_error` no longer shows an earlier call's message. When an encode and
-  a decode both fail, `sbz_ctx_wait` reports both messages (T32).
-- `encode()` copies back only the compressed bytes, not the worst-case bound
-  (T32).
-- The encoder waits for queued work before freeing or growing its buffers, and
-  `decode()` keeps its pinned upload buffer until the next `wait()` when it
-  fails after queuing the upload (T32).
+- Corrupt zstd blocks could make the GPU fault, which ends the process's use of it. They
+  are now found on the GPU and give `CorruptChunk`.
+- An output buffer that is not 16-byte aligned, or a zstd input that is not 4-byte
+  aligned, made the GPU fault. Any address works now.
+- Two GPUs in one process, from one or several threads.
+- Encoder buffers were freed or grown while the GPU could still be using them.
+- `encode` copied the worst case back from the GPU; it now copies the compressed bytes.
+- Argument errors in C always set a message that names the argument.
+
+## 0.0.1 (2026-11-29)
+
+First release: bitshuffle-LZ4 and bitshuffle-zstd decoders and encoders for GPUs from
+Kepler to Hopper, with a C and a Python API.

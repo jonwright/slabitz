@@ -6,7 +6,7 @@
 # DIR is what SLABITZ_KERNEL_DIR points at (e.g. build/kernels or a PTX-only set).
 # It runs the [test] list of tests/suite.txt, less [not-kernel-dir]. A script passes
 # with exit 0 and a `compared N` line with N > 0 (tests/outcome.py); exit 3 (not run)
-# is a FAIL here. This script rebuilds NOTHING: build/libslabitz.so
+# is a FAIL here. This script rebuilds NOTHING: build/libslabitz_internal.so
 # and the kernel directory must already exist (the chain tests' internal `make -s`
 # is a no-op once the library is up to date).
 set -e
@@ -19,7 +19,7 @@ ROOT="$(cd "$HERE/.." && pwd)"
 # pixi): zstandard/numpy versions matter for the test vectors.
 PY="${PYTHON:-python3}"
 echo "kernel dir: $DIR"
-echo "lib:        $ROOT/build/libslabitz.so"
+echo "lib:        $ROOT/build/libslabitz_internal.so"
 echo "python:     $(command -v "$PY")"
 export SLABITZ_KERNEL_DIR="$DIR"
 fail=0
