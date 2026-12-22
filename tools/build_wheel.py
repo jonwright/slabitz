@@ -129,12 +129,19 @@ def build_metadata(ver, plat_tag):
     readme_path = os.path.join(ROOT, "README.md")
     with io.open(readme_path, "r", encoding="utf-8") as f:
         readme = f.read()
+    # PyPI shows the text without the repository around it: relative links to absolute ones
+    readme = re.sub(r"\]\((?!https?://|#|mailto:)([^)\s]+)\)",
+                    r"](https://github.com/jonwright/slabitz/blob/main/\1)", readme)
     headers = [
         "Metadata-Version: 2.1",
         "Name: slabitz",
         "Version: " + ver,
         "Summary: GPU bitshuffle-ZSTD and bitshuffle-LZ4 decoder and encoder for HDF5 filter 32008",
         "Home-page: https://github.com/jonwright/slabitz",
+        "Project-URL: Source, https://github.com/jonwright/slabitz",
+        "Project-URL: Documentation, https://github.com/jonwright/slabitz/tree/main/docs",
+        "Project-URL: Changelog, https://github.com/jonwright/slabitz/blob/main/CHANGELOG.md",
+        "Keywords: HDF5,bitshuffle,LZ4,zstd,CUDA,GPU,compression",
         "Author: Jon Wright",
         "Author-email: wright@esrf.fr",
         "License: MIT",
@@ -145,7 +152,6 @@ def build_metadata(ver, plat_tag):
         "Classifier: Operating System :: POSIX :: Linux",
         "Classifier: Programming Language :: Python :: 2.7",
         "Classifier: Programming Language :: Python :: 3",
-        "Classifier: Programming Language :: Python :: Free Threading :: 3 - Stable",
         "Classifier: Topic :: Scientific/Engineering :: Physics",
         "Requires-Python: >=2.7",
         "Requires-Dist: numpy",
@@ -169,13 +175,10 @@ def build_wheel(out_dir, lib_path, arch, py_tag, plat_tag):
     whl_path = os.path.join(out_dir, whl_name)
     dist_info = "slabitz-%s.dist-info" % ver
 
-    py_files = [
-        "__init__.py",
-        "_lib.py",
-        "_backend_drv.py",
-        "loader.py",
-        "zstd_frame.py",
-    ]
+    # every module but the ones only the tests use (a kernel launcher, a frame parser)
+    py_files = sorted(fn for fn in os.listdir(os.path.join(ROOT, "slabitz"))
+                      if fn.endswith(".py") and fn not in ("loader.py", "zstd_frame.py"))
+    assert {"__init__.py", "_backend_drv.py", "_errors.py", "_lib.py", "cuda.py"} <= set(py_files)
 
     records = []
     with zipfile.ZipFile(whl_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
