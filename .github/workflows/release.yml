@@ -65,15 +65,16 @@ jobs:
                 -o build/ppc64le/libslabitz.so -ldl
             "
           pixi run python3 tools/build_wheel.py --lib build/ppc64le/libslabitz.so --arch ppc64le
+      # PyPI has no numpy wheel for ppc64le, so numpy comes from Debian.
       - name: Load the ppc64le wheel (no GPU)
         run: |
           docker run --rm --platform linux/ppc64le -v "$PWD:/w:ro" -w / \
-            quay.io/pypa/manylinux_2_28_ppc64le bash -c "
+            debian:bookworm-slim bash -c "
               set -e
-              /opt/python/cp312-cp312/bin/python -m venv /tmp/v
-              /tmp/v/bin/pip install --quiet --only-binary :all: numpy
-              /tmp/v/bin/pip install --quiet --no-deps /w/dist/*ppc64le.whl
-              /tmp/v/bin/python -c 'import slabitz; print(slabitz.__file__, slabitz.version()); assert slabitz.version() == slabitz.__version__'
+              apt-get update -qq
+              apt-get install -y -qq --no-install-recommends python3-numpy python3-pip >/dev/null
+              python3 -m pip install --quiet --no-deps --target /tmp/v /w/dist/*ppc64le.whl
+              PYTHONPATH=/tmp/v python3 -c 'import slabitz; print(slabitz.__file__, slabitz.version()); assert slabitz.__file__.startswith(\"/tmp/v/\"); assert slabitz.version() == slabitz.__version__'
             "
       - uses: actions/upload-artifact@v4
         with:

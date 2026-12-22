@@ -107,7 +107,9 @@ a clean checkout of the same version, installs it, tests it and writes `build/ch
 
 1. Set the version in `slabitz/__init__.py` and `include/slabitz.h`, and the date in
    `CHANGELOG.md`.
-2. Publish a GitHub release with the tag `v<version>`. `.github/workflows/release.yml`
+2. Start `.github/workflows/release.yml` by hand on GitHub (Actions, release, "Run
+   workflow"): it builds and checks both wheels and publishes nothing.
+3. Publish a GitHub release with the tag `v<version>`. `.github/workflows/release.yml`
    checks the tag, builds the x86_64 and ppc64le wheels, and uploads them.
 
 If a function of the C API changed so that programs must be compiled again, change the
