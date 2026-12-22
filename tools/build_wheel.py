@@ -4,7 +4,7 @@
 Bundles:
   - slabitz/*.py
   - slabitz/libslabitz.so (RPATH-free, CUDA driver dlopen only)
-  - slabitz/kernels/sbz_kernels.id + all 30 portable .fatbin files
+  - slabitz/kernels/sbz_kernels.id + the portable .fatbin files
 
 Derives the manylinux_<major>_<minor>_<arch> tag from the ELF dynamic symbol
 versions in libslabitz.so (floored at 2.17, matching bslz4_to_sparse), using
