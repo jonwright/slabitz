@@ -11,12 +11,17 @@
 #      from this checkout (no slangc or nvcc needed).
 # SLABITZ_EXAMPLES: the directory of the real detector files; the tests that need them
 # FAIL without it. A step that fails does not stop the others.
-# The checkout must be of the wheel's version.
+# The checkout must be of the wheel's version, without kernels of another one in build/.
 set -u
 [ $# -eq 1 ] && [ -f "$1" ] || { sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 WHEEL="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 PY="$(command -v "${PYTHON:-python3}")"
+want="$(sed -n 's/^#define SBZ_KERNELS_ID "\(.*\)"/\1/p' "$ROOT/src/sbz_kernels_gen.h")"
+for id in "$ROOT"/build/sbz_kernels.id "$ROOT"/build/*/sbz_kernels.id; do
+    [ ! -f "$id" ] || [ "$(cat "$id")" = "$want" ] ||
+        { echo "$(dirname "$id") holds kernels of another version: use a clean checkout" >&2; exit 2; }
+done
 OUT="$ROOT/build/check_wheel"
 LOG="$ROOT/build/check_wheel.log"
 rm -rf "$OUT"

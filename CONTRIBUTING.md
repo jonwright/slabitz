@@ -102,7 +102,7 @@ have no newer driver.
 ## Release
 
 First check the wheel on each kind of GPU: `pixi run bash tests/check_wheel.sh WHEEL`, from
-a checkout of the same version, installs it, tests it and writes `build/check_wheel.log`.
+a clean checkout of the same version, installs it, tests it and writes `build/check_wheel.log`.
 
 1. Set the version in `slabitz/__init__.py` and `include/slabitz.h`, and the date in
    `CHANGELOG.md`.
