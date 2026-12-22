@@ -139,7 +139,8 @@ elif [ "$MODE" != "--quick" ]; then
         [ "$(basename "$e")" = sbz_kernels_gen.h ] || ln -sfn "$e" "$TREE/build/$(basename "$e")"
     done
     # (plain readlink: -f gives a path of this node only; a relative link starts at build/)
-    PORTABLE="$(readlink "$REPO/build/kernels")"
+    # (`sbz build-fatbins` after a local build leaves a directory there, not a link)
+    PORTABLE="$(readlink "$REPO/build/kernels" || echo kernels)"
     case "$PORTABLE" in /*) ;; *) PORTABLE="$REPO/build/$PORTABLE" ;; esac
     ln -sfn "$PORTABLE" "$TREE/build/kernels"
     echo "kernels: $SET (+ portable $PORTABLE)"

@@ -88,7 +88,9 @@ def main():
         assert len(names) == 3 and names[:2] == ["libslabitz.so", "libslabitz.so.0"], names
         assert os.path.basename(os.path.realpath(os.path.join(lib, "libslabitz.so"))) == names[2]
         nfat = sum(n.endswith(".fatbin") for _d, _s, fs in os.walk(lib) for n in fs)
-        assert nfat == 30, nfat
+        with open(os.path.join(ROOT, "src", "sbz_kernels_gen.h")) as f:
+            nker = f.read().count("static const sbz_kparam sbz_kparams_")  # one per kernel
+        assert nfat == nker > 0, (nfat, nker)
 
         exe = os.path.join(tmp, "decode_encode")
         run(cc.split() + ["-std=c99", "-Wall", "-Wextra", "-Werror",
