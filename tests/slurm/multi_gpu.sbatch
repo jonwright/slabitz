@@ -138,8 +138,11 @@ elif [ "$MODE" != "--quick" ]; then
     for e in "$SET"/*; do
         [ "$(basename "$e")" = sbz_kernels_gen.h ] || ln -sfn "$e" "$TREE/build/$(basename "$e")"
     done
-    ln -sfn "$(readlink "$REPO/build/kernels")" "$TREE/build/kernels"
-    echo "kernels: $SET (+ portable $(readlink "$REPO/build/kernels"))"
+    # (plain readlink: -f gives a path of this node only; a relative link starts at build/)
+    PORTABLE="$(readlink "$REPO/build/kernels")"
+    case "$PORTABLE" in /*) ;; *) PORTABLE="$REPO/build/$PORTABLE" ;; esac
+    ln -sfn "$PORTABLE" "$TREE/build/kernels"
+    echo "kernels: $SET (+ portable $PORTABLE)"
     unset SLABITZ_KERNEL_DIR
     # pac-zstd (the encoders' reference, ext/ in the dev root) is built for x86 only: build
     # it natively in the tree (libpac.so and its check_rfc validator); PAC_LIB points the
@@ -160,11 +163,19 @@ elif [ "$MODE" != "--quick" ]; then
     [ -n "${P9_IMAGE:-}" ] && RUN=(apptainer exec --nv "${binds[@]}" "$P9_IMAGE")
     # the [test] list of tests/suite.txt (T30: one list); an entry is a script and its arguments
     while read -r line; do
+        if [ "$line" = tests/run_install.py ]; then
+            # needs a compiler, readelf and cuda.h (the same on every platform), which the
+            # image lacks: the node's own Python and gcc
+            (cd "$TREE" && CC=$CC PATCHELF=true stage test:run_install timeout 900 env \
+                CUDA_PATH="$SLABITZ_DEV_ROOT/env/.pixi/envs/default" /usr/bin/python3 $line) || fail=1
+            continue
+        fi
         # shellcheck disable=SC2086
         (cd "$TREE" && stage "test:$(basename ${line%% *} .py)" timeout 900 "${PY[@]}" $line < /dev/null) || fail=1
     done < <(cd "$TREE" && /usr/bin/python3 tests/suite.py test)
     (cd "$TREE" && stage test-kernels "${RUN[@]}" bash tests/run_kernel_scripts.sh) || fail=1
-    (cd "$TREE" && stage pytest timeout 7200 "${PY[@]}" -m pytest -p no:cacheprovider -q tests) || fail=1
+    (cd "$TREE" && stage pytest timeout 7200 "${PY[@]}" -m pytest -p no:cacheprovider -q tests \
+        --deselect "tests/test_suite.py::test_script[run_install]") || fail=1
 fi
 
 echo "multi_gpu.sbatch: $([ "$fail" = 0 ] && echo 'all passed' || echo 'FAILED')"

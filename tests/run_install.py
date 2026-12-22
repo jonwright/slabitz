@@ -29,12 +29,8 @@ def check_symbols():
     with open(os.path.join(ROOT, "include", "slabitz.h")) as f:
         text = re.sub(r"/\*.*?\*/", " ", f.read(), flags=re.S)
     declared = set(re.findall(r"SBZ_API[^;(]*?\b(sbz_\w+)\s*\(", text))
-    out = check_output(["readelf", "--dyn-syms", "-W", LIB], text=True)
-    exported = set()
-    for line in out.splitlines():
-        w = line.split()
-        if len(w) >= 8 and w[4] in ("GLOBAL", "WEAK") and w[6] != "UND":
-            exported.add(w[7].split("@")[0])
+    out = check_output(["nm", "-D", "--defined-only", LIB], text=True)
+    exported = set(line.split()[-1].split("@")[0] for line in out.splitlines() if line.strip())
     assert len(declared) == 16, sorted(declared)
     assert exported == declared, "only exported: %s; only declared: %s" % (
         sorted(exported - declared), sorted(declared - exported))
@@ -71,7 +67,7 @@ def libcuda_path():
 def main():
     run(["make", "-s", "-C", ROOT], check=True)
     inc, cc = find_cuda_h(), os.environ.get("CC", "cc")
-    missing = [n for n, have in (("readelf", which("readelf")), ("a C compiler", which(cc.split()[0])),
+    missing = [n for n, have in (("nm and readelf", which("nm") and which("readelf")), ("a C compiler", which(cc.split()[0])),
                                  ("cuda.h", inc)) if not have]
     if missing:  # a container with Python only (the 2.7 image): cannot be checked there
         finish(0, not_run=1, reason="no " + ", ".join(missing),

@@ -9,6 +9,8 @@ import sys
 import tempfile
 import threading
 
+import pytest
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(ROOT, "tools"))
@@ -102,6 +104,8 @@ def test_lint_quiet_on_good_snippets():
 
 def test_repo_is_clean():
     """The whole tree passes (the same check CI runs)."""
+    if not os.path.exists(os.path.join(ROOT, ".git")):
+        pytest.skip("not a git checkout: nothing says which files are the repository's")
     files = lint_py.tracked_files()
     assert len(files) > 100
     bad = [(f, r) for f in files for r in lint_py.check(f)]
