@@ -398,7 +398,7 @@ def check_corrupt(gpu, rng, rounds=12):
             o, w = int(table["offs"][i]), int(table["events"][i]) * (2 if be <= 65536 else 4)
             for _k in range(1 + i % 3):
                 blob[o + int(rng.integers(0, w))] ^= 1 << int(rng.integers(0, 8))
-        blob = bytes(blob)
+        blob = bytes(bytearray(blob))
         q = gpu.queue(dtype, be * np.dtype(dtype).itemsize, blob, table, nf, a[0].nbytes,
                       stride=a[0].nbytes + 40)
         gpu.ok(q[0])
@@ -422,7 +422,7 @@ def check_corrupt(gpu, rng, rounds=12):
         a, (blob, table) = ref_frames(rng, np.uint16, 6000, 6000, 8, [S | B | Z, B | Z])
         blob = bytearray(blob)
         blob[int(rng.integers(0, len(blob)))] ^= 1 << int(rng.integers(0, 8))
-        blob = bytes(blob)
+        blob = bytes(bytearray(blob))
         q = gpu.queue(np.uint16, 12000, blob, table, 8, a[0].nbytes, stride=a[0].nbytes + 40)
         gpu.ok(q[0])
         rc = gpu.lib.sbz_ctx_wait(gpu.ctx)
