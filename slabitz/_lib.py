@@ -177,6 +177,10 @@ def load_library(path=None):
         _U64,
         _P,
     )
+    _sig(lib, "sbz_bshuf_decode_zigzag", _I32, _P, _I32, ctypes.POINTER(Geom), _U64,
+         ctypes.POINTER(Chunk), _U32, _U64, _U64, _U64, _U64, _U64, _U64, _P)
+    _sig(lib, "sbz_bshuf_encode_zigzag", _I32, _P, _I32, _U32, _U32, _U64, _U32, _U64, _U64, _U64,
+         _U64, _U64, _U64, _P)
     _sig(lib, "sbz_bshuf_encode_scratch_bytes", _U64, _U32, _U32, _U32, _U64, _I32)
     _sig(lib, "sbz_ctx_wait", _I32, _P)
     _sig(lib, "sbz_ctx_query", _I32, _P)

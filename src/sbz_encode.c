@@ -34,6 +34,7 @@ enum {
     EB_DUMMY_ARGS,
     EB_DUMMY_CNT,
     EB_DUMMY_OFFS, /* chunk offsets nobody asked for */
+    EB_CENTER,     /* the one entry of a zigzag call without a table */
     EB_COUNT
 };
 
@@ -328,17 +329,25 @@ static void fill_meta(sbz_enc_block_meta *meta, uint32_t nframes, uint64_t frame
     }
 }
 
-/* BitShuffleEncode: nblocks blocks of `src` (from src_bytes) into `dst`. */
+/* BitShuffleEncode: nblocks blocks of `src` (from src_bytes) into `dst`. With zz, its
+ * variant that maps the elements first. */
 static int launch_transpose(sbz_ectx *ec, uint32_t elem_size, uint32_t narrow, uint32_t nblocks,
-                            sbz_devptr src, size_t src_bytes, sbz_devptr dst, size_t dst_bytes)
+                            sbz_devptr src, size_t src_bytes, sbz_devptr dst, size_t dst_bytes,
+                            const sbz_zigzag *zz)
 {
-    const char *bnames[] = { "inRaw", "inRaw32", "outTransposed", "outTransposed32", "inoutMeta" };
-    const sbz_devptr bptrs[] = { src, src, dst, dst, ec->buf[EB_META].ptr };
-    const size_t bbytes[] = { src_bytes, src_bytes, dst_bytes, dst_bytes, ec->buf[EB_META].bytes };
-    const char *snames[] = { "elemSize", "narrow", "numBlocks", "tgOffset" };
-    const uint32_t svals[] = { elem_size, narrow, nblocks, 0u };
-    return launch_checked(ec, SBZK_BitShuffleEncode, nblocks, bnames, bptrs, bbytes, 5, snames,
-                          svals, 4);
+    const uint32_t centers = zz && zz->table ? nblocks : 1u;
+    const char *bnames[] = { "inRaw", "inRaw32", "outTransposed", "outTransposed32", "inoutMeta",
+                             "inBlockCenters" };
+    const sbz_devptr bptrs[] = { src, src, dst, dst, ec->buf[EB_META].ptr,
+                                 zz && zz->table ? zz->table : ec->buf[EB_CENTER].ptr };
+    const size_t bbytes[] = { src_bytes, src_bytes, dst_bytes, dst_bytes, ec->buf[EB_META].bytes,
+                              (size_t)centers * sizeof(sbz_block_center) };
+    const char *snames[] = { "elemSize", "narrow", "numBlocks", "tgOffset", "centerCount" };
+    const uint32_t svals[] = { elem_size, narrow, nblocks, 0u, centers };
+    if (zz && !zz->table && sbz_fill_center(ec->be, ec->buf[EB_CENTER].ptr, zz->center) != SBZ_OK)
+        return fail(ec, SBZ_ERR_BACKEND, "fill32 center: %s", ec->be->err);
+    return launch_checked(ec, zz ? SBZK_BitShuffleEncodeZz : SBZK_BitShuffleEncode, nblocks, bnames,
+                          bptrs, bbytes, zz ? 6 : 5, snames, svals, zz ? 5 : 4);
 }
 
 static int sbz_ectx_transpose_and_parse_device_impl(sbz_ectx *ec, uint64_t dev_src,
@@ -404,7 +413,7 @@ static int sbz_ectx_transpose_and_parse_device_impl(sbz_ectx *ec, uint64_t dev_s
         return fail(ec, SBZ_ERR_BACKEND, "upload meta: %s", ec->be->err);
 
     rc = launch_transpose(ec, elem_size, narrow ? 1u : 0u, nblocks, dev_src, (size_t)total_bytes_64,
-                          ec->buf[EB_TRANSPOSED].ptr, ec->buf[EB_TRANSPOSED].bytes);
+                          ec->buf[EB_TRANSPOSED].ptr, ec->buf[EB_TRANSPOSED].bytes, NULL);
     if (rc != SBZ_OK)
         return rc;
 
@@ -491,6 +500,7 @@ static int encode_layout(sbz_ectx *ec, int codec, uint32_t elem_size, uint32_t b
             return rc;
         l->bytes[EB_META] = (size_t)l->nblocks * sizeof(sbz_enc_block_meta);
         l->bytes[EB_OVERFLOW] = SBZ_ENC_OVF_RING * sizeof(uint32_t);
+        l->bytes[EB_CENTER] = sizeof(sbz_block_center);
         return SBZ_OK;
     }
 
@@ -533,8 +543,28 @@ static int encode_layout(sbz_ectx *ec, int codec, uint32_t elem_size, uint32_t b
         l->bytes[EB_DUMMY_ARGS] = sizeof(uint32_t);
         l->bytes[EB_DUMMY_CNT] = 88u;
         l->bytes[EB_DUMMY_OFFS] = ((size_t)nframes + 1u) * sizeof(uint64_t);
+        l->bytes[EB_CENTER] = sizeof(sbz_block_center);
     }
     return SBZ_OK;
+}
+
+int sbz_zigzag_check(const sbz_zigzag *zz, uint32_t elem_size)
+{
+    if (zz->table)
+        return (zz->table & 7u) ? SBZ_ERR_ARGS : SBZ_OK;
+    return elem_size < 8u && (zz->center >> (8u * elem_size)) != 0u ? SBZ_ERR_ARGS : SBZ_OK;
+}
+
+int sbz_fill_center(sbz_backend *be, sbz_devptr at, uint64_t center)
+{
+    int rc = be->ops->fill32(be, at, (uint32_t)center, 1u);
+    if (rc == SBZ_OK)
+        rc = be->ops->fill32(be, at + 4u, (uint32_t)(center >> 32u), 1u);
+    if (rc == SBZ_OK)
+        rc = be->ops->fill32(be, at + 8u, 1u, 1u);
+    if (rc == SBZ_OK)
+        rc = be->ops->fill32(be, at + 12u, 0u, 1u);
+    return rc;
 }
 
 uint32_t sbz_default_block_bytes(uint32_t elem_size)
@@ -563,7 +593,7 @@ uint64_t sbz_bshuf_encode_scratch_bytes(uint32_t elem_size, uint32_t block_bytes
 static int queue_compress(sbz_ectx *ec, int codec, const enc_layout *l, uint32_t elem_size,
                           uint32_t block_bytes, uint32_t nframes, uint64_t frame_bytes,
                           sbz_devptr src, size_t src_bytes, sbz_devptr dst, uint64_t dst_capacity,
-                          sbz_devptr offs_ptr, uint32_t narrow)
+                          sbz_devptr offs_ptr, uint32_t narrow, const sbz_zigzag *zz)
 {
     const uint32_t nblocks = l->nblocks, blocks_per_frame = l->blocks_per_frame;
     const uint32_t max_subs = l->max_subs, seq_stride = l->seq_stride;
@@ -576,7 +606,7 @@ static int queue_compress(sbz_ectx *ec, int codec, const enc_layout *l, uint32_t
 
     /* 1. BitShuffleEncode */
     rc = launch_transpose(ec, elem_size, narrow, nblocks, src, src_bytes,
-                          ec->buf[EB_TRANSPOSED].ptr, ec->buf[EB_TRANSPOSED].bytes);
+                          ec->buf[EB_TRANSPOSED].ptr, ec->buf[EB_TRANSPOSED].bytes, zz);
     if (rc != SBZ_OK)
         return rc;
 
@@ -689,7 +719,7 @@ static int queue_compress(sbz_ectx *ec, int codec, const enc_layout *l, uint32_t
 static int encode_device_impl(sbz_ectx *ec, int codec, uint32_t elem_size, uint32_t block_bytes,
                               uint64_t dev_src, uint32_t nframes, uint64_t frame_bytes,
                               uint64_t dev_dst, uint64_t dst_capacity, uint64_t dev_chunk_offs,
-                              void *stream, uint32_t flags)
+                              void *stream, uint32_t flags, const sbz_zigzag *zz)
 {
     const int raw = codec == SBZ_CODEC_BITSHUFFLE;
     const uint32_t narrow = (flags & SBZ_ENC_WIDE) || raw ? 0u : 1u;
@@ -710,6 +740,9 @@ static int encode_device_impl(sbz_ectx *ec, int codec, uint32_t elem_size, uint3
         return fail(ec, SBZ_ERR_ARGS, "dev_src and dev_dst must be nonzero");
     if (dev_chunk_offs & 7u)
         return fail(ec, SBZ_ERR_ARGS, "dev_chunk_offs is not aligned to a uint64");
+    if (zz && (rc = sbz_zigzag_check(zz, elem_size)) != SBZ_OK)
+        return fail(ec, rc, "%s", zz->table ? "dev_centers is not aligned to 8 bytes"
+                                            : "center does not fit an element");
     if (l.total_bytes + 3u > (uint64_t)UINT32_MAX)
         return fail(ec, SBZ_ERR_LIMIT, "total_bytes exceeds 4 GiB");
     if (raw && dst_capacity < l.total_bytes) /* the size is known: no need to run it */
@@ -756,13 +789,14 @@ static int encode_device_impl(sbz_ectx *ec, int codec, uint32_t elem_size, uint3
             ec->buf[EB_OVERFLOW].ptr + (sbz_devptr)(ec->call_seq % SBZ_ENC_OVF_RING) * 4u;
         rc = launch_transpose(ec, elem_size, narrow, l.nblocks, dev_src - in_at,
                               (size_t)l.total_bytes + in_at, dev_dst - out_at,
-                              (size_t)l.total_bytes + out_at);
+                              (size_t)l.total_bytes + out_at, zz);
         if (rc == SBZ_OK && ec->be->ops->fill32(ec->be, ovf, 0u, 1u) != SBZ_OK)
             rc = fail(ec, SBZ_ERR_BACKEND, "fill32 overflow: %s", ec->be->err);
     } else {
         rc = queue_compress(ec, codec, &l, elem_size, block_bytes, nframes, frame_bytes,
                             dev_src - in_at, (size_t)l.total_bytes + in_at, dev_dst, dst_capacity,
-                            dev_chunk_offs ? dev_chunk_offs : ec->buf[EB_DUMMY_OFFS].ptr, narrow);
+                            dev_chunk_offs ? dev_chunk_offs : ec->buf[EB_DUMMY_OFFS].ptr, narrow,
+                            zz);
     }
     if (rc == SBZ_OK) {
         ec->call_seq++; /* this call's overflow word is now queued to be written */
@@ -865,7 +899,7 @@ int sbz_ectx_transpose_and_parse(sbz_ectx *ec, const void *host_src,
 int sbz_ectx_encode_device_async(sbz_ectx *ec, int codec, uint32_t elem_size, uint32_t block_bytes,
                                  uint64_t dev_src, uint32_t nframes, uint64_t frame_bytes,
                                  uint64_t dev_dst, uint64_t dst_capacity, uint64_t dev_chunk_offs,
-                                 void *stream, uint32_t flags)
+                                 void *stream, uint32_t flags, const sbz_zigzag *zz)
 {
     int rc;
     if (!ec)
@@ -873,7 +907,7 @@ int sbz_ectx_encode_device_async(sbz_ectx *ec, int codec, uint32_t elem_size, ui
     if ((rc = sbz_be_enter(ec->be)) != SBZ_OK)
         return fail(ec, rc, "%s", ec->be->err);
     rc = encode_device_impl(ec, codec, elem_size, block_bytes, dev_src, nframes, frame_bytes,
-                            dev_dst, dst_capacity, dev_chunk_offs, stream, flags);
+                            dev_dst, dst_capacity, dev_chunk_offs, stream, flags, zz);
     sbz_be_leave(ec->be);
     return rc;
 }

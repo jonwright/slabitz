@@ -772,6 +772,68 @@ def test_encode_shapes_and_streams():
 
 
 @pytest.mark.gpu
+def test_center():
+    """`center` (zigzag): host and device calls, every kind of centre, against numpy."""
+    import slabitz.cuda
+    from run_zigzag import mapped
+    rng = default_rng(5)
+    compared = 0
+    with slabitz.Codec(device=0) as codec:
+        for dtype in (np.uint8, np.int16, np.uint32, np.int64):
+            a = (rng.integers(-9, 9, size=(3, 101, 103)) + (100 if dtype != np.int16 else -300)
+                 ).astype(dtype)
+            u = a.reshape(3, -1).view("u%d" % a.itemsize)
+            bits = 8 * a.itemsize
+            for c in (slabitz.LZ4, slabitz.ZSTD, slabitz.BITSHUFFLE):
+                bb = 8192
+                per = -(-a[0].nbytes // bb)
+                ints = rng.integers(90, 110, size=3 * per)
+                table = np.zeros(3 * per, slabitz.BLOCK_CENTER)
+                table["center"], table["zigzag"] = ints, ints % 3 != 0
+                ones = table.copy()
+                ones["zigzag"] = 1
+                one = -300 if dtype == np.int16 else 100
+                for center, t in ((one, None), (ints, ones), (table, table)):
+                    want = codec.encode(list(mapped(u, bb, one % (1 << bits), t)), c, block_bytes=bb)
+                    got = codec.encode(a, c, block_bytes=bb, center=center)
+                    assert got == want
+                    kw = {"block_bytes": bb} if c == slabitz.BITSHUFFLE else {}
+                    out, _err = codec.decode(got, c, a.dtype, a.shape[1:], center=center, **kw)
+                    plain, _err = codec.decode(got, c, a.dtype, a.shape[1:], **kw)
+                    codec.wait()
+                    assert (out.get() == a).all()
+                    assert (plain.get() != a).any()  # not told: wrong values
+                    compared += a.nbytes
+                # tables on the GPU, and the device calls
+                buf, offs, lens = _pack_chunks(got)
+                src = slabitz.cuda.asarray(np.frombuffer(buf + ZSTD_SLACK, np.uint8))
+                dev = slabitz.cuda.asarray(table.view(np.uint8))
+                out = slabitz.cuda.empty(a.shape, a.dtype)
+                codec.decode_device(src, offs, lens, out, c, (a.itemsize, a[0].nbytes, bb),
+                                    center=dev)
+                codec.wait()
+                assert (out.get() == a).all()
+                dst = slabitz.cuda.empty(slabitz.encode_bound(a.itemsize, bb, 3, a[0].nbytes), np.uint8)
+                pos = slabitz.cuda.empty(4, np.uint64)
+                codec.encode_device(slabitz.cuda.asarray(a), dst, pos, c, block_bytes=bb, nframes=3,
+                                    center=dev)
+                codec.wait()
+                assert dst.get()[:int(pos.get()[3])].tobytes() == buf
+        a = np.zeros((64, 64), np.uint16)
+        chunk = codec.encode(a, slabitz.LZ4, center=0)
+        for bad, exc in ((1 << 16, ValueError), (-(1 << 15) - 1, ValueError), (1.5, TypeError),
+                         (np.zeros(2, np.uint16), ValueError), (np.zeros(1), TypeError),
+                         (np.array([1 << 16]), ValueError)):
+            with pytest.raises(exc):
+                codec.encode(a, slabitz.LZ4, center=bad)
+            with pytest.raises(exc):
+                codec.decode([chunk], slabitz.LZ4, a.dtype, a.shape, center=bad)
+        with pytest.raises(ValueError):  # two block sizes in one call
+            codec.decode([chunk, codec.encode(a, slabitz.LZ4, block_bytes=4096)], slabitz.LZ4,
+                         a.dtype, a.shape, center=0)
+    assert compared > 0
+
+
 def test_scratch_bytes():
     """encode_scratch_bytes is what an encode makes the context allocate."""
     frames = np.zeros((4, 512, 512), np.uint16)

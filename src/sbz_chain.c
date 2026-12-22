@@ -180,7 +180,9 @@ static const int32_t kFseProbsDefault[DS_FSE_DEFAULT_PROB_COUNT_LLEN + DS_FSE_DE
     X(ChunkRanges, 8, 0)                                                           \
     X(DevErr, 4, 0)                                                                \
     /* one call's minimum dev_err entry, written by FinalizeStatus */               \
-    X(CallStatus, 4, 0)
+    X(CallStatus, 4, 0)                                                            \
+    /* zigzag calls: one entry (sbz_block_center), or the caller's table */         \
+    X(BlockCenters, 16, 0)
 
 enum {
 #define X(name, esz, raw) B_##name,
@@ -231,6 +233,8 @@ typedef struct sbz_call_rec {
     sbz_devptr dst, err;
     uint64_t dst_cap, stride;
     void *stream;
+    int zigzag;                        /* sbz_bshuf_decode_zigzag: geom is set, and zz */
+    sbz_zigzag zz;
     int checked;                       /* a non-exact zstd call: the counters are checked */
     uint32_t lit_cap, seq_cap, raw_cap, rle_cap, cmp_cap, all_cap;
     sbz_CountFramesAndBlocksInfo host_count;
@@ -321,6 +325,7 @@ struct sbz_dctx {
     uint64_t dst_stride;
     sbz_devptr ext_err;
     uint32_t ext_err_count;
+    const sbz_call_rec *zz; /* the running call, if it maps elements back (zigzag) */
     uint32_t chunk_ranges_count;
     /* the last sbz_dctx_* call, for replay_exact / replay_device (the public
      * API keeps its calls in sbz_call_rec records instead) */
@@ -483,6 +488,24 @@ static int auto_buf(const char *param)
     return buf_by_name(tmp);
 }
 
+/* The current zigzag call (dc->zz): entries per chunk and in its table, bytes between
+ * chunks in the output. */
+static uint32_t zz_per_chunk(const sbz_dctx *dc)
+{
+    const sbz_bshuf_geom *g = &dc->zz->geom;
+    return (uint32_t)((g->chunkBytes + g->blockBytes - 1u) / g->blockBytes);
+}
+
+static uint32_t zz_count(const sbz_dctx *dc)
+{
+    return dc->zz->zz.table ? dc->zz->n * zz_per_chunk(dc) : 1u;
+}
+
+static uint32_t zz_stride(const sbz_dctx *dc)
+{
+    return (uint32_t)(dc->zz->stride ? dc->zz->stride : dc->zz->geom.chunkBytes);
+}
+
 static int launch(sbz_dctx *dc, int k, uint32_t groups, const sbz_bind *binds, int nbinds,
                   const sbz_scalar *scalars, int nscalars)
 {
@@ -537,6 +560,9 @@ static int launch(sbz_dctx *dc, int k, uint32_t groups, const sbz_bind *binds, i
             } else if (b == B_DevErr && dc->ext_err) {
                 args[i].v.buf.ptr = dc->ext_err;
                 args[i].v.buf.count = dc->ext_err_count;
+            } else if (b == B_BlockCenters && dc->zz && dc->zz->zz.table) {
+                args[i].v.buf.ptr = dc->zz->zz.table;
+                args[i].v.buf.count = zz_count(dc);
             }
         }
     }
@@ -1835,7 +1861,7 @@ static int zstd_fused_table(sbz_dctx *dc, const sbz_bshuf_chunk *ci, uint32_t nc
     *any = 0;
     dc->unsh_elem = 0;
     dc->zstd_fused_frames = 0;
-    if (!dc->zstd_fused || nframes == 0 || nframes > 0xFFFFFFFFull)
+    if (!dc->zstd_fused || dc->zz || nframes == 0 || nframes > 0xFFFFFFFFull)
         return SBZ_OK;
     t = (uint32_t *)calloc((size_t)nframes, 16u);
     if (!t)
@@ -1982,11 +2008,42 @@ static int bshuf_unshuffle_collect(sbz_dctx *dc, sbz_unsh_set *set,
     return SBZ_OK;
 }
 
+/* The scalars of the kernels that map elements back (kernels/lib/zigzag.slangh), last in
+ * a launch's list: a call without zigzag passes the list without them. */
+#define ZZ_NSCALARS 4
+#define ZZ_SCALARS(dc)                                                        \
+    { "centerCount", (dc)->zz ? zz_count(dc) : 0u },                          \
+    { "centerStride", (dc)->zz ? zz_stride(dc) : 0u },                        \
+    { "centerBlockBytes", (dc)->zz ? (dc)->zz->geom.blockBytes : 0u },        \
+    { "centerPerChunk", (dc)->zz ? zz_per_chunk(dc) : 0u }
+
+/* Map back the last elements of each chunk, which are in the output as they were stored.
+ * check_status: not in chunks with a nonzero chunk status. */
+static int zigzag_tails(sbz_dctx *dc, int check_status)
+{
+    const sbz_call_rec *r = dc->zz;
+    const uint32_t e = r->geom.elemSize;
+    const uint32_t tail = (uint32_t)(r->geom.chunkBytes / e % 8u);
+    const sbz_scalar s[] = { { "elemSize", e }, { "chunkCount", r->n },
+                            { "tailOffset", (uint32_t)(r->geom.chunkBytes - tail * e) },
+                            { "tailElems", tail }, { "checkStatus", check_status ? 1u : 0u },
+                            { "tgOffset", 0u }, { "centerCount", zz_count(dc) },
+                            { "centerStride", zz_stride(dc) },
+                            { "centerPerChunk", zz_per_chunk(dc) } };
+    const sbz_bind b[] = { { "inChunkStatus", B_GzLz4Status } };
+    if (tail == 0u)
+        return SBZ_OK;
+    if (dc->buf[B_GzLz4Status].bytes == 0)
+        TRY(buf_size(dc, B_GzLz4Status, 1));
+    return launch_items(dc, SBZK_ZigzagTail, r->n * tail, b, NB(b), s, NB(s));
+}
+
 /* Launch one unshuffle kernel per (non-empty) bucket; all blocks of the call go in the
  * one launch of each group. `in` holds the bit-transposed blocks: UnCompressedFramesData
  * after a decode, CompressedData when the chunks are not compressed. */
 static int bshuf_unshuffle_launch(sbz_dctx *dc, const sbz_unsh_set *set, int in)
 {
+    const int zz = dc->zz != NULL;
     int i;
     uint32_t nmax = 0;
     const int bshuf = B_BshufOutput;
@@ -2021,17 +2078,19 @@ static int bshuf_unshuffle_launch(sbz_dctx *dc, const sbz_unsh_set *set, int in)
             const uint32_t groups = bk->blockElems / 32u;
             const uint32_t nslices = (groups + 31u) / 32u;
             const sbz_scalar s[] = { { "elemSize", bk->elemSize }, { "blockElems", bk->blockElems },
-                                    { "fullBlocks", bk->n }, { "tgOffset", 0u } };
-            TRY(launch(dc, SBZK_BitUnshuffleWarp, (bk->n * nslices + 7u) / 8u, wbinds,
-                       NB(wbinds), s, NB(s)));
+                                    { "fullBlocks", bk->n }, { "tgOffset", 0u }, ZZ_SCALARS(dc) };
+            TRY(launch(dc, zz ? SBZK_BitUnshuffleWarpZz : SBZK_BitUnshuffleWarp,
+                       (bk->n * nslices + 7u) / 8u, wbinds, NB(wbinds), s,
+                       NB(s) - (zz ? 0 : ZZ_NSCALARS)));
         } else {
             const sbz_scalar s[] = { { "elemSize", bk->elemSize }, { "blockElems", bk->blockElems },
-                                    { "fullBlocks", bk->n }, { "tgOffset", 0u } };
+                                    { "fullBlocks", bk->n }, { "tgOffset", 0u }, ZZ_SCALARS(dc) };
             /* n * blockElems elements are at most the call's output, which
              * bshuf_common keeps under 4 GiB: at most 2^24 groups of 256 */
             const uint32_t groups =
                 (uint32_t)TG_COUNT((uint64_t)bk->n * bk->blockElems, 256u);
-            TRY(launch(dc, SBZK_BitUnshuffleSlow, groups, binds, NB(binds), s, NB(s)));
+            TRY(launch(dc, zz ? SBZK_BitUnshuffleSlowZz : SBZK_BitUnshuffleSlow, groups, binds,
+                       NB(binds), s, NB(s) - (zz ? 0 : ZZ_NSCALARS)));
         }
     }
     return SBZ_OK;
@@ -2133,7 +2192,8 @@ decode:
             BE_TRY(upload_staged(dc, dc->buf[B_GzLz4BlockRefFused].ptr, fbuf,
                                  (size_t)nf * sizeof(*fbuf)),
                    "upload LZ4 fused block table");
-        TRY(launch(dc, SBZK_Lz4DecodeUnshuffle, nf, (const sbz_bind[]){
+        TRY(launch(dc, dc->zz ? SBZK_Lz4DecodeUnshuffleZz : SBZK_Lz4DecodeUnshuffle, nf,
+                   (const sbz_bind[]){
             { "inCompressedData", B_CompressedData },
             { "inBlockTable", B_GzLz4BlockRefFused },
             { "inoutStatus", B_GzLz4Status },
@@ -2141,7 +2201,8 @@ decode:
             { "inoutBshufOutput32", B_BshufOutput },
             { "inoutBshufOutput16", B_BshufOutput },
         }, 6, (const sbz_scalar[]){ { "blockCount", nf }, { "elemSize", elemSize },
-                                   { "tgOffset", 0u } }, 3));
+                                   { "tgOffset", 0u }, ZZ_SCALARS(dc) },
+                   dc->zz ? 3 + ZZ_NSCALARS : 3));
     }
 
     /* The per-chunk status (nonzero = a corrupt LZ4 block, fused or unfused) stays
@@ -2433,6 +2494,13 @@ static int bshuf_common(sbz_dctx *dc, const void *src, size_t srcSize,
         if (rc)
             goto out;
         cbytes = ci[i].frameBytes + ci[i].tailBytes;
+        if (dc->zz && (cbytes != dc->zz->geom.chunkBytes ||
+                       ci[i].blockBytes != dc->zz->geom.blockBytes)) {
+            /* a replay on the host: the centres are those of the geometry's blocks */
+            rc = fail(dc, SBZ_ERR_CORRUPT, "chunk %u has %llu bytes in blocks of %llu, not as geom "
+                      "says", i, (unsigned long long)cbytes, (unsigned long long)ci[i].blockBytes);
+            goto out;
+        }
         if (dc->dst_stride != 0 && dc->dst_stride < cbytes) {
             rc = fail(dc, SBZ_ERR_ARGS, "dst_stride %llu < chunk %u bytes %llu",
                       (unsigned long long)dc->dst_stride, i, (unsigned long long)cbytes);
@@ -2538,6 +2606,8 @@ static int bshuf_common(sbz_dctx *dc, const void *src, size_t srcSize,
         rc = bshuf_unshuffle_launch(dc, &set, B_UnCompressedFramesData);
         bshuf_set_free(&set);
         if (rc)
+            goto out;
+        if (dc->zz && (rc = zigzag_tails(dc, dc->geom != NULL)) != SBZ_OK)
             goto out;
     }
     for (i = 0; dc->bounce_dst && i < nchunks; ++i) { /* chunk by chunk: not the stride gaps */
@@ -3163,6 +3233,7 @@ static void clear_public_state(sbz_dctx *dc)
     dc->dst_stride = 0;
     dc->ext_err = 0;
     dc->ext_err_count = 0;
+    dc->zz = NULL;
 }
 
 /* ---- public calls, one record each ----
@@ -3282,6 +3353,8 @@ static int bshuf_raw(sbz_dctx *dc, const sbz_call_rec *r)
     if (rc == SBZ_OK)
         rc = bshuf_unshuffle_launch(dc, &set, B_CompressedData);
     bshuf_set_free(&set);
+    if (rc == SBZ_OK && dc->zz)
+        rc = zigzag_tails(dc, 0);
     for (i = 0, out = 0; dc->bounce_dst && i < r->n && rc == SBZ_OK; ++i) {
         const uint64_t at = r->stride ? (uint64_t)i * r->stride : out;
         rc = dc->be->ops->copy(dc->be, dc->bounce_dst + at, dst + at, (size_t)r->spans[i].size);
@@ -3317,6 +3390,12 @@ static int run_rec(sbz_dctx *dc, const sbz_call_rec *r)
     dc->call_finalized = 0;
     dc->stage_armed = 0;
     dc->stage_slot = -1;
+
+    dc->zz = r->zigzag ? r : NULL;
+    if (r->zigzag && !r->zz.table) {
+        TRY(buf_size(dc, B_BlockCenters, 1));
+        BE_TRY(sbz_fill_center(dc->be, dc->buf[B_BlockCenters].ptr, r->zz.center), "the center");
+    }
 
     if (r->kind == CALL_BSHUF_RAW)
         return bshuf_raw(dc, r);
@@ -3641,13 +3720,13 @@ static int codec_known(int codec)
     return codec == SBZ_CODEC_LZ4 || codec == SBZ_CODEC_ZSTD || codec == SBZ_CODEC_BITSHUFFLE;
 }
 
-/* sbz_bshuf_decode_device (geom != NULL: no host input) and sbz_bshuf_decode (geom
- * NULL: elem_size and host_src) */
+/* sbz_bshuf_decode_device (geom != NULL: no host input), sbz_bshuf_decode_zigzag (zz
+ * too) and sbz_bshuf_decode (geom NULL: elem_size and host_src) */
 static int bshuf_decode_impl(sbz_ctx *ctx, int codec, const sbz_bshuf_geom *geom,
                              uint32_t elem_size, const void *host_src, uint64_t dev_src,
                              const sbz_chunk *chunks, uint32_t n, uint64_t dev_dst,
                              uint64_t dst_stride, uint64_t dst_capacity, uint64_t dev_err,
-                             void *stream)
+                             void *stream, const sbz_zigzag *zz)
 {
     sbz_dctx *dc = ctx->dc;
     sbz_call_rec r;
@@ -3678,6 +3757,18 @@ static int bshuf_decode_impl(sbz_ctx *ctx, int codec, const sbz_bshuf_geom *geom
         r.kind = (codec == SBZ_CODEC_LZ4) ? CALL_BSHUF_LZ4_DEV : CALL_BSHUF_ZSTD_DEV;
     } else {
         r.kind = (codec == SBZ_CODEC_LZ4) ? CALL_BSHUF_LZ4 : CALL_BSHUF_ZSTD;
+    }
+    if (zz) {
+        const uint32_t e = r.elem;
+        ARG_CHECK(dc, e == 1u || e == 2u || e == 4u || e == 8u, "elemSize %u is not 1, 2, 4 or 8", e);
+        ARG_CHECK(dc, r.geom.chunkBytes && r.geom.blockBytes, "geom chunkBytes or blockBytes is 0");
+        ARG_CHECK(dc, sbz_zigzag_check(zz, e) == SBZ_OK, "%s",
+                  zz->table ? "dev_centers is not aligned to 8 bytes" : "center does not fit an element");
+        if (r.geom.chunkBytes > 0xFFFFFFFFull || dst_stride > 0xFFFFFFFFull ||
+            n * ((r.geom.chunkBytes + r.geom.blockBytes - 1u) / r.geom.blockBytes) > 0xFFFFFFFFull)
+            return fail(dc, SBZ_ERR_LIMIT, "chunks, blocks or dst_stride over 4 GiB");
+        r.zigzag = 1;
+        r.zz = *zz;
     }
     r.src = host_src;
     r.dev = (sbz_devptr)dev_src;
@@ -3727,14 +3818,15 @@ static int zstd_decode_impl(sbz_ctx *ctx, const void *host_src, size_t src_size,
 static int bshuf_encode_device_impl(sbz_ctx *ctx, int codec, uint32_t elem_size,
                                     uint32_t block_bytes, uint64_t dev_src, uint32_t nframes,
                                     uint64_t frame_bytes, uint64_t dev_dst, uint64_t dst_capacity,
-                                    uint64_t dev_chunk_offs, void *stream)
+                                    uint64_t dev_chunk_offs, void *stream, const sbz_zigzag *zz)
 {
     int rc;
     ARG_CHECK(ctx->dc, codec_known(codec), "unknown codec %d", codec);
     /* the encoder names its own argument errors */
     ctx->last_was_encode = 1;
     rc = sbz_ectx_encode_device_async(ctx->ec, codec, elem_size, block_bytes, dev_src, nframes,
-                                      frame_bytes, dev_dst, dst_capacity, dev_chunk_offs, stream, 0u);
+                                      frame_bytes, dev_dst, dst_capacity, dev_chunk_offs, stream, 0u,
+                                      zz);
     if (rc == SBZ_OK)
         ctx->pending_encode = 1;
     return rc;
@@ -3966,7 +4058,30 @@ int sbz_bshuf_decode_device(sbz_ctx *ctx, int codec, const sbz_bshuf_geom *geom,
         rc = fail(ctx->dc, SBZ_ERR_ARGS, "geom is NULL");
     else
         rc = bshuf_decode_impl(ctx, codec, geom, 0u, NULL, dev_src, chunks, n, dev_dst, dst_stride,
-                               dst_capacity, dev_err, stream);
+                               dst_capacity, dev_err, stream, NULL);
+    sbz_be_leave(ctx->dc->be);
+    return rc;
+}
+
+int sbz_bshuf_decode_zigzag(sbz_ctx *ctx, int codec, const sbz_bshuf_geom *geom,
+                            uint64_t dev_src, const sbz_chunk *chunks, uint32_t n,
+                            uint64_t center, uint64_t dev_centers, uint64_t dev_dst,
+                            uint64_t dst_stride, uint64_t dst_capacity, uint64_t dev_err,
+                            void *stream)
+{
+    sbz_zigzag zz;
+    int rc;
+    if (!ctx || !ctx->dc)
+        return SBZ_ERR_ARGS;
+    if ((rc = ctx_enter(ctx, stream)) != SBZ_OK)
+        return rc;
+    zz.center = center;
+    zz.table = dev_centers;
+    if (!geom)
+        rc = fail(ctx->dc, SBZ_ERR_ARGS, "geom is NULL");
+    else
+        rc = bshuf_decode_impl(ctx, codec, geom, 0u, NULL, dev_src, chunks, n, dev_dst, dst_stride,
+                               dst_capacity, dev_err, stream, &zz);
     sbz_be_leave(ctx->dc->be);
     return rc;
 }
@@ -3981,7 +4096,7 @@ int sbz_bshuf_decode(sbz_ctx *ctx, int codec, uint32_t elem_size, const void *ho
     if ((rc = ctx_enter(ctx, stream)) != SBZ_OK)
         return rc;
     rc = bshuf_decode_impl(ctx, codec, NULL, elem_size, host_src, dev_src, chunks, n, dev_dst,
-                           dst_stride, dst_capacity, dev_err, stream);
+                           dst_stride, dst_capacity, dev_err, stream, NULL);
     sbz_be_leave(ctx->dc->be);
     return rc;
 }
@@ -4012,7 +4127,26 @@ int sbz_bshuf_encode_device(sbz_ctx *ctx, int codec, uint32_t elem_size,
     if ((rc = ctx_enter(ctx, stream)) != SBZ_OK)
         return rc;
     rc = bshuf_encode_device_impl(ctx, codec, elem_size, block_bytes, dev_src, nframes, frame_bytes,
-                                  dev_dst, dst_capacity, dev_chunk_offs, stream);
+                                  dev_dst, dst_capacity, dev_chunk_offs, stream, NULL);
+    sbz_be_leave(ctx->dc->be);
+    return rc;
+}
+
+int sbz_bshuf_encode_zigzag(sbz_ctx *ctx, int codec, uint32_t elem_size, uint32_t block_bytes,
+                            uint64_t dev_src, uint32_t nframes, uint64_t frame_bytes,
+                            uint64_t center, uint64_t dev_centers, uint64_t dev_dst,
+                            uint64_t dst_capacity, uint64_t dev_chunk_offs, void *stream)
+{
+    sbz_zigzag zz;
+    int rc;
+    if (!ctx || !ctx->dc)
+        return SBZ_ERR_ARGS;
+    if ((rc = ctx_enter(ctx, stream)) != SBZ_OK)
+        return rc;
+    zz.center = center;
+    zz.table = dev_centers;
+    rc = bshuf_encode_device_impl(ctx, codec, elem_size, block_bytes, dev_src, nframes, frame_bytes,
+                                  dev_dst, dst_capacity, dev_chunk_offs, stream, &zz);
     sbz_be_leave(ctx->dc->be);
     return rc;
 }

@@ -1,0 +1,119 @@
+// Centre + zigzag, one step on each element before the bitshuffle transpose (encode) or
+// after it (decode). N = 8 * elemSize bits, unsigned arithmetic modulo 2^N, the same map
+// as neoshuf's and bsszstd v2's:
+//
+//   encode:  d = x - center;  z = (d << 1) ^ (0 - (d >> (N - 1)))
+//   decode:  d = (z >> 1) ^ (0 - (z & 1));  x = d + center
+//
+// The kernels that apply it are variants of the plain ones: XxxZz.slang defines
+// SBZ_ZIGZAG and includes Xxx.slang, so the plain kernels carry nothing of it.
+//
+// Not an entry point: KERNEL_MAP in tools/build_all.py does not list this file.
+#ifndef SBZ_ZIGZAG_SLANGH
+#define SBZ_ZIGZAG_SLANGH
+
+// One entry per bitshuffle block (sbz_block_center in include/slabitz.h).
+struct SbzBlockCenter
+{
+    uint32_t lo;       // center, low word
+    uint32_t hi;       // center, high word (elements of 8 bytes)
+    uint32_t zigzag;   // 0: the block is stored as it is
+    uint32_t reserved;
+};
+
+uint32_t zz_encode32(uint32_t v, uint32_t elemSize, SbzBlockCenter c)
+{
+    const uint32_t bits = 8u * elemSize; // 8, 16 or 32
+    const uint32_t mask = 0xffffffffu >> (32u - bits);
+    const uint32_t d = (v - c.lo) & mask;
+    const uint32_t z = ((d << 1u) ^ (0u - (d >> (bits - 1u)))) & mask;
+    return c.zigzag != 0u ? z : v;
+}
+
+uint32_t zz_decode32(uint32_t z, uint32_t elemSize, SbzBlockCenter c)
+{
+    const uint32_t mask = 0xffffffffu >> (32u - 8u * elemSize);
+    const uint32_t x = (((z >> 1u) ^ (0u - (z & 1u))) + c.lo) & mask;
+    return c.zigzag != 0u ? x : z;
+}
+
+// 8-byte elements as two words, with the borrow or carry between them.
+uint2 zz_encode64(uint2 v, SbzBlockCenter c)
+{
+    if (c.zigzag == 0u)
+        return v;
+    const uint32_t lo = v.x - c.lo;
+    const uint32_t hi = v.y - c.hi - (v.x < c.lo ? 1u : 0u);
+    const uint32_t s = 0u - (hi >> 31u);
+    return uint2((lo << 1u) ^ s, ((hi << 1u) | (lo >> 31u)) ^ s);
+}
+
+uint2 zz_decode64(uint2 z, SbzBlockCenter c)
+{
+    if (c.zigzag == 0u)
+        return z;
+    const uint32_t s = 0u - (z.x & 1u);
+    const uint32_t dlo = ((z.x >> 1u) | (z.y << 31u)) ^ s;
+    const uint32_t dhi = (z.y >> 1u) ^ s;
+    const uint32_t lo = dlo + c.lo;
+    return uint2(lo, dhi + c.hi + (lo < dlo ? 1u : 0u));
+}
+
+// Any element size (1, 2, 4 or 8): .y is 0 below 8 bytes.
+uint2 zz_encode(uint2 v, uint32_t elemSize, SbzBlockCenter c)
+{
+    if (elemSize == 8u)
+        return zz_encode64(v, c);
+    return uint2(zz_encode32(v.x, elemSize, c), 0u);
+}
+
+uint2 zz_decode(uint2 v, uint32_t elemSize, SbzBlockCenter c)
+{
+    if (elemSize == 8u)
+        return zz_decode64(v, c);
+    return uint2(zz_decode32(v.x, elemSize, c), 0u);
+}
+
+// A word of packed elements of 1, 2 or 4 bytes.
+uint32_t zz_encode_word(uint32_t w, uint32_t elemSize, SbzBlockCenter c)
+{
+    if (elemSize == 4u)
+        return zz_encode32(w, 4u, c);
+    if (elemSize == 2u)
+        return zz_encode32(w & 0xffffu, 2u, c) | (zz_encode32(w >> 16u, 2u, c) << 16u);
+    return zz_encode32(w & 0xffu, 1u, c) | (zz_encode32((w >> 8u) & 0xffu, 1u, c) << 8u) |
+           (zz_encode32((w >> 16u) & 0xffu, 1u, c) << 16u) | (zz_encode32(w >> 24u, 1u, c) << 24u);
+}
+
+// The entry of the block whose output starts at byte outOff: chunks lie `stride` bytes
+// apart, each of perChunk blocks of blockBytes. A table of one entry serves every block.
+SbzBlockCenter zz_center_at(StructuredBuffer<SbzBlockCenter> table, uint32_t count,
+                            uint32_t outOff, uint32_t stride, uint32_t blockBytes,
+                            uint32_t perChunk)
+{
+    const uint32_t i = (outOff / stride) * perChunk + (outOff % stride) / blockBytes;
+    return table[i < count ? i : count - 1u];
+}
+
+// Little-endian elements in byte buffers.
+uint2 zz_load(StructuredBuffer<uint8_t> buf, uint32_t at, uint32_t elemSize)
+{
+    uint2 v = uint2(0u, 0u);
+    for (uint32_t k = 0u; k < elemSize; ++k)
+    {
+        const uint32_t b = uint32_t(buf[at + k]) << (8u * (k & 3u));
+        if (k < 4u)
+            v.x |= b;
+        else
+            v.y |= b;
+    }
+    return v;
+}
+
+void zz_store(RWStructuredBuffer<uint8_t> buf, uint32_t at, uint32_t elemSize, uint2 v)
+{
+    for (uint32_t k = 0u; k < elemSize; ++k)
+        buf[at + k] = uint8_t((k < 4u ? v.x : v.y) >> (8u * (k & 3u)));
+}
+
+#endif // SBZ_ZIGZAG_SLANGH

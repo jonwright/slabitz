@@ -305,7 +305,7 @@ static int enc(sbz_ectx *ec, int codec, uint32_t elem, uint32_t block, uint64_t 
                uint64_t frame_bytes, uint64_t dst, uint64_t cap, uint64_t offs, void *stream)
 {
     return sbz_ectx_encode_device_async(ec, codec, elem, block, src, nframes, frame_bytes, dst, cap,
-                                        offs, stream, 0u);
+                                        offs, stream, 0u, NULL);
 }
 
 /* A queued encode must not wait for the ones before it: with a GPU that never

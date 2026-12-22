@@ -24,6 +24,17 @@
 
 #define BU_WARPS 8u
 
+// The zigzag variants (kernels/lib/zigzag.slangh) map each element back after the
+// transpose; without SBZ_ZIGZAG these are empty.
+#ifdef SBZ_ZIGZAG
+#include "zigzag.slangh"
+#define BU_ZZ_PARAM , SbzBlockCenter center
+#define BU_ZZ_ARG , center
+#else
+#define BU_ZZ_PARAM
+#define BU_ZZ_ARG
+#endif
+
 // One step of the 32x32 bit transpose (LSB first), J = 16, 8, 4, 2, 1. The shift and
 // the mask M are compile-time per step, so every index below is a constant after
 // unrolling and the array stays in registers.
@@ -123,11 +134,11 @@ void bu_unshuffle_group<S : IPlaneSource>(S planes, uint32_t wpByte, uint32_t g,
                                           uint32_t blockElems, uint32_t elemSize, uint32_t oByte,
                                           RWStructuredBuffer<uint8_t> out8,
                                           RWStructuredBuffer<uint32_t> out32,
-                                          RWStructuredBuffer<uint4> out16)
+                                          RWStructuredBuffer<uint4> out16 BU_ZZ_PARAM)
 {
     uint32_t a[32];
     bu_load_group(planes, wpByte, g, blockElems, elemSize, a);
-    bu_store_group(a, elemSize, oByte, out8, out32, out16);
+    bu_store_group(a, elemSize, oByte, out8, out32, out16 BU_ZZ_ARG);
 }
 
 // The two halves of bu_unshuffle_group, for a caller that overlaps the loads of the
@@ -152,10 +163,15 @@ void bu_load_group<S : IPlaneSource>(S planes, uint32_t wpByte, uint32_t g,
 void bu_store_group(uint32_t a[32], uint32_t elemSize, uint32_t oByte,
                     RWStructuredBuffer<uint8_t> out8,
                     RWStructuredBuffer<uint32_t> out32,
-                    RWStructuredBuffer<uint4> out16)
+                    RWStructuredBuffer<uint4> out16 BU_ZZ_PARAM)
 {
     const uint32_t nWords = 8u * elemSize;
     bu_transpose32(a);
+#ifdef SBZ_ZIGZAG
+    [unroll]
+    for (int m = 0; m < 32; ++m)
+        a[m] = zz_decode32(a[m], elemSize, center);
+#endif
 
     // packed words: r[k] holds bytes 4k..4k+3 of the lane's 32*elemSize output bytes
     uint32_t r[32];

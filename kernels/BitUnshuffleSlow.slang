@@ -20,12 +20,20 @@
 #include "slang_compat.h"
 
 #include "zstdgpu_shaders.h"
+#ifdef SBZ_ZIGZAG
+#include "lib/zigzag.slangh"
+#endif
 
 [shader("compute")]
 [numthreads(256, 1, 1)]
 void main(StructuredBuffer<uint8_t> inUnCompressedFramesData,
           RWStructuredBuffer<uint8_t> inoutBshufOutput,
           StructuredBuffer<uint2> inBlockTable,
+#ifdef SBZ_ZIGZAG
+          StructuredBuffer<SbzBlockCenter> inBlockCenters,
+          uint32_t centerCount, uint32_t centerStride, uint32_t centerBlockBytes,
+          uint32_t centerPerChunk,
+#endif
           uint32_t elemSize, uint32_t blockElems, uint32_t fullBlocks, uint32_t tgOffset,
           uint2 groupId2 : SV_GroupID, uint32_t t : SV_GroupThreadID)
 {
@@ -48,6 +56,9 @@ void main(StructuredBuffer<uint8_t> inUnCompressedFramesData,
     const uint64_t plane = blockElems / 8u;
     const uint32_t shift = uint32_t(i % 8u);
     const uint64_t p = inByteOffset + i / 8u;
+#ifdef SBZ_ZIGZAG
+    uint2 elem = uint2(0u, 0u);
+#endif
     for (uint32_t m = 0; m < elemSize; ++m)
     {
         uint32_t v = 0;
@@ -58,6 +69,19 @@ void main(StructuredBuffer<uint8_t> inUnCompressedFramesData,
                 1u;
             v |= bit << tt;
         }
+#ifdef SBZ_ZIGZAG
+        if (m < 4u)
+            elem.x |= v << (8u * m);
+        else
+            elem.y |= v << (8u * (m - 4u));
+#else
         inoutBshufOutput[outByteOffset + i * elemSize + m] = uint8_t(v);
+#endif
     }
+#ifdef SBZ_ZIGZAG
+    const SbzBlockCenter center = zz_center_at(inBlockCenters, centerCount, uint32_t(outByteOffset),
+                                               centerStride, centerBlockBytes, centerPerChunk);
+    zz_store(inoutBshufOutput, uint32_t(outByteOffset + i * elemSize), elemSize,
+             zz_decode(elem, elemSize, center));
+#endif
 }

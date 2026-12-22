@@ -274,7 +274,7 @@ def wide_encode(gpu, codec, elem, block, a):
     ps, src = gpu.put(a.tobytes(), 0, 0)
     pd, po = cu.alloc(cap), cu.alloc(8 * (nf + 1))
     rc = lib.sbz_ectx_encode_device_async(ec, codec, elem, block, src, nf, fb, pd, cap, po, None,
-                                          sbzlib.ENC_WIDE)
+                                          sbzlib.ENC_WIDE, None)
     assert rc == OK and lib.sbz_ectx_wait_encode(ec) == OK, lib.sbz_ectx_error(ec)
     end = int(np.frombuffer(cu.dtoh(po, 8 * (nf + 1)), np.uint64)[-1])
     out = cu.dtoh(pd, end)

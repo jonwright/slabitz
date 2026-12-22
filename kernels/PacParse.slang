@@ -20,7 +20,10 @@ void main(StructuredBuffer<uint8_t> inTransposed,
           RWStructuredBuffer<SbzEncBlockMeta> inoutMeta,
           RWStructuredBuffer<SbzEncSeq> outSeqs,
           RWStructuredBuffer<SbzEncSubMeta> outSubMeta,
-          uint32_t elemSize, uint32_t codec, uint32_t seqStride, uint32_t maxSubs,
+#ifndef SBZ_PLANES_PER_BLOCK
+          uint32_t elemSize,
+#endif
+          uint32_t codec, uint32_t seqStride, uint32_t maxSubs,
           uint32_t numBlocks, uint32_t tgOffset,
           uint2 groupId2 : SV_GroupID, uint32_t t : SV_GroupThreadID)
 {
@@ -42,7 +45,11 @@ void main(StructuredBuffer<uint8_t> inTransposed,
     }
 
     const uint32_t zeroFrom = meta.zeroFrom;
+#ifdef SBZ_PLANES_PER_BLOCK
+    const uint32_t plane = blockBytes / (8u * ((meta.flags >> 16u) & 0xffu));
+#else
     const uint32_t plane = blockBytes / (8u * elemSize);
+#endif
     const uint32_t piece = (plane < SBZ_ZSTD_BLOCKSIZE_MAX) ? plane : SBZ_ZSTD_BLOCKSIZE_MAX;
     const uint32_t numPieces = (blockBytes + piece - 1u) / piece;
     const bool usePlane = !(codec == SBZ_ENC_CODEC_LZ4 && plane > 65535u);

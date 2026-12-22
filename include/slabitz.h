@@ -271,6 +271,56 @@ SBZ_API int sbz_bshuf_encode_device(sbz_ctx *ctx, int codec,
                                     uint64_t dev_dst, uint64_t dst_capacity,
                                     uint64_t dev_chunk_offs, void *stream);
 
+/* ---- experimental: centre + zigzag ----
+ *
+ * A step before the bitshuffle transpose, for data that lies on both sides of some
+ * value, such as a detector's pedestal: each element x becomes its distance from a
+ * centre, written so that small distances of either sign have zero upper bits. With N
+ * bits per element, unsigned and modulo 2^N:
+ *     encode: d = x - center;  z = (d << 1) ^ (0 - (d >> (N-1)))
+ *     decode: d = (z >> 1) ^ (0 - (z & 1));  x = d + center
+ * It is lossless for every x and centre; for signed elements give the centre's bit
+ * pattern. Data near 0 gains nothing from it (use the plain calls).
+ *
+ * THE CHUNKS DO NOT SAY THAT THEY WERE MADE THIS WAY. Every other reader of filter
+ * 32008, and sbz_bshuf_decode_device, decodes them without an error to wrong values.
+ * Keep the centres and the fact with the data, and do not write such chunks to an HDF5
+ * dataset with filter 32008 that others will read. No file format for them exists yet;
+ * these two calls may change until one does. */
+
+/* One entry per bitshuffle block. */
+typedef struct sbz_block_center {
+    uint64_t center;   /* the low elem_size bytes are used */
+    uint32_t zigzag;   /* 1: map the block's elements; 0: store them as they are */
+    uint32_t reserved; /* 0 */
+} sbz_block_center;
+
+/* sbz_bshuf_encode_device, with the step above. dev_centers == 0: `center` (below
+ * 2^N) for every block. Otherwise the device address, aligned to 8 bytes, of
+ * nframes * B entries, with B = ceil(frame_bytes / block_bytes) blocks per frame: entry
+ * f * B + k is for the elements of frame f from byte k * block_bytes on, and `center` is
+ * ignored. The table is read when the encode runs, like dev_src. */
+SBZ_API int sbz_bshuf_encode_zigzag(sbz_ctx *ctx, int codec,
+                                    uint32_t elem_size, uint32_t block_bytes,
+                                    uint64_t dev_src, uint32_t nframes,
+                                    uint64_t frame_bytes,
+                                    uint64_t center, uint64_t dev_centers,
+                                    uint64_t dev_dst, uint64_t dst_capacity,
+                                    uint64_t dev_chunk_offs, void *stream);
+
+/* sbz_bshuf_decode_device for those chunks, with the same centres: `center`, or
+ * dev_centers with n * ceil(geom->chunkBytes / geom->blockBytes) entries, kept
+ * unchanged until sbz_ctx_wait returns, like dev_src. geom gives the block size for
+ * every codec, and a chunk that says another one is SBZ_ERR_CORRUPT. */
+SBZ_API int sbz_bshuf_decode_zigzag(sbz_ctx *ctx, int codec,
+                                    const sbz_bshuf_geom *geom,
+                                    uint64_t dev_src,
+                                    const sbz_chunk *chunks, uint32_t n,
+                                    uint64_t center, uint64_t dev_centers,
+                                    uint64_t dev_dst, uint64_t dst_stride,
+                                    uint64_t dst_capacity, uint64_t dev_err,
+                                    void *stream);
+
 #ifdef __cplusplus
 }
 #endif

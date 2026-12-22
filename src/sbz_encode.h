@@ -54,13 +54,25 @@ SBZ_INTERNAL const char *sbz_ectx_error(const sbz_ectx *ec);
  * element, without the shortcut for data whose upper bytes are zero. Same output. */
 #define SBZ_ENC_WIDE 1u
 
+/* The centre + zigzag step of an encode (NULL: none): one entry per block at `table`, or,
+ * if that is 0, `center` for every block. */
+typedef struct sbz_zigzag {
+    uint64_t center;
+    uint64_t table;
+} sbz_zigzag;
+
 /* sbz_bshuf_encode_device: queue one encode (codec: SBZ_CODEC_*, flags: SBZ_ENC_*). */
 SBZ_INTERNAL int sbz_ectx_encode_device_async(sbz_ectx *ec, int codec, uint32_t elem_size,
                                               uint32_t block_bytes, uint64_t dev_src,
                                               uint32_t nframes, uint64_t frame_bytes,
                                               uint64_t dev_dst, uint64_t dst_capacity,
                                               uint64_t dev_chunk_offs, void *stream,
-                                              uint32_t flags);
+                                              uint32_t flags, const sbz_zigzag *zz);
+/* SBZ_ERR_ARGS for a misaligned table, or a center of more than elem_size bytes */
+SBZ_INTERNAL int sbz_zigzag_check(const sbz_zigzag *zz, uint32_t elem_size);
+/* Queue the one-entry table {center, zigzag on} at `at`. */
+SBZ_INTERNAL int sbz_fill_center(sbz_backend *be, sbz_devptr at, uint64_t center);
+
 /* bitshuffle's bshuf_default_block_size, in bytes: the block size when the filter
  * parameters or the caller say 0. */
 SBZ_INTERNAL uint32_t sbz_default_block_bytes(uint32_t elem_size);

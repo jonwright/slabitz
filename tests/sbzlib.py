@@ -159,6 +159,11 @@ def load(path=None):
     _fn(lib, "sbz_bshuf_encode_bound").argtypes = [_U32, _U32, _U32, _U64]
     _fn(lib, "sbz_bshuf_encode_device").argtypes = [
         _P, _I32, _U32, _U32, _U64, _U32, _U64, _U64, _U64, _U64, _P]
+    _fn(lib, "sbz_bshuf_encode_zigzag").argtypes = [
+        _P, _I32, _U32, _U32, _U64, _U32, _U64, _U64, _U64, _U64, _U64, _U64, _P]
+    _fn(lib, "sbz_bshuf_decode_zigzag").argtypes = [
+        _P, _I32, ct.POINTER(Geom), _U64, ct.POINTER(Chunk), _U32, _U64, _U64,
+        _U64, _U64, _U64, _U64, _P]
     _fn(lib, "sbz_bshuf_encode_scratch_bytes").restype = _U64
     _fn(lib, "sbz_bshuf_encode_scratch_bytes").argtypes = [_U32, _U32, _U32, _U64, _I32]
 
@@ -205,7 +210,7 @@ def load(path=None):
     _fn(lib, "sbz_ectx_transpose_and_parse_device").argtypes = [_P, _U64, _U32, _U64,
                                                         _U32, _U32, _I32, _I32]
     _fn(lib, "sbz_ectx_encode_device_async").argtypes = [
-        _P, _I32, _U32, _U32, _U64, _U32, _U64, _U64, _U64, _U64, _P, _U32]
+        _P, _I32, _U32, _U32, _U64, _U32, _U64, _U64, _U64, _U64, _P, _U32, _P]
     _fn(lib, "sbz_ectx_wait_encode").argtypes = [_P]
     _fn(lib, "sbz_ectx_read_buffer").argtypes = [_P, ct.c_char_p, _P, ct.POINTER(_SZ)]
     _fn(lib, "sbz_ectx_block_count").restype = _U32
