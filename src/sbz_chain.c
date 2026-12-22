@@ -182,7 +182,9 @@ static const int32_t kFseProbsDefault[DS_FSE_DEFAULT_PROB_COUNT_LLEN + DS_FSE_DE
     /* one call's minimum dev_err entry, written by FinalizeStatus */               \
     X(CallStatus, 4, 0)                                                            \
     /* zigzag calls: one entry (sbz_block_center), or the caller's table */         \
-    X(BlockCenters, 16, 0)
+    X(BlockCenters, 16, 0)                                                         \
+    /* sparse calls: the SparseExpand jobs (sbz_expand_job) */                      \
+    X(ExpandJobs, 32, 0)
 
 enum {
 #define X(name, esz, raw) B_##name,
@@ -219,7 +221,8 @@ typedef enum sbz_call_kind {
     CALL_BSHUF_ZSTD_DEV = 5, /* bitshuffle-zstd, device input */
     CALL_ZSTD_OUT = 6,       /* sbz_zstd_decode: zstd frames into the caller's buffer */
     CALL_BSHUF_LZ4 = 7,      /* bitshuffle-LZ4, host input */
-    CALL_BSHUF_RAW = 8       /* bitshuffle, not compressed: host or device input */
+    CALL_BSHUF_RAW = 8,      /* bitshuffle, not compressed: host or device input */
+    CALL_SPARSE = 9          /* sbz_sparse_decode_device: blocks from a table, device input */
 } sbz_call_kind;
 
 typedef struct sbz_call_rec {
@@ -228,6 +231,7 @@ typedef struct sbz_call_rec {
     sbz_devptr dev;                    /* device input (0: the library uploads src) */
     size_t size;
     sbz_frame_span *spans;             /* owned copy (NULL for back-to-back plain zstd) */
+    sbz_sparse_block *blocks;          /* CALL_SPARSE: owned copy, instead of spans */
     uint32_t n, elem;
     sbz_bshuf_geom geom;
     sbz_devptr dst, err;
@@ -498,7 +502,7 @@ static uint32_t zz_per_chunk(const sbz_dctx *dc)
 
 static uint32_t zz_count(const sbz_dctx *dc)
 {
-    return dc->zz->zz.table ? dc->zz->n * zz_per_chunk(dc) : 1u;
+    return (dc->zz->zz.table || dc->zz->kind == CALL_SPARSE) ? dc->zz->n * zz_per_chunk(dc) : 1u;
 }
 
 static uint32_t zz_stride(const sbz_dctx *dc)
@@ -2212,6 +2216,67 @@ decode:
     dc->lz4_unfused_blocks = nu;
     return rc;
 }
+
+/* Host arrays for nf zstd frames. */
+static int frames_reserve(sbz_dctx *dc, uint32_t nf)
+{
+    if (nf > dc->frames_cap) {
+        sbz_OffsetAndSize *f = (sbz_OffsetAndSize *)realloc(dc->frames, nf * sizeof(*f));
+        sbz_FrameInfo *fi = (sbz_FrameInfo *)realloc(dc->frame_infos, nf * sizeof(*fi));
+        uint32_t *st = (uint32_t *)realloc(dc->frame_status, nf * sizeof(*st));
+        if (f)
+            dc->frames = f;
+        if (fi)
+            dc->frame_infos = fi;
+        if (st)
+            dc->frame_status = st;
+        if (!f || !fi || !st)
+            return fail(dc, SBZ_ERR_NOMEM, "host frame arrays");
+        dc->frames_cap = nf;
+    }
+    return SBZ_OK;
+}
+
+/* The zstd stages of a call whose frames the host did not walk: FramesRefs is on the
+ * device, frame_infos has the size each frame must decode to (`decoded` in all), and at
+ * most zstd_blocks zstd blocks are expected (more: found on the device, decoded again
+ * at the wait). */
+static int run_unwalked_stages(sbz_dctx *dc, size_t srcSize, uint64_t zstd_blocks, uint64_t decoded)
+{
+    call_mode(dc);
+    if (!dc->exact) {
+        uint64_t est_cap = zstd_blocks + zstd_blocks / 4u + 16u;
+        const uint64_t src_bound = (uint64_t)(srcSize / 3u) + 16u;
+        uint32_t init_lit, init_seq;
+        default_lit_seq(srcSize, decoded, &init_lit, &init_seq);
+        if (est_cap > src_bound)
+            est_cap = src_bound;
+        if (est_cap < 1u)
+            est_cap = 1u;
+        if (est_cap > 0xFFFFFFFFu / 4u)
+            est_cap = 0xFFFFFFFFu / 4u;
+        dc->cur_raw_cap = dc->raw_cap > (uint32_t)est_cap ? dc->raw_cap : (uint32_t)est_cap;
+        dc->cur_rle_cap = dc->rle_cap > (uint32_t)est_cap ? dc->rle_cap : (uint32_t)est_cap;
+        dc->cur_cmp_cap = dc->cmp_cap > (uint32_t)est_cap ? dc->cmp_cap : (uint32_t)est_cap;
+        dc->cur_all_cap = dc->all_cap > (uint32_t)est_cap ? dc->all_cap : (uint32_t)est_cap;
+        dc->cur_lit_cap = dc->lit_cap > init_lit ? dc->lit_cap : init_lit;
+        dc->cur_seq_cap = dc->seq_cap > init_seq ? dc->seq_cap : init_seq;
+        {
+            const int ov = force_overflow(dc);
+            if (ov == 1) {
+                dc->cur_raw_cap = dc->cur_rle_cap = dc->cur_cmp_cap = dc->cur_all_cap = 1u;
+                dc->cur_lit_cap = dc->cur_seq_cap = 1u;
+            } else if (ov == 2) {
+                dc->cur_lit_cap = dc->cur_seq_cap = 1u;
+            }
+        }
+    }
+    TRY(stage0(dc));
+    TRY(stage1(dc));
+    TRY(stage2(dc));
+    return SBZ_OK;
+}
+
 /* zstd: each block is one zstd frame, decoded by the stage-0/1/2 chain
  * (decompress_frames_internal), which also sizes UnCompressedFramesData.
  * Both produce the same layout (decoded bit-transposed blocks, back to back in
@@ -2232,17 +2297,7 @@ static int bshuf_decode_zstd_device(sbz_dctx *dc, size_t srcSize,
         return fail(dc, SBZ_ERR_LIMIT, "call output %llu bytes or %llu frames exceeds limit",
                     (unsigned long long)decoded, (unsigned long long)nframesTot);
     nf = (uint32_t)nframesTot;
-    if (nf > dc->frames_cap) {
-        sbz_OffsetAndSize *f = (sbz_OffsetAndSize *)realloc(dc->frames, (nf ? nf : 1u) * sizeof(*f));
-        sbz_FrameInfo *fi_arr = (sbz_FrameInfo *)realloc(dc->frame_infos, (nf ? nf : 1u) * sizeof(*fi_arr));
-        uint32_t *st = (uint32_t *)realloc(dc->frame_status, (nf ? nf : 1u) * sizeof(*st));
-        if (f) dc->frames = f;
-        if (fi_arr) dc->frame_infos = fi_arr;
-        if (st) dc->frame_status = st;
-        if (!f || !fi_arr || !st)
-            return fail(dc, SBZ_ERR_NOMEM, "host frame arrays");
-        dc->frames_cap = nf;
-    }
+    TRY(frames_reserve(dc, nf));
     fi = 0;
     for (c = 0; c < nchunks; ++c) {
         for (k = 0; k < nblk; ++k) {
@@ -2294,40 +2349,10 @@ static int bshuf_decode_zstd_device(sbz_dctx *dc, size_t srcSize,
     if (nf == 0)
         return SBZ_OK;
 
-    call_mode(dc);
-    if (!dc->exact) {
-        const uint32_t blocks_per_frame = (uint32_t)((c0->blockBytes + 131071ull) / 131072ull);
-        uint64_t est = (uint64_t)nf * (blocks_per_frame ? blocks_per_frame : 1u);
-        uint64_t est_cap = est + est / 4u + 16u;
-        const uint64_t src_bound = (uint64_t)(srcSize / 3u) + 16u;
-        uint32_t init_lit, init_seq;
-        default_lit_seq(srcSize, decoded, &init_lit, &init_seq);
-        if (est_cap > src_bound)
-            est_cap = src_bound;
-        if (est_cap < 1u)
-            est_cap = 1u;
-        if (est_cap > 0xFFFFFFFFu / 4u)
-            est_cap = 0xFFFFFFFFu / 4u;
-        dc->cur_raw_cap = dc->raw_cap > (uint32_t)est_cap ? dc->raw_cap : (uint32_t)est_cap;
-        dc->cur_rle_cap = dc->rle_cap > (uint32_t)est_cap ? dc->rle_cap : (uint32_t)est_cap;
-        dc->cur_cmp_cap = dc->cmp_cap > (uint32_t)est_cap ? dc->cmp_cap : (uint32_t)est_cap;
-        dc->cur_all_cap = dc->all_cap > (uint32_t)est_cap ? dc->all_cap : (uint32_t)est_cap;
-        dc->cur_lit_cap = dc->lit_cap > init_lit ? dc->lit_cap : init_lit;
-        dc->cur_seq_cap = dc->seq_cap > init_seq ? dc->seq_cap : init_seq;
-        {
-            const int ov = force_overflow(dc);
-            if (ov == 1) {
-                dc->cur_raw_cap = dc->cur_rle_cap = dc->cur_cmp_cap = dc->cur_all_cap = 1u;
-                dc->cur_lit_cap = dc->cur_seq_cap = 1u;
-            } else if (ov == 2) {
-                dc->cur_lit_cap = dc->cur_seq_cap = 1u;
-            }
-        }
+    {
+        const uint64_t per_frame = (c0->blockBytes + 131071ull) / 131072ull;
+        return run_unwalked_stages(dc, srcSize, nf * (per_frame ? per_frame : 1u), decoded);
     }
-    TRY(stage0(dc));
-    TRY(stage1(dc));
-    TRY(stage2(dc));
-    return SBZ_OK;
 }
 
 static int bshuf_decode_zstd(sbz_dctx *dc, const void *src, size_t srcSize,
@@ -3277,7 +3302,9 @@ static int recs_reserve(sbz_dctx *dc)
 static void rec_free(sbz_call_rec *r)
 {
     free(r->spans);
+    free(r->blocks);
     r->spans = NULL;
+    r->blocks = NULL;
 }
 
 /* Bitshuffle chunks with no compression (filter 32008, cd_values[4] = 0): no header
@@ -3367,12 +3394,197 @@ static int bshuf_raw(sbz_dctx *dc, const sbz_call_rec *r)
     return rc;
 }
 
+/* ---- blocks from a table (sbz_sparse_decode_device) ---- */
+
+/* SparseExpand adds up 256 event gaps, each at most a block, in 32 bits */
+#define SBZ_SPARSE_MAX_ELEMS (1u << 23)
+
+/* struct SbzExpandJob in kernels/SparseExpand.slang */
+typedef struct sbz_expand_job {
+    uint32_t src, dst, elems, events, bg_lo, bg_hi, mode, chunk;
+} sbz_expand_job;
+
+/* The blocks whose bytes are in one buffer: the input, or the decoded zstd frames. */
+typedef struct sparse_part {
+    sbz_unsh_set set;
+    sbz_expand_job *jobs;
+    uint32_t njobs;
+} sparse_part;
+
+/* Bytes of a block before zstd. */
+static uint64_t sparse_stored_bytes(const sbz_sparse_block *b, uint32_t elem)
+{
+    if (b->mode & SBZ_BLOCK_SPARSE)
+        return (uint64_t)b->events * ((b->elems <= 65536u ? 2u : 4u) + elem);
+    return (uint64_t)b->elems * elem;
+}
+
+static int sparse_add(sbz_dctx *dc, sparse_part *p, const sbz_sparse_block *b, uint32_t elem,
+                      uint32_t src, uint32_t dst, uint32_t chunk)
+{
+    sbz_expand_job *j;
+    uint32_t done = 0; /* elements the unshuffle kernels write */
+    if ((b->mode & (SBZ_BLOCK_SPARSE | SBZ_BLOCK_BITSHUFFLE)) == SBZ_BLOCK_BITSHUFFLE) {
+        done = b->elems & ~7u;
+        if (done)
+            TRY(bshuf_bucket_add(dc, &p->set, elem, done, src, dst));
+        if (done == b->elems)
+            return SBZ_OK;
+    }
+    j = &p->jobs[p->njobs++];
+    j->src = src + done * elem;
+    j->dst = dst + done * elem;
+    j->elems = b->elems - done;
+    j->events = b->events;
+    j->bg_lo = (uint32_t)b->background;
+    j->bg_hi = (uint32_t)(b->background >> 32u);
+    j->mode = b->mode;
+    j->chunk = chunk;
+    return SBZ_OK;
+}
+
+static int sparse_part_launch(sbz_dctx *dc, const sparse_part *p, uint32_t elem, int in)
+{
+    const sbz_bind b[] = { { "inUnCompressedFramesData", in },
+                           { "inExpandJobs", B_ExpandJobs },
+                           { "inoutBshufOutput", B_BshufOutput },
+                           { "inoutBshufOutput32", B_BshufOutput },
+                           { "inoutStatus", B_GzLz4Status } };
+    const sbz_scalar s[] = { { "elemSize", elem }, { "jobCount", p->njobs }, { "tgOffset", 0u } };
+    TRY(bshuf_unshuffle_launch(dc, &p->set, in));
+    if (p->njobs == 0)
+        return SBZ_OK;
+    /* behind the launch that read an earlier table; B_ExpandJobs has the size already */
+    BE_TRY(upload_staged(dc, dc->buf[B_ExpandJobs].ptr, p->jobs, (size_t)p->njobs * sizeof(*p->jobs)),
+           "upload the sparse blocks");
+    return launch(dc, SBZK_SparseExpand, p->njobs, b, NB(b), s, NB(s));
+}
+
+/* Host tables of one sparse call. */
+typedef struct sparse_tables {
+    sparse_part in, dec;
+    uint32_t *ranges;          /* {first zstd frame, count} per chunk */
+    sbz_block_center *centers; /* per block, for the dense ones */
+} sparse_tables;
+
+static int sparse_run(sbz_dctx *dc, const sbz_call_rec *r, sparse_tables *t)
+{
+    const uint32_t elem = r->elem, per = (uint32_t)((r->geom.chunkBytes + r->geom.blockBytes - 1u) /
+                                                    r->geom.blockBytes);
+    const uint64_t step = r->stride ? r->stride : r->geom.chunkBytes;
+    const uint64_t need = (r->n - 1u) * step + r->geom.chunkBytes;
+    const uint32_t nblocks = r->n * per; /* checked by the caller */
+    uint64_t decoded = 0, zblocks = 0;
+    uint32_t i, k, nf = 0, njobs;
+    int zigzag = 0;
+
+    for (i = 0; i < nblocks; ++i)
+        nf += (r->blocks[i].mode & SBZ_BLOCK_ZSTD) ? 1u : 0u;
+    TRY(frames_reserve(dc, nf));
+    stage_reserve(dc, (size_t)nblocks * (sizeof(sbz_unsh_ref) + sizeof(sbz_expand_job) + 16u + 16u +
+                                         sizeof(sbz_block_center)) +
+                          (size_t)r->n * 8u + 512u + 64u * 16u);
+    if (dc->bounce_dst)
+        TRY(bounce_in(dc, B_BshufOutput, need));
+    else
+        TRY(buf_size(dc, B_BshufOutput, need));
+
+    for (i = 0, nf = 0; i < r->n; ++i) {
+        t->ranges[2u * i] = nf;
+        for (k = 0; k < per; ++k) {
+            const sbz_sparse_block *b = &r->blocks[i * per + k];
+            const uint32_t dst = (uint32_t)(i * step + (uint64_t)k * r->geom.blockBytes);
+            const uint64_t stored = sparse_stored_bytes(b, elem);
+            const int dense_zz = (b->mode & (SBZ_BLOCK_SPARSE | SBZ_BLOCK_ZIGZAG)) == SBZ_BLOCK_ZIGZAG;
+            t->centers[i * per + k].center = b->background;
+            t->centers[i * per + k].zigzag = dense_zz ? 1u : 0u;
+            zigzag |= dense_zz;
+            if (b->mode & SBZ_BLOCK_ZSTD) {
+                dc->frames[nf].offs = (uint32_t)b->offs;
+                dc->frames[nf].size = b->bytes;
+                dc->frame_infos[nf].uncompSize = stored;
+                dc->frame_infos[nf].noContentSize = 0;
+                ++nf;
+                TRY(sparse_add(dc, &t->dec, b, elem, (uint32_t)decoded, dst, i));
+                decoded += stored;
+                zblocks += (stored + 131071u) / 131072u;
+            } else {
+                TRY(sparse_add(dc, &t->in, b, elem, (uint32_t)b->offs, dst, i));
+            }
+        }
+        t->ranges[2u * i + 1u] = nf - t->ranges[2u * i];
+    }
+    if (decoded > SBZ_MAX_CALL_OUTPUT)
+        return fail(dc, SBZ_ERR_LIMIT, "%llu bytes of zstd output exceed 1 GiB (%u); split the request",
+                    (unsigned long long)decoded, SBZ_MAX_CALL_OUTPUT);
+
+    if (!dc->ext_cd) /* nothing but blocks of the background: the kernels still need a buffer */
+        TRY(buf_size(dc, B_CompressedData, 1));
+    TRY(buf_size(dc, B_GzLz4Status, r->n));
+    TRY(buf_fill(dc, B_GzLz4Status, 0));
+    TRY(buf_size(dc, B_ChunkRanges, r->n));
+    BE_TRY(upload_staged(dc, dc->buf[B_ChunkRanges].ptr, t->ranges, (size_t)r->n * 8u),
+           "upload chunk ranges");
+    if (zigzag) {
+        dc->zz = r;
+        TRY(buf_size(dc, B_BlockCenters, nblocks));
+        BE_TRY(upload_staged(dc, dc->buf[B_BlockCenters].ptr, t->centers,
+                             (size_t)nblocks * sizeof(*t->centers)), "upload the centers");
+    }
+    njobs = t->in.njobs > t->dec.njobs ? t->in.njobs : t->dec.njobs;
+    if (njobs) /* once: growing it would free what a queued launch reads */
+        TRY(buf_size(dc, B_ExpandJobs, njobs));
+    /* one unshuffle table for both parts, for the same reason */
+    TRY(buf_size(dc, B_GzUnshuffleRef, nblocks));
+    TRY(sparse_part_launch(dc, &t->in, elem, B_CompressedData));
+    if (nf) {
+        dc->frame_count = nf;
+        dc->src_bytes_padded = (uint32_t)((r->size + 3u) & ~(size_t)3u);
+        TRY(buf_size(dc, B_FramesRefs, nf));
+        BE_TRY(upload_staged(dc, dc->buf[B_FramesRefs].ptr, dc->frames,
+                             (size_t)nf * sizeof(*dc->frames)), "upload the frame list");
+        TRY(run_unwalked_stages(dc, r->size, zblocks, decoded));
+        TRY(sparse_part_launch(dc, &t->dec, elem, B_UnCompressedFramesData));
+    }
+    for (i = 0; dc->bounce_dst && i < r->n; ++i)
+        BE_TRY(dc->be->ops->copy(dc->be, dc->bounce_dst + i * step, dc->buf[B_BshufOutput].ptr + i * step,
+                                 (size_t)r->geom.chunkBytes), "copy to dev_dst");
+    return launch_finalize_status(dc, r->n, 4u, 0u);
+}
+
+static int bshuf_sparse(sbz_dctx *dc, const sbz_call_rec *r)
+{
+    const size_t nblocks = (size_t)r->n * (size_t)((r->geom.chunkBytes + r->geom.blockBytes - 1u) /
+                                                   r->geom.blockBytes);
+    sparse_tables t;
+    int rc;
+    dc->err[0] = 0;
+    dc->stage_done = -1;
+    memset(&t, 0, sizeof(t));
+    t.in.jobs = (sbz_expand_job *)malloc(nblocks * sizeof(*t.in.jobs));
+    t.dec.jobs = (sbz_expand_job *)malloc(nblocks * sizeof(*t.dec.jobs));
+    t.ranges = (uint32_t *)malloc((size_t)r->n * 8u);
+    t.centers = (sbz_block_center *)calloc(nblocks, sizeof(*t.centers));
+    if (!t.in.jobs || !t.dec.jobs || !t.ranges || !t.centers)
+        rc = fail(dc, SBZ_ERR_NOMEM, "block tables");
+    else
+        rc = sparse_run(dc, r, &t);
+    bshuf_set_free(&t.in.set);
+    bshuf_set_free(&t.dec.set);
+    free(t.in.jobs);
+    free(t.dec.jobs);
+    free(t.ranges);
+    free(t.centers);
+    return rc;
+}
+
 /* Run (or re-run) the call described by `r` on the current stream: sets the public
  * state from it, queues everything, leaves the state set (the caller clears it). */
 static int run_rec(sbz_dctx *dc, const sbz_call_rec *r)
 {
     const int lz4 = (r->kind == CALL_BSHUF_LZ4_DEV || r->kind == CALL_BSHUF_LZ4);
-    const int dev = (r->kind == CALL_BSHUF_LZ4_DEV || r->kind == CALL_BSHUF_ZSTD_DEV);
+    const int dev = (r->kind == CALL_BSHUF_LZ4_DEV || r->kind == CALL_BSHUF_ZSTD_DEV ||
+                     r->kind == CALL_SPARSE);
     uint64_t tot = 0;
     int rc;
     dc->public_api = 1;
@@ -3394,7 +3606,8 @@ static int run_rec(sbz_dctx *dc, const sbz_call_rec *r)
     dc->zz = r->zigzag ? r : NULL;
     if (r->zigzag && !r->zz.table) {
         TRY(buf_size(dc, B_BlockCenters, 1));
-        BE_TRY(sbz_fill_center(dc->be, dc->buf[B_BlockCenters].ptr, r->zz.center), "the center");
+        BE_TRY(sbz_fill_center(dc->be, dc->buf[B_BlockCenters].ptr, r->zz.center, 1u),
+               "the center");
     }
 
     if (r->kind == CALL_BSHUF_RAW)
@@ -3408,6 +3621,8 @@ static int run_rec(sbz_dctx *dc, const sbz_call_rec *r)
                "copy an unaligned dev_src");
         dc->ext_cd = dc->buf[B_CompressedData].ptr;
     }
+    if (r->kind == CALL_SPARSE)
+        return bshuf_sparse(dc, r);
     if (r->kind != CALL_ZSTD_OUT)
         return bshuf_common(dc, dev ? NULL : r->src, r->size, r->spans, r->n,
                             dev ? r->geom.elemSize : r->elem, lz4);
@@ -3476,7 +3691,7 @@ static int public_call(sbz_dctx *dc, sbz_call_rec *r)
 {
     int rc, rc2;
     dc->err[0] = 0;
-    if (r->spans == NULL && r->kind != CALL_ZSTD_OUT) {
+    if (r->spans == NULL && r->blocks == NULL && r->kind != CALL_ZSTD_OUT) {
         rec_free(r);
         return fail(dc, SBZ_ERR_NOMEM, "chunk list copy");
     }
@@ -3524,6 +3739,12 @@ static sbz_frame_span *copy_spans(const sbz_chunk *chunks, uint32_t n)
     return s;
 }
 
+/* The host did not walk the frames of this call: its block counts are estimates too. */
+static int rec_unwalked(const sbz_call_rec *r)
+{
+    return r->kind == CALL_BSHUF_ZSTD_DEV || r->kind == CALL_SPARSE;
+}
+
 static int rec_overflowed(const sbz_call_rec *r, const sbz_counters *c)
 {
     if (!r->checked)
@@ -3531,7 +3752,7 @@ static int rec_overflowed(const sbz_call_rec *r, const sbz_counters *c)
     if ((c->Frames_RequestTooLarge & 2u) != 0u || c->HUF_Streams_DecodedBytes > r->lit_cap ||
         c->Seq_Streams_DecodedItems > r->seq_cap)
         return 1;
-    if (r->kind == CALL_BSHUF_ZSTD_DEV &&
+    if (rec_unwalked(r) &&
         (c->Blocks_RAW > r->raw_cap || c->Blocks_RLE > r->rle_cap || c->Blocks_CMP > r->cmp_cap ||
          (uint64_t)c->Blocks_RAW + c->Blocks_RLE + c->Blocks_CMP > r->all_cap))
         return 1;
@@ -3665,13 +3886,13 @@ static int check_rec(sbz_dctx *dc, sbz_call_rec *r, sbz_call_snap *sn, uint32_t 
                 dc->lit_cap = grow_cap(dc->lit_cap, r->lit_cap, 1u);
             if (c->Seq_Streams_DecodedItems > r->seq_cap)
                 dc->seq_cap = grow_cap(dc->seq_cap, r->seq_cap, 1u);
-            if (r->kind == CALL_BSHUF_ZSTD_DEV && (blocks_over || c->Blocks_RAW > r->raw_cap))
+            if (rec_unwalked(r) && (blocks_over || c->Blocks_RAW > r->raw_cap))
                 dc->raw_cap = grow_cap(dc->raw_cap, r->raw_cap, 1u);
-            if (r->kind == CALL_BSHUF_ZSTD_DEV && (blocks_over || c->Blocks_RLE > r->rle_cap))
+            if (rec_unwalked(r) && (blocks_over || c->Blocks_RLE > r->rle_cap))
                 dc->rle_cap = grow_cap(dc->rle_cap, r->rle_cap, 1u);
-            if (r->kind == CALL_BSHUF_ZSTD_DEV && (blocks_over || c->Blocks_CMP > r->cmp_cap))
+            if (rec_unwalked(r) && (blocks_over || c->Blocks_CMP > r->cmp_cap))
                 dc->cmp_cap = grow_cap(dc->cmp_cap, r->cmp_cap, 1u);
-            if (r->kind == CALL_BSHUF_ZSTD_DEV && blocks_over)
+            if (rec_unwalked(r) && blocks_over)
                 dc->all_cap = grow_cap(dc->all_cap, r->all_cap, 1u);
         }
         ++dc->n_replay;
@@ -3781,6 +4002,92 @@ static int bshuf_decode_impl(sbz_ctx *ctx, int codec, const sbz_bshuf_geom *geom
     r.err = (sbz_devptr)dev_err;
     r.stream = stream;
     return public_call(dc, &r);
+}
+
+/* One entry of a sparse block table against the geometry and the input. */
+static const char *sparse_block_error(const sbz_sparse_block *b, uint32_t elem, uint32_t elems,
+                                      uint64_t src_bytes)
+{
+    const uint64_t stored = sparse_stored_bytes(b, elem);
+    if (b->elems != elems)
+        return "elems is not the block's size in geom";
+    if (b->mode > 15u)
+        return "unknown mode";
+    if (b->events > ((b->mode & SBZ_BLOCK_SPARSE) ? b->elems : 0u))
+        return "too many events";
+    if (elem < 8u && b->background >> (8u * elem))
+        return "background does not fit an element";
+    if (!(b->mode & (SBZ_BLOCK_SPARSE | SBZ_BLOCK_ZIGZAG)) && b->background)
+        return "a background without SPARSE or ZIGZAG";
+    if (b->offs > src_bytes || b->bytes > src_bytes - b->offs)
+        return "outside the input";
+    if ((b->mode & SBZ_BLOCK_ZSTD) ? (stored == 0 || b->bytes == 0) : b->bytes != stored)
+        return "bytes does not match events and elems";
+    return NULL;
+}
+
+static int sparse_decode_impl(sbz_ctx *ctx, const sbz_bshuf_geom *geom, uint64_t dev_src,
+                              uint64_t src_bytes, const sbz_sparse_block *blocks, uint32_t n,
+                              uint64_t dev_dst, uint64_t dst_stride, uint64_t dst_capacity,
+                              uint64_t dev_err, void *stream)
+{
+    sbz_dctx *dc = ctx->dc;
+    sbz_call_rec r;
+    uint64_t per, need, i;
+    uint32_t e;
+    ARG_CHECK(dc, geom, "geom is NULL");
+    ARG_CHECK(dc, blocks, "blocks is NULL");
+    ARG_CHECK(dc, n > 0, "n is 0");
+    ARG_CHECK(dc, dev_src || src_bytes == 0, "dev_src is 0");
+    ARG_CHECK(dc, dev_dst, "dev_dst is 0");
+    ARG_CHECK(dc, (dev_err & 3u) == 0, "dev_err is not aligned to an int32");
+    e = geom->elemSize;
+    ARG_CHECK(dc, e == 1u || e == 2u || e == 4u || e == 8u, "elemSize %u is not 1, 2, 4 or 8", e);
+    ARG_CHECK(dc, geom->chunkBytes && geom->chunkBytes % e == 0,
+              "geom chunkBytes %llu is not a whole number of elements", (unsigned long long)geom->chunkBytes);
+    ARG_CHECK(dc, geom->blockBytes && geom->blockBytes % e == 0,
+              "geom blockBytes %u is not a whole number of elements", geom->blockBytes);
+    ARG_CHECK(dc, dst_stride == 0 || dst_stride >= geom->chunkBytes, "dst_stride %llu < chunk %llu bytes",
+              (unsigned long long)dst_stride, (unsigned long long)geom->chunkBytes);
+    if (geom->blockBytes / e > SBZ_SPARSE_MAX_ELEMS)
+        return fail(dc, SBZ_ERR_LIMIT, "blocks of %u elements, over %u", geom->blockBytes / e,
+                    SBZ_SPARSE_MAX_ELEMS);
+    if (src_bytes + 3u > 0xFFFFFFFFull || src_bytes > 0xFFFFFFFFull)
+        return fail(dc, SBZ_ERR_LIMIT, "input %llu bytes > 4 GiB", (unsigned long long)src_bytes);
+    if (geom->chunkBytes > 0xFFFFFFFFull || dst_stride > 0xFFFFFFFFull)
+        return fail(dc, SBZ_ERR_LIMIT, "chunkBytes or dst_stride over 4 GiB");
+    need = (n - 1u) * (dst_stride ? dst_stride : geom->chunkBytes) + geom->chunkBytes;
+    if (need > 0xFFFFFFFFull)
+        return fail(dc, SBZ_ERR_LIMIT, "total output %llu bytes > 4 GiB", (unsigned long long)need);
+    ARG_CHECK(dc, need <= dst_capacity, "dst_capacity %llu < required %llu",
+              (unsigned long long)dst_capacity, (unsigned long long)need);
+    per = (geom->chunkBytes + geom->blockBytes - 1u) / geom->blockBytes;
+    /* each block is at least one element of the output: n * per < 2^32 */
+    for (i = 0; i < n * per; ++i) {
+        const uint64_t k = i % per;
+        const uint64_t left = geom->chunkBytes - k * geom->blockBytes;
+        const char *why = sparse_block_error(&blocks[i], e, (uint32_t)((left < geom->blockBytes
+                                             ? left : geom->blockBytes) / e), src_bytes);
+        if (why)
+            return fail(dc, SBZ_ERR_CORRUPT, "frame %llu, block %llu: %s", (unsigned long long)(i / per),
+                        (unsigned long long)k, why);
+    }
+    memset(&r, 0, sizeof(r));
+    r.kind = CALL_SPARSE;
+    r.elem = e;
+    r.geom = *geom;
+    r.dev = src_bytes ? (sbz_devptr)dev_src : 0;
+    r.size = (size_t)src_bytes;
+    r.blocks = (sbz_sparse_block *)malloc((size_t)(n * per) * sizeof(*blocks));
+    if (r.blocks)
+        memcpy(r.blocks, blocks, (size_t)(n * per) * sizeof(*blocks));
+    r.n = n;
+    r.dst = (sbz_devptr)dev_dst;
+    r.dst_cap = dst_capacity;
+    r.stride = dst_stride;
+    r.err = (sbz_devptr)dev_err;
+    r.stream = stream;
+    return public_call(dc, &r); /* takes r.blocks */
 }
 
 static int zstd_decode_impl(sbz_ctx *ctx, const void *host_src, size_t src_size, uint64_t dev_src,
@@ -4147,6 +4454,42 @@ int sbz_bshuf_encode_zigzag(sbz_ctx *ctx, int codec, uint32_t elem_size, uint32_
     zz.table = dev_centers;
     rc = bshuf_encode_device_impl(ctx, codec, elem_size, block_bytes, dev_src, nframes, frame_bytes,
                                   dev_dst, dst_capacity, dev_chunk_offs, stream, &zz);
+    sbz_be_leave(ctx->dc->be);
+    return rc;
+}
+
+int sbz_sparse_encode_device(sbz_ctx *ctx, uint32_t elem_size, uint32_t block_bytes, uint64_t dev_src,
+                             uint32_t nframes, uint64_t frame_bytes, uint64_t background,
+                             uint32_t max_events, uint64_t dev_centers, uint64_t dev_dst,
+                             uint64_t dst_capacity, uint64_t dev_blocks, void *stream)
+{
+    int rc;
+    if (!ctx || !ctx->dc)
+        return SBZ_ERR_ARGS;
+    if ((rc = ctx_enter(ctx, stream)) != SBZ_OK)
+        return rc;
+    ctx->last_was_encode = 1;
+    rc = sbz_ectx_encode_sparse_async(ctx->ec, elem_size, block_bytes, dev_src, nframes, frame_bytes,
+                                      background, max_events, dev_centers, dev_dst, dst_capacity,
+                                      dev_blocks, stream);
+    if (rc == SBZ_OK)
+        ctx->pending_encode = 1;
+    sbz_be_leave(ctx->dc->be);
+    return rc;
+}
+
+int sbz_sparse_decode_device(sbz_ctx *ctx, const sbz_bshuf_geom *geom, uint64_t dev_src,
+                             uint64_t src_bytes, const sbz_sparse_block *blocks, uint32_t n,
+                             uint64_t dev_dst, uint64_t dst_stride, uint64_t dst_capacity,
+                             uint64_t dev_err, void *stream)
+{
+    int rc;
+    if (!ctx || !ctx->dc)
+        return SBZ_ERR_ARGS;
+    if ((rc = ctx_enter(ctx, stream)) != SBZ_OK)
+        return rc;
+    rc = sparse_decode_impl(ctx, geom, dev_src, src_bytes, blocks, n, dev_dst, dst_stride, dst_capacity,
+                            dev_err, stream);
     sbz_be_leave(ctx->dc->be);
     return rc;
 }

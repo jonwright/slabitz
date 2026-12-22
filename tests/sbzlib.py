@@ -164,6 +164,10 @@ def load(path=None):
     _fn(lib, "sbz_bshuf_decode_zigzag").argtypes = [
         _P, _I32, ct.POINTER(Geom), _U64, ct.POINTER(Chunk), _U32, _U64, _U64,
         _U64, _U64, _U64, _U64, _P]
+    _fn(lib, "sbz_sparse_encode_device").argtypes = [
+        _P, _U32, _U32, _U64, _U32, _U64, _U64, _U32, _U64, _U64, _U64, _U64, _P]
+    _fn(lib, "sbz_sparse_decode_device").argtypes = [
+        _P, ct.POINTER(Geom), _U64, _U64, _P, _U32, _U64, _U64, _U64, _U64, _P]
     _fn(lib, "sbz_bshuf_encode_scratch_bytes").restype = _U64
     _fn(lib, "sbz_bshuf_encode_scratch_bytes").argtypes = [_U32, _U32, _U32, _U64, _I32]
 

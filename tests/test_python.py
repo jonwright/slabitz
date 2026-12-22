@@ -772,6 +772,85 @@ def test_encode_shapes_and_streams():
 
 
 @pytest.mark.gpu
+def test_sparse():
+    """encode_sparse and decode_sparse, host and device, signed and unsigned, against the
+    reference of tests/run_sparse.py."""
+    import slabitz.cuda
+    from run_sparse import expand_all, frames_with
+    rng = default_rng(6)
+    compared = 0
+    with slabitz.Codec(device=0) as codec:
+        for dtype, bg in ((np.uint8, 0), (np.int16, -1), (np.uint32, 7), (np.int64, -300)):
+            e = np.dtype(dtype).itemsize
+            u = frames_with(rng, "u%d" % e, 101 * 303, 0.03, bg % (1 << (8 * e)), 3)
+            u[1] = frames_with(rng, "u%d" % e, 101 * 303, 0.8, 5, 1)[0]
+            a = u.view(dtype).reshape(3, 101, 303)
+            for bb, center in ((8192, None), (slabitz.SPARSE_BLOCK_BYTES, 9)):
+                data, blocks = codec.encode_sparse(a, bg, block_bytes=bb, center=center)
+                assert blocks.shape == (3, -(-a[0].nbytes // bb)) and data.size < a.nbytes
+                sparse = (blocks["mode"] & slabitz.BLOCK_SPARSE) != 0
+                assert sparse[0].all() and not sparse[1].any()
+                assert ((blocks["mode"][1] & slabitz.BLOCK_ZIGZAG) != 0).all() == (center is not None)
+                assert (expand_all(data.tobytes(), blocks.ravel(), u.dtype, 3) == u).all()
+                out, err = codec.decode_sparse(data.tobytes(), blocks, a.dtype, a.shape[1:], bb)
+                assert (out.get() == a).all() and (err.get() == 0).all()  # reading waits
+                # one frame of the three, and a frame alone
+                out, _err = codec.decode_sparse(data, blocks[2:], a.dtype, a.shape[1:], bb)
+                codec.wait()
+                assert (out.get()[0] == a[2]).all()
+                d1, b1 = codec.encode_sparse(a[0], bg, block_bytes=bb, center=center)
+                assert (b1[0] == blocks[0]).all() and (d1 == data[:d1.size]).all()
+                # the device calls
+                src = slabitz.cuda.asarray(np.concatenate([data, np.zeros(64, np.uint8)]))
+                back = slabitz.cuda.empty(a.shape, a.dtype)
+                st = slabitz.cuda.empty(3, np.int32)
+                codec.decode_sparse_device(src, blocks, back, (e, a[0].nbytes, bb), err=st)
+                dst = slabitz.cuda.empty(a.nbytes, np.uint8)
+                tab = slabitz.cuda.empty(blocks.nbytes, np.uint8)
+                codec.encode_sparse_device(slabitz.cuda.asarray(a), dst, tab, bg, nframes=3,
+                                           block_bytes=bb, center=center)
+                codec.wait()
+                assert (back.get() == a).all() and (st.get() == 0).all()
+                assert tab.get().tobytes() == blocks.tobytes()
+                assert (dst.get()[:data.size] == data).all()
+                compared += 5 * a.nbytes
+        # behind a queued decode, which is left alone
+        z = np.zeros((300, 300), np.uint16)
+        z[5, 7] = 3
+        data, blocks = codec.encode_sparse(z)
+        out, _err = codec.decode_sparse(data, blocks, z.dtype, z.shape)
+        d2, b2 = codec.encode_sparse(z)
+        assert (d2 == data).all() and (b2 == blocks).all()
+        codec.wait()
+        assert (out.get()[0] == z).all()
+        none, empty = codec.encode_sparse(np.zeros((300, 300), np.uint16))
+        assert none.size == 0
+        out, _err = codec.decode_sparse(none, empty, z.dtype, z.shape)
+        assert (out.get() == 0).all()
+        # a gap past the end of the block
+        assert blocks["mode"][0, 0] == slabitz.BLOCK_SPARSE and data.size == 6
+        bad = data.copy()
+        bad[3] = 0xff  # the upper byte of the one offset
+        out, _err = codec.decode_sparse(bad, blocks, z.dtype, z.shape)
+        with pytest.raises(slabitz.CorruptChunk) as ei:
+            codec.wait()
+        assert list(ei.value.indices) == [0]
+        blocks["elems"] = 1
+        with pytest.raises(slabitz.CorruptChunk):
+            codec.decode_sparse(bad, blocks, z.dtype, z.shape)
+        for kw, exc in ((dict(background=1 << 16), ValueError), (dict(max_events=1001), ValueError),
+                        (dict(max_events=0.5), TypeError), (dict(block_bytes=8190), ValueError),
+                        (dict(block_bytes=2 << 20), slabitz.LimitError)):
+            with pytest.raises(exc):
+                codec.encode_sparse(z, **kw)
+        with pytest.raises(TypeError):
+            codec.decode_sparse(data, np.zeros(3), z.dtype, z.shape)
+        with pytest.raises(ValueError):
+            codec.decode_sparse(data, blocks, z.dtype, (3000, 300))
+        codec.wait()
+    assert compared > 0
+
+
 def test_center():
     """`center` (zigzag): host and device calls, every kind of centre, against numpy."""
     import slabitz.cuda

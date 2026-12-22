@@ -156,7 +156,7 @@ void main(StructuredBuffer<uint8_t> inRaw,
     const uint32_t tailBytes = (meta.flags >> 8u) & 0xffu;
 
 #ifdef SBZ_ZIGZAG
-    if ((meta.flags & SBZ_ENC_BLOCK_SPARSE) != 0u) // SparseShuffle transposes its events
+    if ((meta.flags & (SBZ_ENC_BLOCK_SPARSE | SBZ_ENC_BLOCK_RAW)) != 0u) // for SparseShuffle
         return;
     const SbzBlockCenter center = inBlockCenters[b < centerCount ? b : centerCount - 1u];
     if (t < tailBytes / elemSize) // the elements behind the last group of 8 too

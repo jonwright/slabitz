@@ -70,8 +70,18 @@ SBZ_INTERNAL int sbz_ectx_encode_device_async(sbz_ectx *ec, int codec, uint32_t 
                                               uint32_t flags, const sbz_zigzag *zz);
 /* SBZ_ERR_ARGS for a misaligned table, or a center of more than elem_size bytes */
 SBZ_INTERNAL int sbz_zigzag_check(const sbz_zigzag *zz, uint32_t elem_size);
-/* Queue the one-entry table {center, zigzag on} at `at`. */
-SBZ_INTERNAL int sbz_fill_center(sbz_backend *be, sbz_devptr at, uint64_t center);
+/* Queue the one-entry table {center, zigzag} at `at`. */
+SBZ_INTERNAL int sbz_fill_center(sbz_backend *be, sbz_devptr at, uint64_t center, uint32_t zigzag);
+
+/* sbz_sparse_encode_device: queue one encode. */
+SBZ_INTERNAL int sbz_ectx_encode_sparse_async(sbz_ectx *ec, uint32_t elem_size, uint32_t block_bytes,
+                                              uint64_t dev_src, uint32_t nframes,
+                                              uint64_t frame_bytes, uint64_t background,
+                                              uint32_t max_events, uint64_t dev_centers,
+                                              uint64_t dev_dst, uint64_t dst_capacity,
+                                              uint64_t dev_blocks, void *stream);
+/* The largest block of a sparse call: the kernels add up 256 event gaps in 32 bits. */
+#define SBZ_SPARSE_MAX_BLOCK (1u << 20)
 
 /* bitshuffle's bshuf_default_block_size, in bytes: the block size when the filter
  * parameters or the caller say 0. */

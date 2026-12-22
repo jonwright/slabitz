@@ -31,7 +31,7 @@ def check_symbols():
     declared = set(re.findall(r"SBZ_API[^;(]*?\b(sbz_\w+)\s*\(", text))
     out = check_output(["nm", "-D", "--defined-only", LIB], text=True)
     exported = set(line.split()[-1].split("@")[0] for line in out.splitlines() if line.strip())
-    assert len(declared) == 18, sorted(declared)
+    assert len(declared) == 20, sorted(declared)
     assert exported == declared, "only exported: %s; only declared: %s" % (
         sorted(exported - declared), sorted(declared - exported))
     dyn = check_output(["readelf", "-d", "-W", LIB], text=True)

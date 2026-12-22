@@ -76,6 +76,13 @@ KERNEL_MAP = [
     ("BitUnshuffleSlowZz", "unshuf_zz", "unshuf_zz.cubin"),
     ("Lz4DecodeUnshuffleZz", "lz4fus_zz", "lz4fus_zz.cubin"),
     ("ZigzagTail", "zztail", "zztail.cubin"),
+    # sparse blocks (kernels/lib/sparse.slangh)
+    ("SparseScan", "spscan", "spscan.cubin"),
+    ("SparseShuffle", "spshuf", "spshuf.cubin"),
+    ("PacParseSp", "pacparse_sp", "pacparse_sp.cubin"),
+    ("SparseSizes", "spsizes", "spsizes.cubin"),
+    ("SparseCompact", "spcompact", "spcompact.cubin"),
+    ("SparseExpand", "spexpand", "spexpand.cubin"),
 ]
 
 

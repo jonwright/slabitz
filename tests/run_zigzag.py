@@ -324,6 +324,11 @@ def main():
     rng = default_rng(34)
     compared = check_reference()
     gpu = Zz()
+    if "--quick" in sys.argv[1:]:  # for compute-sanitizer: every kernel, less data
+        compared += check_placement(gpu, rng)
+        gpu.close()
+        outcome.finish(compared)
+        return
     compared += check_all(gpu, rng, (LZ4, ZSTD, RAW), (8192, 57344), "encode and decode")
     compared += check_all(gpu, rng, (LZ4, ZSTD), (1088, 253952), "small and large blocks")
     compared += check_placement(gpu, rng)

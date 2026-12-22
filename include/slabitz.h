@@ -321,6 +321,75 @@ SBZ_API int sbz_bshuf_decode_zigzag(sbz_ctx *ctx, int codec,
                                     uint64_t dst_capacity, uint64_t dev_err,
                                     void *stream);
 
+/* ---- experimental: sparse blocks ----
+ *
+ * For frames where most elements have one value (the background): a block then holds
+ * the places and values of the others (the events), bitshuffled and compressed with
+ * zstd. Blocks with too many events are stored as zstd-compressed bitshuffle blocks,
+ * so any data can be given.
+ *
+ * There is no chunk header and no file format: an encode gives the blocks' bytes and a
+ * table that says what they are, and a decode takes the two. How the table is stored is
+ * the caller's affair. A block of n events is
+ *     n offsets, then n values (elem_size bytes each)
+ * where offset k counts the background elements between event k-1 and event k (from the
+ * start of the block for k = 0), in 2 bytes if the block has at most 65536 elements, else
+ * in 4. Each of the two parts is bitshuffled by itself, its last n % 8 entries left as
+ * they are; the whole is one zstd frame. A dense block is its elements, bitshuffled the
+ * same way, as one zstd frame. mode says which of these steps were made. Every multi-byte
+ * number is little-endian. These calls may change until a format is fixed. */
+
+/* sbz_sparse_block.mode */
+#define SBZ_BLOCK_ZSTD 1u
+#define SBZ_BLOCK_BITSHUFFLE 2u
+#define SBZ_BLOCK_ZIGZAG 4u /* elements (or a sparse block's values) less `background`,
+                             * zigzag: see sbz_bshuf_encode_zigzag */
+#define SBZ_BLOCK_SPARSE 8u
+
+typedef struct sbz_sparse_block {
+    uint64_t offs;       /* of the block's bytes in the data */
+    uint64_t background; /* SPARSE: the background. Dense with ZIGZAG: the centre. Else 0 */
+    uint32_t bytes;      /* the block's size in the data (0: SPARSE with no events) */
+    uint32_t mode;       /* SBZ_BLOCK_* */
+    uint32_t events;     /* n (0 for a dense block) */
+    uint32_t elems;      /* elements the block decodes to */
+} sbz_sparse_block;
+
+/* Encode nframes of frame_bytes each from dev_src: every frame in B =
+ * ceil(frame_bytes / block_bytes) blocks, the blocks of all frames back to back in
+ * dev_dst, and their nframes * B table entries in dev_blocks (aligned to 8 bytes), block
+ * k of frame f at entry f * B + k. The encoded size is offs + bytes of the last entry; it
+ * is never more than nframes * frame_bytes.
+ * background: the value that is not stored (below 2^(8 * elem_size)).
+ * max_events: a block with more than this many events in 1000 elements is stored dense; 100
+ * is a good start, 0 stores only blocks without events sparse.
+ * dev_centers: 0, or a table as for sbz_bshuf_encode_zigzag for the dense blocks.
+ * elem_size is 1, 2, 4 or 8, block_bytes a multiple of 8 * elem_size up to 1 MiB; the
+ * other limits, and SBZ_ERR_LIMIT from sbz_ctx_wait for a dst_capacity that was too small,
+ * are as in sbz_bshuf_encode_device. */
+SBZ_API int sbz_sparse_encode_device(sbz_ctx *ctx, uint32_t elem_size,
+                                     uint32_t block_bytes, uint64_t dev_src,
+                                     uint32_t nframes, uint64_t frame_bytes,
+                                     uint64_t background, uint32_t max_events,
+                                     uint64_t dev_centers,
+                                     uint64_t dev_dst, uint64_t dst_capacity,
+                                     uint64_t dev_blocks, void *stream);
+
+/* Decode n frames of geom->chunkBytes each. blocks is a host array (copied) of n * B
+ * entries in the order above, which may come from any encoder: every combination of
+ * the mode bits is read. The entries are checked before anything is queued:
+ * SBZ_ERR_CORRUPT if one does not fit geom or the src_bytes bytes at dev_src. A block has
+ * at most 2^23 elements; geom->blockBytes is any multiple of elemSize. With zstd
+ * blocks dev_src must be readable 64 bytes past src_bytes, as for the other zstd calls.
+ * dev_dst, dst_stride, dst_capacity and dev_err (one status per frame) are as in
+ * sbz_bshuf_decode_device. */
+SBZ_API int sbz_sparse_decode_device(sbz_ctx *ctx, const sbz_bshuf_geom *geom,
+                                     uint64_t dev_src, uint64_t src_bytes,
+                                     const sbz_sparse_block *blocks, uint32_t n,
+                                     uint64_t dev_dst, uint64_t dst_stride,
+                                     uint64_t dst_capacity, uint64_t dev_err,
+                                     void *stream);
+
 #ifdef __cplusplus
 }
 #endif

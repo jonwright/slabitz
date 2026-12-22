@@ -29,6 +29,7 @@ tests/run_bshuf_device.py
 tests/run_api.py
 tests/run_public_api.py
 tests/run_zigzag.py
+tests/run_sparse.py
 tests/run_install.py
 tests/run_unshuffle_slow.py
 tests/run_unshuffle_warp.py

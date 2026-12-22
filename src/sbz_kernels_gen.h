@@ -39,6 +39,12 @@ enum sbz_kernel_id {
     SBZK_BitUnshuffleSlowZz,
     SBZK_Lz4DecodeUnshuffleZz,
     SBZK_ZigzagTail,
+    SBZK_SparseScan,
+    SBZK_SparseShuffle,
+    SBZK_PacParseSp,
+    SBZK_SparseSizes,
+    SBZK_SparseCompact,
+    SBZK_SparseExpand,
     SBZK_COUNT
 };
 
@@ -568,6 +574,83 @@ static const sbz_kparam sbz_kparams_ZigzagTail[] = {
     { "checkStatus", 2, 4, 0 },
     { "tgOffset", 2, 4, 0 },
 };
+static const sbz_kparam sbz_kparams_SparseScan[] = {
+    { "inRaw", 0, 1, 0 },
+    { "inRaw32", 0, 4, 0 },
+    { "inoutMeta", 0, 32, 1 },
+    { "outEvents", 0, 1, 1 },
+    { "elemSize", 2, 4, 0 },
+    { "backgroundLo", 2, 4, 0 },
+    { "backgroundHi", 2, 4, 0 },
+    { "maxEvents", 2, 4, 0 },
+    { "eventStride", 2, 4, 0 },
+    { "numBlocks", 2, 4, 0 },
+    { "tgOffset", 2, 4, 0 },
+};
+static const sbz_kparam sbz_kparams_SparseShuffle[] = {
+    { "inRaw", 0, 1, 0 },
+    { "inEvents", 0, 1, 0 },
+    { "outTransposed", 0, 1, 1 },
+    { "inoutMeta", 0, 32, 1 },
+    { "elemSize", 2, 4, 0 },
+    { "eventStride", 2, 4, 0 },
+    { "numBlocks", 2, 4, 0 },
+    { "tgOffset", 2, 4, 0 },
+};
+static const sbz_kparam sbz_kparams_PacParseSp[] = {
+    { "inTransposed", 0, 1, 0 },
+    { "inoutMeta", 0, 32, 1 },
+    { "outSeqs", 0, 8, 1 },
+    { "outSubMeta", 0, 24, 1 },
+    { "codec", 2, 4, 0 },
+    { "seqStride", 2, 4, 0 },
+    { "maxSubs", 2, 4, 0 },
+    { "numBlocks", 2, 4, 0 },
+    { "tgOffset", 2, 4, 0 },
+};
+static const sbz_kparam sbz_kparams_SparseSizes[] = {
+    { "inMeta", 0, 32, 0 },
+    { "inBlockSizes", 0, 4, 0 },
+    { "outSizes", 0, 4, 1 },
+    { "numBlocks", 2, 4, 0 },
+    { "tgOffset", 2, 4, 0 },
+};
+static const sbz_kparam sbz_kparams_SparseCompact[] = {
+    { "inSlots", 0, 1, 0 },
+    { "inTransposed", 0, 1, 0 },
+    { "inMeta", 0, 32, 0 },
+    { "inSubMeta", 0, 24, 0 },
+    { "inSubSizes", 0, 4, 0 },
+    { "inBlockSizes", 0, 4, 0 },
+    { "inBlockOffs", 0, 4, 0 },
+    { "inBlockCenters", 0, 16, 0 },
+    { "centerCount", 2, 4, 0 },
+    { "outDst", 0, 1, 1 },
+    { "outBlocks", 0, 32, 1 },
+    { "outOverflow", 0, 4, 1 },
+    { "elemSize", 2, 4, 0 },
+    { "backgroundLo", 2, 4, 0 },
+    { "backgroundHi", 2, 4, 0 },
+    { "blockBytesArg", 2, 4, 0 },
+    { "frameBytes", 2, 4, 0 },
+    { "blocksPerFrame", 2, 4, 0 },
+    { "slotStride", 2, 4, 0 },
+    { "maxSubs", 2, 4, 0 },
+    { "dstCapLo", 2, 4, 0 },
+    { "dstCapHi", 2, 4, 0 },
+    { "numBlocks", 2, 4, 0 },
+    { "tgOffset", 2, 4, 0 },
+};
+static const sbz_kparam sbz_kparams_SparseExpand[] = {
+    { "inUnCompressedFramesData", 0, 1, 0 },
+    { "inExpandJobs", 0, 32, 0 },
+    { "inoutBshufOutput", 0, 1, 1 },
+    { "inoutBshufOutput32", 0, 4, 1 },
+    { "inoutStatus", 0, 4, 1 },
+    { "elemSize", 2, 4, 0 },
+    { "jobCount", 2, 4, 0 },
+    { "tgOffset", 2, 4, 0 },
+};
 
 static const sbz_kinfo sbz_kernel_table[SBZK_COUNT] = {
     { "MemsetMemcpy", "mmcpy/mmcpy.cubin", "main_0", 256, 9, sbz_kparams_MemsetMemcpy },
@@ -605,10 +688,16 @@ static const sbz_kinfo sbz_kernel_table[SBZK_COUNT] = {
     { "BitUnshuffleSlowZz", "unshuf_zz/unshuf_zz.cubin", "main_0", 256, 12, sbz_kparams_BitUnshuffleSlowZz },
     { "Lz4DecodeUnshuffleZz", "lz4fus_zz/lz4fus_zz.cubin", "main_0", 32, 14, sbz_kparams_Lz4DecodeUnshuffleZz },
     { "ZigzagTail", "zztail/zztail.cubin", "main_0", 64, 12, sbz_kparams_ZigzagTail },
+    { "SparseScan", "spscan/spscan.cubin", "main_0", 256, 11, sbz_kparams_SparseScan },
+    { "SparseShuffle", "spshuf/spshuf.cubin", "main_0", 256, 8, sbz_kparams_SparseShuffle },
+    { "PacParseSp", "pacparse_sp/pacparse_sp.cubin", "main_0", 256, 9, sbz_kparams_PacParseSp },
+    { "SparseSizes", "spsizes/spsizes.cubin", "main_0", 64, 5, sbz_kparams_SparseSizes },
+    { "SparseCompact", "spcompact/spcompact.cubin", "main_0", 256, 24, sbz_kparams_SparseCompact },
+    { "SparseExpand", "spexpand/spexpand.cubin", "main_0", 256, 8, sbz_kparams_SparseExpand },
 };
 
 /* Build ID of the kernel set this library was generated with; a kernel
  * directory must carry the same ID in its sbz_kernels.id file. */
-#define SBZ_KERNELS_ID "248e381d78b130ef"
+#define SBZ_KERNELS_ID "6bfd0d2af88e8539"
 
 #endif /* SBZ_KERNELS_GEN_H */

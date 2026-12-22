@@ -181,6 +181,10 @@ def load_library(path=None):
          ctypes.POINTER(Chunk), _U32, _U64, _U64, _U64, _U64, _U64, _U64, _P)
     _sig(lib, "sbz_bshuf_encode_zigzag", _I32, _P, _I32, _U32, _U32, _U64, _U32, _U64, _U64, _U64,
          _U64, _U64, _U64, _P)
+    _sig(lib, "sbz_sparse_encode_device", _I32, _P, _U32, _U32, _U64, _U32, _U64, _U64, _U32, _U64,
+         _U64, _U64, _U64, _P)
+    _sig(lib, "sbz_sparse_decode_device", _I32, _P, ctypes.POINTER(Geom), _U64, _U64, _P, _U32, _U64,
+         _U64, _U64, _U64, _P)
     _sig(lib, "sbz_bshuf_encode_scratch_bytes", _U64, _U32, _U32, _U32, _U64, _I32)
     _sig(lib, "sbz_ctx_wait", _I32, _P)
     _sig(lib, "sbz_ctx_query", _I32, _P)

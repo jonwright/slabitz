@@ -1,0 +1,53 @@
+// Sparse blocks: [event offsets | event values] instead of the elements, where most
+// elements are one background value (the layout of a bsszstd v2 block's payload, without
+// its const_val and count, which are in the block table).
+//
+//   offsets[k]   background elements between event k-1 and event k (from the block's start
+//                for event 0): 2 bytes each in a block of at most 65536 elements, else 4
+//   values[k]    the event, elemSize bytes
+//
+// Both parts bitshuffled separately, each with its last n % 8 entries as they are.
+//
+// Not an entry point: KERNEL_MAP in tools/build_all.py does not list this file.
+#ifndef SBZ_SPARSE_SLANGH
+#define SBZ_SPARSE_SLANGH
+
+#include "zigzag.slangh"
+
+// SBZ_BLOCK_* in include/slabitz.h
+#define SBZ_BLOCK_ZSTD 1u
+#define SBZ_BLOCK_BITSHUFFLE 2u
+#define SBZ_BLOCK_ZIGZAG 4u
+#define SBZ_BLOCK_SPARSE 8u
+
+// sbz_sparse_block in include/slabitz.h
+struct SbzSparseBlock
+{
+    uint32_t offsLo, offsHi;
+    uint32_t backgroundLo, backgroundHi;
+    uint32_t bytes;
+    uint32_t mode;
+    uint32_t events;
+    uint32_t elems;
+};
+
+uint32_t sp_offset_bytes(uint32_t blockElems)
+{
+    return blockElems <= 65536u ? 2u : 4u;
+}
+
+// Element at byte `at` through the word view if it does not cross a word, else by bytes.
+uint2 sp_load(StructuredBuffer<uint32_t> buf32, StructuredBuffer<uint8_t> buf8, uint32_t at,
+              uint32_t elemSize, bool aligned)
+{
+    if (!aligned)
+        return zz_load(buf8, at, elemSize);
+    const uint32_t w = buf32[at >> 2u];
+    if (elemSize == 8u)
+        return uint2(w, buf32[(at >> 2u) + 1u]);
+    if (elemSize == 4u)
+        return uint2(w, 0u);
+    return uint2((w >> (8u * (at & 3u))) & (elemSize == 2u ? 0xffffu : 0xffu), 0u);
+}
+
+#endif // SBZ_SPARSE_SLANGH
