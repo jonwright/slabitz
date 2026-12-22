@@ -28,6 +28,7 @@ sys.path.insert(0, ROOT)
 
 import slabitz  # noqa: E402
 from slabitz import _lib  # noqa: E402
+from outcome import finish  # noqa: E402
 
 SBZ_OK = 0
 SBZ_ERR_ARGS = -3
@@ -64,6 +65,7 @@ cuMemsetD8 = _fn("cuMemsetD8_v2", ctypes.c_uint64, ctypes.c_ubyte, ctypes.c_size
 cuPointerGetAttribute = _fn("cuPointerGetAttribute", _P, ctypes.c_int, ctypes.c_uint64)
 cuStreamCreate = _fn("cuStreamCreate", ctypes.POINTER(_P), ctypes.c_uint)
 cuStreamDestroy = _fn("cuStreamDestroy_v2", _P)
+cuStreamSynchronize = _fn("cuStreamSynchronize", _P)
 HAVE_STREAM_GET_CTX = getattr(_cu, "cuStreamGetCtx", None) is not None
 HAVE_PRIMARY = cuDevicePrimaryCtxRetain is not None
 
@@ -701,8 +703,9 @@ def main():
     if skipped and os.environ.get("SLABITZ_REQUIRE_MULTI_GPU") == "1":
         print("FAIL: SLABITZ_REQUIRE_MULTI_GPU=1 and fewer than 2 GPUs")
         return 1
-    print("PASS" + (" (single-GPU checks only)" if skipped else ""))
-    return 0
+    if skipped:
+        print("single-GPU checks only")
+    finish(F.compared)
 
 
 if __name__ == "__main__":
