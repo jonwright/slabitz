@@ -21,6 +21,9 @@ typedef struct mock_be {
     unsigned long host_free_calls;
     unsigned long launch_calls;
     unsigned long fail_on_launch;
+    unsigned long sync_slot_calls;
+    int gpu_stuck; /* 1: recorded slot events do not complete until they are waited for */
+    unsigned char inflight[SBZ_SLOT_EVENTS];
     int depth; /* T26: enter/leave nesting; every op must run inside */
 } mock_be;
 
@@ -200,6 +203,7 @@ static int mock_sync_done(sbz_backend *be)
     mock_be *m = (mock_be *)be;
     mock_in(be, "sync_done");
     ++m->sync_done_calls;
+    memset(m->inflight, 0, sizeof(m->inflight));
     return SBZ_OK;
 }
 
@@ -209,11 +213,45 @@ static uint64_t mock_alloc_count(sbz_backend *be)
     return 0;
 }
 
-static int mock_slot(sbz_backend *be, int slot)
+static unsigned char *mock_slot(sbz_backend *be, int slot, const char *op)
 {
-    mock_in(be, "slot");
-    (void)be;
-    (void)slot;
+    mock_in(be, op);
+    if (slot < 0 || slot >= SBZ_SLOT_EVENTS) {
+        fprintf(stderr, "FAIL: %s of slot %d\n", op, slot);
+        abort();
+    }
+    return &((mock_be *)be)->inflight[slot];
+}
+
+static int mock_record_slot(sbz_backend *be, int slot)
+{
+    unsigned char *s = mock_slot(be, slot, "record_slot");
+    if (*s) {
+        fprintf(stderr, "FAIL: slot %d taken while its call is in flight\n", slot);
+        abort();
+    }
+    *s = (unsigned char)((mock_be *)be)->gpu_stuck;
+    return SBZ_OK;
+}
+
+static int mock_sync_slot(sbz_backend *be, int slot)
+{
+    *mock_slot(be, slot, "sync_slot") = 0;
+    ++((mock_be *)be)->sync_slot_calls;
+    return SBZ_OK;
+}
+
+static int mock_query_slot(sbz_backend *be, int slot)
+{
+    return *mock_slot(be, slot, "query_slot") ? SBZ_ERR_BUSY : SBZ_OK;
+}
+
+static int mock_copy(sbz_backend *be, sbz_devptr dst, sbz_devptr src, size_t bytes)
+{
+    mock_in(be, "copy");
+    (void)dst;
+    (void)src;
+    (void)bytes;
     return SBZ_OK;
 }
 
@@ -234,12 +272,14 @@ static const sbz_backend_ops kMockOps = {
     mock_query_done,
     mock_sync_done,
     mock_alloc_count,
-    mock_slot,
-    mock_slot,
+    mock_record_slot,
+    mock_sync_slot,
     mock_enter,
     mock_leave,
     mock_check_stream,
-    mock_device
+    mock_device,
+    mock_copy,
+    mock_query_slot
 };
 
 /* Stub required by sbz_ectx_create_cuda in sbz_encode.c */
@@ -261,6 +301,35 @@ static mock_be *make_mock(void)
     return m;
 }
 
+static int enc(sbz_ectx *ec, int codec, uint32_t elem, uint32_t block, uint64_t src, uint32_t nframes,
+               uint64_t frame_bytes, uint64_t dst, uint64_t cap, uint64_t offs, void *stream)
+{
+    return sbz_ectx_encode_device_async(ec, codec, elem, block, src, nframes, frame_bytes, dst, cap,
+                                        offs, stream, 0u);
+}
+
+/* A queued encode must not wait for the ones before it: with a GPU that never
+ * finishes, 64 calls go through without a wait and the next one waits. */
+static void check_never_waits(int codec)
+{
+    mock_be *m = make_mock();
+    sbz_ectx *ec = sbz_ectx_create(&m->base, 1);
+    const uint64_t cap = 1u << 20;
+    int i;
+    assert(ec != NULL);
+    assert(enc(ec, codec, 2u, 8192u, 1u, 1u, 32768u, 1u, cap, 8u, NULL) == SBZ_OK); /* allocates */
+    assert(sbz_ectx_wait_encode(ec) == SBZ_OK);
+    m->gpu_stuck = 1;
+    m->sync_done_calls = m->sync_slot_calls = 0;
+    for (i = 0; i < SBZ_STAGE_SLOTS; ++i)
+        assert(enc(ec, codec, 2u, 8192u, 1u, 1u, 32768u, 1u, cap, 8u, NULL) == SBZ_OK);
+    assert(m->sync_done_calls == 0 && m->sync_slot_calls == 0);
+    assert(enc(ec, codec, 2u, 8192u, 1u, 1u, 32768u, 1u, cap, 8u, NULL) == SBZ_OK);
+    assert(m->sync_done_calls + m->sync_slot_calls >= 1u);
+    sbz_ectx_destroy(ec);
+    printf("never_waits codec %d: %d calls queued without a wait\n", codec, SBZ_STAGE_SLOTS);
+}
+
 static void check_targeted(void)
 {
     mock_be *m = make_mock();
@@ -270,19 +339,19 @@ static void check_targeted(void)
     assert(ec != NULL);
 
     /* CF-04a: wrapped 64-bit product (2^31 * 2^33 == 0 mod 2^64) */
-    rc = sbz_ectx_encode_zstd_device_async(ec, 1u, 8192u, 1u,
+    rc = enc(ec, SBZ_CODEC_ZSTD, 1u, 8192u, 1u,
                                            1u << 31, 1ULL << 33,
                                            1u, 1ULL << 30, 0u, NULL);
     assert(rc == SBZ_ERR_LIMIT);
 
     /* CF-04a: nframes == UINT32_MAX */
-    rc = sbz_ectx_encode_lz4_device_async(ec, 1u, 8192u, 1u,
+    rc = enc(ec, SBZ_CODEC_LZ4, 1u, 8192u, 1u,
                                           UINT32_MAX, 8192u,
                                           1u, 1ULL << 30, 0u, NULL);
     assert(rc == SBZ_ERR_LIMIT);
 
     /* CF-04b: input <= 4 GiB whose encoded output bound exceeds 4 GiB */
-    rc = sbz_ectx_encode_zstd_device_async(ec, 2u, 8192u, 1u,
+    rc = enc(ec, SBZ_CODEC_ZSTD, 2u, 8192u, 1u,
                                            16u, 256ULL * 1024u * 1024u,
                                            1u, 1ULL << 32, 0u, NULL);
     assert(rc == SBZ_ERR_LIMIT);
@@ -293,28 +362,31 @@ static void check_targeted(void)
     assert(sbz_bshuf_encode_bound(2u, 8192u, 0u, 16384u) == 0u);
     assert(sbz_bshuf_encode_bound(2u, 8192u, UINT32_MAX, 1ULL << 40) == 0u);
 
-    assert(sbz_ectx_encode_zstd_device_async(ec, 2u, 8192u, 1u, 0u, 16384u, 1u, 32768u, 0u, NULL) == SBZ_ERR_ARGS);
-    assert(sbz_ectx_encode_zstd_device_async(ec, 2u, 8192u, 1u, 1u, 0u, 1u, 32768u, 0u, NULL) == SBZ_ERR_ARGS);
-    assert(sbz_ectx_encode_zstd_device_async(ec, 2u, 8192u, 0u, 1u, 16384u, 1u, 32768u, 0u, NULL) == SBZ_ERR_ARGS);
-    assert(sbz_ectx_encode_zstd_device_async(ec, 2u, 8192u, 1u, 1u, 16384u, 0u, 32768u, 0u, NULL) == SBZ_ERR_ARGS);
+    assert(enc(ec, SBZ_CODEC_ZSTD, 2u, 8192u, 1u, 0u, 16384u, 1u, 32768u, 0u, NULL) == SBZ_ERR_ARGS);
+    assert(enc(ec, SBZ_CODEC_ZSTD, 2u, 8192u, 1u, 1u, 0u, 1u, 32768u, 0u, NULL) == SBZ_ERR_ARGS);
+    assert(enc(ec, SBZ_CODEC_ZSTD, 2u, 8192u, 0u, 1u, 16384u, 1u, 32768u, 0u, NULL) == SBZ_ERR_ARGS);
+    assert(enc(ec, SBZ_CODEC_ZSTD, 2u, 8192u, 1u, 1u, 16384u, 0u, 32768u, 0u, NULL) == SBZ_ERR_ARGS);
     assert(sbz_ectx_transpose_and_parse_device(ec, 0u, 1u, 16384u, 2u, 8192u, SBZ_CODEC_ZSTD, 0) == SBZ_ERR_ARGS);
 
-    /* CF-04c: 6 back-to-back encodes must sync_done before overwriting slot 0,
-     * and growing nblocks must sync_done before host_free. */
+    /* CF-04c: growing the buffers must sync_done before it frees them. */
     b = sbz_bshuf_encode_bound(2u, 8192u, 1u, 32768u);
     assert(b > 32768u);
     m->sync_done_calls = 0;
     for (i = 0; i < 6; ++i) {
-        rc = sbz_ectx_encode_zstd_device_async(ec, 2u, 8192u, 1u, 1u, 32768u, 1u, b, 0u, NULL);
+        rc = enc(ec, SBZ_CODEC_ZSTD, 2u, 8192u, 1u, 1u, 32768u, 1u, b, 0u, NULL);
         assert(rc == SBZ_OK);
     }
-    assert(m->sync_done_calls >= 1u);
+
+    /* uncompressed: exact size, refused at once if dst is too small */
+    assert(enc(ec, SBZ_CODEC_BITSHUFFLE, 2u, 0u, 1u, 2u, 32768u, 3u, 65536u, 8u, NULL) == SBZ_OK);
+    assert(enc(ec, SBZ_CODEC_BITSHUFFLE, 2u, 0u, 1u, 2u, 32768u, 3u, 65535u, 8u, NULL) == SBZ_ERR_LIMIT);
+    assert(enc(ec, SBZ_CODEC_ZSTD, 2u, 8192u, 1u, 1u, 32768u, 1u, b, 4u, NULL) == SBZ_ERR_ARGS);
 
     {
         unsigned long prev_sync = m->sync_done_calls;
         unsigned long prev_free = m->host_free_calls;
         uint64_t b2 = sbz_bshuf_encode_bound(2u, 8192u, 4u, 65536u);
-        rc = sbz_ectx_encode_zstd_device_async(ec, 2u, 8192u, 1u, 4u, 65536u, 1u, b2, 0u, NULL);
+        rc = enc(ec, SBZ_CODEC_ZSTD, 2u, 8192u, 1u, 4u, 65536u, 1u, b2, 0u, NULL);
         assert(rc == SBZ_OK);
         assert(m->host_free_calls > prev_free);
         assert(m->sync_done_calls > prev_sync);
@@ -333,7 +405,7 @@ static void check_targeted(void)
         unsigned long prev_rec = m->record_done_calls;
         m->launch_calls = 0;
         m->fail_on_launch = 2; /* fail on PacParse after BitShuffleEncode */
-        rc = sbz_ectx_encode_zstd_device_async(ec, 2u, 8192u, 1u, 1u, 32768u, 1u, b, 0u, NULL);
+        rc = enc(ec, SBZ_CODEC_ZSTD, 2u, 8192u, 1u, 1u, 32768u, 1u, b, 0u, NULL);
         assert(rc == SBZ_ERR_BACKEND);
         assert(m->record_done_calls > prev_rec);
         m->fail_on_launch = 0;
@@ -375,18 +447,19 @@ static void run_fuzz(void)
         uint64_t fb = kFrames[(r >> 12) % 10];
         uint64_t src = ((r >> 16) & 7u) ? 1u : 0u;
         uint64_t dst = ((r >> 19) & 7u) ? 1u : 0u;
-        uint64_t offs = ((r >> 22) & 1u) ? 1u : 0u;
-        int codec = ((r >> 23) & 1u) ? SBZ_CODEC_ZSTD : SBZ_CODEC_LZ4;
+        uint64_t offs = ((r >> 22) & 1u) ? 8u : 0u;
+        int codec = 1 + (int)((r >> 27) % 3u); /* SBZ_CODEC_* */
         uint64_t bound = sbz_bshuf_encode_bound(elem, blk, nf, fb);
         uint64_t cap = ((r >> 24) & 3u) == 0 ? 8u : (bound ? bound : 1ULL << 30);
+        uint64_t scratch;
         int rc;
 
         if ((iter & 3) == 0) {
             rc = sbz_ectx_transpose_and_parse_device(ec, src, nf, fb, elem, blk, codec, (int)((r >> 26) & 1u));
-        } else if (codec == SBZ_CODEC_ZSTD) {
-            rc = sbz_ectx_encode_zstd_device_async(ec, elem, blk, src, nf, fb, dst, cap, offs, NULL);
         } else {
-            rc = sbz_ectx_encode_lz4_device_async(ec, elem, blk, src, nf, fb, dst, cap, offs, NULL);
+            rc = enc(ec, codec, elem, blk, src, nf, fb, dst, cap, offs, NULL);
+            scratch = sbz_bshuf_encode_scratch_bytes(elem, blk, nf, fb, codec);
+            assert(rc != SBZ_OK || scratch > 0u); /* what encodes has a scratch size */
         }
 
         if (rc == SBZ_OK)
@@ -413,6 +486,9 @@ static void run_fuzz(void)
 int main(void)
 {
     check_targeted();
+    check_never_waits(SBZ_CODEC_LZ4);
+    check_never_waits(SBZ_CODEC_ZSTD);
+    check_never_waits(SBZ_CODEC_BITSHUFFLE);
     run_fuzz();
     return 0;
 }

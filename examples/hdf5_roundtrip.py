@@ -24,7 +24,7 @@ import hdf5plugin
 import numpy as np
 
 import slabitz
-from slabitz import _backend_drv as drv
+import slabitz.cuda as cuda
 
 
 def bitshuffle_filter(nelems, cname):
@@ -88,14 +88,14 @@ def load_frames_from_h5(path, max_frames):
         path, "; found " + ", ".join(others) if others else ""))
 
 
-def roundtrip_codec(dec, frames, codec, codec_name, block_bytes):
+def roundtrip_codec(gpu, frames, codec, codec_name, block_bytes):
     nframes = frames.shape[0]
     frame_shape = frames.shape[1:]
     dtype = frames.dtype
     nelems_per_block = block_bytes // dtype.itemsize
 
     # 1. Encode batch on GPU
-    chunks = dec.encode(list(frames), codec=codec, block_bytes=block_bytes)
+    chunks = gpu.encode(frames, codec=codec, block_bytes=block_bytes)
     assert len(chunks) == nframes
 
     compared = 0
@@ -122,8 +122,8 @@ def roundtrip_codec(dec, frames, codec, codec_name, block_bytes):
             ds = f["data"]
             raw_chunks = [read_raw_chunk(ds, (i, 0, 0)) for i in range(nframes)]
 
-        out, err = dec.decode(raw_chunks, codec, dtype, frame_shape)
-        dec.wait()
+        out, err = gpu.decode(raw_chunks, codec, dtype, frame_shape)
+        gpu.wait()
         assert (err.get() == 0).all()
         assert np.array_equal(out.get(), frames), "{}: GPU decode() mismatch".format(codec_name)
         compared += frames.nbytes
@@ -137,12 +137,12 @@ def roundtrip_codec(dec, frames, codec, codec_name, block_bytes):
         blob = np.frombuffer(b"".join(raw_chunks) + b"\0" * 64, dtype=np.uint8)
 
         geom = slabitz.geom_from_chunk(raw_chunks[0], dtype)
-        d_src = drv.asarray(blob)
-        d_out = drv.empty((nframes,) + frame_shape, dtype)
-        d_err = drv.empty((nframes,), np.int32)
+        d_src = cuda.asarray(blob)
+        d_out = cuda.empty((nframes,) + frame_shape, dtype)
+        d_err = cuda.empty((nframes,), np.int32)
 
-        dec.decode_device(d_src, offs, lens, d_out, codec=codec, geom=geom, err=d_err)
-        dec.wait()
+        gpu.decode_device(d_src, offs, lens, d_out, codec=codec, geom=geom, err=d_err)
+        gpu.wait()
         assert (d_err.get() == 0).all()
         assert np.array_equal(d_out.get(), frames), "{}: GPU decode_device() mismatch".format(codec_name)
         compared += frames.nbytes
@@ -170,13 +170,14 @@ def main():
         frames = make_frames(nframes=args.frames)
 
     total_compared = 0
-    with slabitz.Decoder(device=0) as dec:
-        for codec, name, block_bytes in ((slabitz.LZ4, "lz4", 57344), (slabitz.ZSTD, "zstd", 253952)):
+    with slabitz.Codec(device=0) as gpu:
+        for codec, name in ((slabitz.LZ4, "lz4"), (slabitz.ZSTD, "zstd")):
+            block_bytes = slabitz.ENCODE_BLOCK_BYTES[codec]
             if bitshuffle_filter(block_bytes // frames.dtype.itemsize, name) is None:
                 print("{:4s}: not run (hdf5plugin {} has no bitshuffle-{})".format(
                     name.upper(), hdf5plugin.version, name))
                 continue
-            total_compared += roundtrip_codec(dec, frames, codec, name, block_bytes)
+            total_compared += roundtrip_codec(gpu, frames, codec, name, block_bytes)
 
     assert total_compared > 0
     print("PASS: total verified {} bytes".format(total_compared))

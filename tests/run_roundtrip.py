@@ -31,7 +31,6 @@ from outcome import finish  # noqa: E402
 from sbzlib import load, read_buf, Span, make_dctx  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-LIB = os.path.join(ROOT, "build", "libslabitz.so")
 KDIR = os.environ.get("SLABITZ_KERNEL_DIR", os.path.join(ROOT, "build"))
 LEVELS = list(range(1, 20))
 SIZES = [1, 4, 16, 64, 256, 1024, 4096, 16384, 65536, 262144,

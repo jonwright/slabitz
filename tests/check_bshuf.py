@@ -2,7 +2,7 @@
 """crunch / portable-cards check for sbz_dctx_bshuf_decompress (in `sbz test` since T30).
 
 No numpy, hdf5plugin, cupy, pytest or zstandard: it only needs the built
-libslabitz.so, a kernel directory, and the baked reference data in
+libslabitz_internal.so, a kernel directory, and the baked reference data in
 tests/data/crunch (written by tools/gen_crunch_data.py). It decodes each reference
 chunk on the GPU and compares BshufOutput byte-for-byte with the expected bytes,
 printing a per-case result and a GB/s rate, then reports the device compute
@@ -10,7 +10,7 @@ capability so you can confirm you are on the target card. Ends with
 `compared <N> bytes` (tests/outcome.py rule; exit 0 pass, 1 fail).
 
 Usage (from the repository root; the defaults are these paths):
-  python3 tests/check_bshuf.py --lib build/libslabitz.so --kernels build \
+  python3 tests/check_bshuf.py --lib build/libslabitz_internal.so --kernels build \
       --data tests/data/crunch
   --kernels defaults to $SLABITZ_KERNEL_DIR when it is set (e.g. build/sm_35 on crunch).
 """
@@ -56,7 +56,7 @@ def query_device():
 def main():
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("--lib", default=os.path.join(root, "build", "libslabitz.so"))
+    ap.add_argument("--lib", default=os.path.join(root, "build", "libslabitz_internal.so"))
     ap.add_argument("--kernels",
                     default=os.environ.get("SLABITZ_KERNEL_DIR") or os.path.join(root, "build"),
                     help="kernel directory (build/<sub>/<cubin>, or a portable set)")

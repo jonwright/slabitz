@@ -1,8 +1,9 @@
 """One copy of the ctypes helpers the tests, bench and tools share (T31 Part C).
 
-This is the ONLY place in tests/, bench/ and tools/ that loads libslabitz.so.  T33
-will point the tests at an internal build of the library by changing `lib_path()`
-(or the resolved path in `load()`).
+This is the ONLY place in tests/, bench/ and tools/ that loads the library: the
+internal build, build/libslabitz_internal.so, the same sources as libslabitz.so with
+the sbz_dctx_* and sbz_ectx_* functions exported as well.  The slabitz package, and so
+tests/test_python.py and the examples, loads the release build.
 
 Every function the scripts use from the public API (sbz_ctx_*, sbz_bshuf_*,
 sbz_zstd_*, sbz_version) and the internal API (sbz_dctx_*, sbz_ectx_*) is
@@ -38,18 +39,18 @@ _I32 = ct.c_int
 
 
 def lib_path(path=None):
-    """Path to libslabitz.so: the argument, else $SLABITZ_LIB, else ROOT/build.
+    """Path to the library: the argument, else $SLABITZ_LIB, else the internal build.
 
     The scripts build the library with `make` before loading (a
-    `run(["make", "-s", "-C", ROOT])` call), so ROOT/build/libslabitz.so exists
-    by the time load() runs.  SLABITZ_LIB overrides it (bench/gate.py uses it to
+    `run(["make", "-s", "-C", ROOT])` call), so ROOT/build/libslabitz_internal.so
+    exists by the time load() runs.  SLABITZ_LIB overrides it (bench/gate.py uses it to
     measure another commit)."""
     if path is not None:
         return path
     env = os.environ.get("SLABITZ_LIB")
     if env:
         return env
-    return os.path.join(ROOT, "build", "libslabitz.so")
+    return os.path.join(ROOT, "build", "libslabitz_internal.so")
 
 
 def kernel_dir():
@@ -82,6 +83,14 @@ class Geom(ct.Structure):
         ("chunkBytes", _U64),
         ("blockBytes", _U32),
     ]
+
+
+class Options(ct.Structure):
+    """struct sbz_options: the optional last argument of the bitshuffle calls."""
+    _fields_ = [("size", _U32), ("flags", _U32), ("block_bytes", _U32)]
+
+
+OPT_ENC_WIDE = 1  # SBZ_OPT_ENC_WIDE
 
 
 class Counters(ct.Structure):
@@ -144,17 +153,19 @@ def load(path=None):
         ct.POINTER(_U64), ct.POINTER(_U32), ct.POINTER(_U64)]
     _fn(lib, "sbz_bshuf_decode_device").argtypes = [
         _P, _I32, ct.POINTER(Geom), _U64, ct.POINTER(Chunk), _U32,
-        _U64, _U64, _U64, _U64, _P]
+        _U64, _U64, _U64, _U64, _P, _P]
     _fn(lib, "sbz_bshuf_decode").argtypes = [
         _P, _I32, _U32, _P, _U64, ct.POINTER(Chunk),
-        _U32, _U64, _U64, _U64, _U64, _P]
+        _U32, _U64, _U64, _U64, _U64, _P, _P]
     _fn(lib, "sbz_zstd_decode").argtypes = [
         _P, _P, _SZ, _U64, ct.POINTER(Chunk), _U32,
         _U64, _U64, _U64, _P]
     _fn(lib, "sbz_bshuf_encode_bound").restype = _U64
     _fn(lib, "sbz_bshuf_encode_bound").argtypes = [_U32, _U32, _U32, _U64]
     _fn(lib, "sbz_bshuf_encode_device").argtypes = [
-        _P, _I32, _U32, _U32, _U64, _U32, _U64, _U64, _U64, _U64, _P]
+        _P, _I32, _U32, _U32, _U64, _U32, _U64, _U64, _U64, _U64, _P, _P]
+    _fn(lib, "sbz_bshuf_encode_scratch_bytes").restype = _U64
+    _fn(lib, "sbz_bshuf_encode_scratch_bytes").argtypes = [_U32, _U32, _U32, _U64, _I32]
 
     # ---- internal decode API (src/sbz_chain.h) ------------------------------
     _fn(lib, "sbz_dctx_create_cuda").restype = _P

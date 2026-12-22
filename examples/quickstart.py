@@ -27,10 +27,10 @@ def main():
     frame = make_synthetic_detector_frame()
     compared_bytes = 0
 
-    with slabitz.Decoder(device=0) as dec:
+    with slabitz.Codec(device=0) as gpu:
         for name, codec in (("ZSTD", slabitz.ZSTD), ("LZ4", slabitz.LZ4)):
             # 1. Encode on GPU
-            chunk = dec.encode(frame, codec=codec)
+            chunk = gpu.encode(frame, codec=codec)
 
             # 2. Inspect filter-32008 chunk header
             detected = slabitz.codec_of_chunk(chunk)
@@ -39,8 +39,8 @@ def main():
             assert geom.chunk_bytes == frame.nbytes
 
             # 3. Decode back on GPU
-            out, err = dec.decode([chunk], detected, frame.dtype, frame.shape)
-            dec.wait()
+            out, err = gpu.decode([chunk], detected, frame.dtype, frame.shape)
+            gpu.wait()
             assert (err.get() == 0).all()
 
             decoded = out.get()[0]

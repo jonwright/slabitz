@@ -6,7 +6,7 @@ first --frames frames) and prints the counters and the parse buffers, even if th
 parse fails. Run it with the same input on a known-good GPU and on the card under
 test, and diff the two outputs. Only needs Python 3 (ctypes), like tests/check_bshuf.py.
 
-  python3 tools/dump_parse.py --lib build/libslabitz.so --kernels build/sm_35 \\
+  python3 tools/dump_parse.py --lib build/libslabitz_internal.so --kernels build/sm_35 \\
       --chunk tests/data/crunch/z-l9-text.chunk.bin [--frames 1] [--n 16]
 """
 from __future__ import print_function, division

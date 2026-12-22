@@ -50,18 +50,23 @@ Older drivers, and devices without pools: cuMemAlloc / cuMemFree.
 from __future__ import absolute_import, division, print_function
 
 import ctypes
+import os
 import threading
 
 import numpy as np
 
+from ._errors import CudaError, NoDevice, OutOfMemory, SlabitzError
+
 
 def _load():
-    for name in ("libcuda.so.1", "libcuda.so", "nvcuda.dll"):
-        try:
-            return ctypes.CDLL(name)
-        except OSError:
-            pass
-    raise ImportError("no CUDA driver (libcuda) found")
+    # CUDA_DRIVER: as in the C library (src/sbz_cuda.c), which must open the same file
+    for name in (os.environ.get("CUDA_DRIVER"), "libcuda.so.1", "libcuda.so", "nvcuda.dll"):
+        if name:
+            try:
+                return ctypes.CDLL(name)
+            except OSError:
+                pass
+    raise NoDevice("no CUDA driver (libcuda) found")
 
 
 _cu = _load()
@@ -136,21 +141,19 @@ CU_EVENT_DISABLE_TIMING = 2
 CU_MEMHOSTALLOC_PORTABLE = 1
 
 
-class CudaError(RuntimeError):
-    pass
-
-
 def _check(rc):
     if rc:
         s = ctypes.c_char_p()
         cuGetErrorString(rc, ctypes.byref(s))
-        raise CudaError("CUDA driver error %d: %s" % (rc, s.value.decode() if s.value else "?"))
+        # CUDA_ERROR_OUT_OF_MEMORY; _NO_DEVICE and _INVALID_DEVICE
+        cls = OutOfMemory if rc == 2 else NoDevice if rc in (100, 101) else CudaError
+        raise cls("CUDA driver error %d: %s" % (rc, s.value.decode() if s.value else "?"))
 
 
 try:
     _check(cuInit(0))
-except CudaError as e:  # a driver but no usable GPU: as for a missing driver, an ImportError
-    raise ImportError("CUDA driver: %s" % e)
+except SlabitzError as e:  # a driver but no usable GPU: as for a missing driver
+    raise NoDevice("CUDA driver: %s" % e)
 _tls = threading.local()  # .stream: the current stream of this thread
 _ctx = {}  # device -> primary context
 _ctx_lock = threading.Lock()
@@ -262,7 +265,10 @@ class device(object):
         _check(cuCtxSetCurrent(self.prev))
 
 
-def synchronize(dev):
+def synchronize(dev=None):
+    """Wait for all work queued on device `dev` (None: the current device)."""
+    if dev is None:
+        dev = current_device()
     with device(dev):
         _check(cuCtxSynchronize())
 
@@ -342,7 +348,7 @@ def _free_after(dev, ptr, streams):
         for s in [None] + list(streams):
             _wait(fs, s)
         _check(cuMemFreeAsync(ptr, fs))
-    except CudaError:  # a stream already destroyed, say: wait for the whole device instead
+    except SlabitzError:  # a stream already destroyed, say: wait for the whole device instead
         cuCtxSynchronize()
         cuMemFreeAsync(ptr, None)
 
@@ -381,7 +387,13 @@ class _Borrowed(object):
 class ndarray(object):
     """A C-contiguous device array: slicing along the first axis, .set, .get, .view, .size.  Other
     libraries take it without a copy through __cuda_array_interface__ (cupy, numba, torch, pycuda)
-    or DLPack (torch, jax, tensorflow, cupy)."""
+    or DLPack (torch, jax, tensorflow, cupy).
+
+    An array returned by Codec.decode() is filled by work that may still be queued, and that
+    Codec.wait() may have to do again.  Reading it (.get, numpy.asarray) or handing it to another
+    library runs that wait first, and raises its errors.  .ptr is the bare address, with no wait."""
+
+    _call = None  # the queued call that fills this array (an object with .finish()), if any
 
     def __init__(self, shape, dtype, alloc=None, offset=0):
         self.shape = tuple(int(s) for s in (shape if isinstance(shape, (tuple, list)) else (shape,)))
@@ -391,9 +403,37 @@ class ndarray(object):
         self._alloc = alloc if alloc is not None else _Alloc(self.nbytes)
         self.ptr = self._alloc.ptr + offset
 
+    def _complete(self):
+        """Wait for the queued call that fills this array, if it has not been waited for."""
+        call = self._call
+        if call is not None:
+            call.finish()
+            self._call = None
+
+    def __repr__(self):
+        return "<slabitz.cuda.ndarray shape=%s dtype=%s device=%d>" % (
+            self.shape, self.dtype, self._alloc.dev)
+
+    def __len__(self):
+        if not self.shape:
+            raise TypeError("len() of a 0-dimensional array")
+        return self.shape[0]
+
+    def __array__(self, dtype=None, copy=None):
+        """numpy.asarray(a): a host copy."""
+        if copy is False:
+            raise ValueError("a device array cannot be read by the host without a copy")
+        a = self.get()
+        return a if dtype is None else a.astype(dtype, copy=False)
+
     @property
     def __cuda_array_interface__(self):
-        """Version 3.  The data is complete when the GPU classes hand an array out: no stream."""
+        """Version 3.  The data is complete once this returns: no stream."""
+        self._complete()
+        return self._interface()
+
+    def _interface(self):
+        """__cuda_array_interface__ without the wait, for work queued behind the call."""
         return {"shape": self.shape, "typestr": self.dtype.str, "data": (self.ptr, False),
                 "strides": None, "version": 3, "stream": None}
 
@@ -406,6 +446,7 @@ class ndarray(object):
         consumer's (torch.from_dlpack and cupy.from_dlpack pass their current stream), is recorded
         as with record_stream, unless it is a default stream (1: legacy, always waited for; 2:
         per-thread, not recorded) or none (None, -1)."""
+        self._complete()
         if copy:
             raise BufferError("a device array is exported without a copy")
         if dl_device is not None and tuple(dl_device) != self.__dlpack_device__():
@@ -420,18 +461,24 @@ class ndarray(object):
         start, stop, _ = key.indices(self.shape[0])
         stop = max(stop, start)
         row = self.nbytes // max(self.shape[0], 1)
-        return ndarray(
+        a = ndarray(
             (stop - start,) + self.shape[1:], self.dtype, self._alloc,
             self.ptr - self._alloc.ptr + start * row,
         )
+        a._call = self._call
+        return a
 
     def view(self, dtype):
         dtype = np.dtype(dtype)
         if len(self.shape) != 1 or self.nbytes % dtype.itemsize:
             raise ValueError("view of a 1D array whose bytes divide by the new itemsize")
-        return ndarray(self.nbytes // dtype.itemsize, dtype, self._alloc, self.ptr - self._alloc.ptr)
+        a = ndarray(self.nbytes // dtype.itemsize, dtype, self._alloc, self.ptr - self._alloc.ptr)
+        a._call = self._call
+        return a
 
     def set(self, host, stream=None):
+        """Copy a host array in, queued on `stream` (default: the current one)."""
+        self._complete()
         host = np.ascontiguousarray(host)
         if host.nbytes > self.nbytes:
             raise ValueError("%d bytes into a %d-byte device array" % (host.nbytes, self.nbytes))
@@ -441,6 +488,7 @@ class ndarray(object):
 
     def get(self, out=None, stream=None):
         """A host copy; returns once the copy has landed."""
+        self._complete()
         if out is None:
             out = np.empty(self.shape, self.dtype)
         if out.nbytes != self.nbytes or not out.flags.c_contiguous:
@@ -464,6 +512,7 @@ class ndarray(object):
 
     def fill(self, byte, stream=None):
         """Every byte set to `byte`; returns once done."""
+        self._complete()
         h = stream.handle if stream is not None else _current_stream()
         with device(self._alloc.dev):  # multi-GPU: the array's device, whatever is current
             _check(cuMemsetD8Async(self.ptr, byte, self.nbytes, h))

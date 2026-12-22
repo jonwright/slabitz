@@ -17,7 +17,7 @@ them, keep references, and pass them through :class:`_Kernel`.
 import ctypes as _ct
 import os
 
-__all__ = ["Driver", "DeviceMemory", "load"]
+__all__ = ["Driver", "DeviceMemory"]
 
 _cu_cuda = None
 

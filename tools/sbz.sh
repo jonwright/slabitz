@@ -4,7 +4,7 @@
 #
 #   sbz setup                    link third_party/slang to the shared compiler (or fetch it)
 #   sbz build [--arch sm_XY]     kernels (linked from the shared cache when the
-#                                sources match, else built and published) + build/libslabitz.so
+#                                sources match, else built and published) + the two libraries (make)
 #            [--local]           never link: build the kernels in this worktree
 #   sbz build-sm35               sm_35 cubins (NVRTC 11.8) into build/sm_35
 #   sbz build-fatbins            one fatbin per kernel into build/kernels

@@ -18,6 +18,9 @@ SBZ_ERR_RETRY = -9  # in err arrays only: not decoded yet; wait() decodes it aga
 
 SBZ_CODEC_LZ4 = 1
 SBZ_CODEC_ZSTD = 2
+SBZ_CODEC_BITSHUFFLE = 3
+
+SBZ_OPT_ENC_WIDE = 1
 
 
 class Chunk(ctypes.Structure):
@@ -34,6 +37,20 @@ class Geom(ctypes.Structure):
         ("chunkBytes", ctypes.c_uint64),
         ("blockBytes", ctypes.c_uint32),
     ]
+
+
+class Options(ctypes.Structure):
+    """struct sbz_options: the optional last argument of the bitshuffle calls."""
+
+    _fields_ = [
+        ("size", ctypes.c_uint32),
+        ("flags", ctypes.c_uint32),
+        ("block_bytes", ctypes.c_uint32),
+    ]
+
+
+def options(flags=0, block_bytes=0):
+    return Options(ctypes.sizeof(Options), flags, block_bytes)
 
 
 _P = ctypes.c_void_p
@@ -118,6 +135,7 @@ def load_library(path=None):
         _U64,
         _U64,
         _P,
+        ctypes.POINTER(Options),
     )
     _sig(
         lib,
@@ -135,6 +153,7 @@ def load_library(path=None):
         _U64,
         _U64,
         _P,
+        ctypes.POINTER(Options),
     )
     _sig(
         lib,
@@ -175,7 +194,9 @@ def load_library(path=None):
         _U64,
         _U64,
         _P,
+        ctypes.POINTER(Options),
     )
+    _sig(lib, "sbz_bshuf_encode_scratch_bytes", _U64, _U32, _U32, _U32, _U64, _I32)
     _sig(lib, "sbz_ctx_wait", _I32, _P)
     _sig(lib, "sbz_ctx_query", _I32, _P)
     _sig(lib, "sbz_ctx_alloc_count", _U64, _P)

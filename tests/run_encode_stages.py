@@ -35,7 +35,6 @@ from sbzlib import load  # noqa: E402
 from sbzlib import PrimaryCuda  # noqa: E402
 from paths import examples as paths_examples, pac_lib as paths_pac_lib  # noqa: E402
 
-LIB = os.path.join(ROOT, "build", "libslabitz.so")
 KDIR = os.environ.get("SLABITZ_KERNEL_DIR", os.path.join(ROOT, "build"))
 
 

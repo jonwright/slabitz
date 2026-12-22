@@ -27,6 +27,8 @@ tests/run_async_queue.py
 tests/run_bslz4_device.py
 tests/run_bshuf_device.py
 tests/run_api.py
+tests/run_public_api.py
+tests/run_install.py
 tests/run_unshuffle_slow.py
 tests/run_unshuffle_warp.py
 tests/run_synth_decode.py
@@ -44,3 +46,4 @@ tests/run_gpu_corrupt.py --require-zero
 
 [not-kernel-dir]
 # script, then why run_suite_kernel_dir.sh does not run it against a kernel directory
+tests/run_install.py installs build/kernels, whatever directory is under test

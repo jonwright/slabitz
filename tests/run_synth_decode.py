@@ -39,7 +39,6 @@ from outcome import finish, data_missing  # noqa: E402
 from sbzlib import load, read_buf, Span, make_dctx  # noqa: E402
 from paths import synth as paths_synth  # noqa: E402
 DATA = os.path.join(HERE, "data", "synth")
-LIB = os.path.join(ROOT, "build", "libslabitz.so")
 KDIR = os.environ.get("SLABITZ_KERNEL_DIR", os.path.join(ROOT, "build"))
 SYNTH = paths_synth()
 

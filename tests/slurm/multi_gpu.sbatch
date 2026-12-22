@@ -87,7 +87,7 @@ stage() {  # stage NAME CMD...: run, report, remember a failure
 # 1) the library, as release.yml builds the ppc64le wheel's
 mkdir -p build/ppc64le
 stage build-lib $CC -O2 -Wall -Wextra -std=c99 -D_POSIX_C_SOURCE=200809L -Iinclude \
-    -fPIC -fvisibility=hidden -shared \
+    -fPIC -fvisibility=hidden -DSBZ_EXPORT_INTERNAL -shared \
     src/host_walk.c src/sbz_cuda.c src/sbz_chain.c src/sbz_encode.c \
     -o build/ppc64le/libslabitz.so -ldl || exit 1
 
@@ -112,7 +112,7 @@ elif [ "$MODE" != "--quick" ]; then
     # (inside an image there may be no compiler)
     stage make-tree make -s -C "$TREE" CC=$CC PATCHELF=true all build/fuzz_encode \
         build/fuzz_host_walk || exit 1
-    export SLABITZ_LIB="$TREE/build/libslabitz.so"
+    export SLABITZ_LIB="$TREE/build/libslabitz_internal.so"
     export PYTHONPATH="$TREE${EXTRA:+:$EXTRA}"
     if [ -n "${P9_IMAGE:-}" ]; then
         # the ASan fuzz binaries were linked by the host gcc: give them its sanitizer

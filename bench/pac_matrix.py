@@ -22,7 +22,6 @@ from py23 import perf_counter  # noqa: E402
 from h5compat import read_chunk, bitshuffle_filter  # noqa: E402
 from sbzlib import load as load_slabitz, Span, read_buf  # noqa: E402
 from paths import pac_lib as paths_pac_lib, examples as paths_examples  # noqa: E402
-LIB = os.path.join(ROOT, "build", "libslabitz.so")
 KDIR = os.environ.get("SLABITZ_KERNEL_DIR", os.path.join(ROOT, "build"))
 
 
