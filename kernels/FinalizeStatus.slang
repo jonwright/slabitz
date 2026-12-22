@@ -18,6 +18,7 @@
 //   1: plain zstd (mapFrameStatus(inFrameStatus[i]))
 //   2: bitshuffle-zstd device-walk, uniform framesPerChunk frames per chunk
 //   3: bitshuffle-zstd host-walk, variable frame range inChunkRanges[i] = {start, count}
+//   4: sparse: as 3, and inChunkStatus[i] != 0 -> SBZ_ERR_CORRUPT
 #include "slang_compat.h"
 #include "zstdgpu_shaders.h"
 
@@ -105,6 +106,11 @@ void main(StructuredBuffer<zstdgpu_Counters> inCounters,
     }
     else
     {
+        if (mode == 4u)
+        {
+            if (inChunkStatus[i] != 0u)
+                err = -5;
+        }
         const uint2 r = inChunkRanges[i];
         for (uint32_t k = 0u; k < r.y; ++k)
         {

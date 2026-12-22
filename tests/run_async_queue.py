@@ -119,10 +119,10 @@ def case_host_overflow(lib, cu, si, ce):
     try:
         one_src, one_sp = make_spans(si.raws[:1])
         rc = lib.sbz_bshuf_decode(ctx, SBZ_CODEC_ZSTD, si.elem, one_src, 0, one_sp, 1,
-                                  d_dst, 0, ce.out, d_err, None, None)
+                                  d_dst, 0, ce.out, d_err, None)
         check("1.1 warm-up call", rc == SBZ_OK and lib.sbz_ctx_wait(ctx) == SBZ_OK)
         rc = lib.sbz_bshuf_decode(ctx, SBZ_CODEC_ZSTD, ce.elem, ce.src, 0, ce.spans, ce.n,
-                                  d_dst, 0, ce.out, d_err, None, None)
+                                  d_dst, 0, ce.out, d_err, None)
         check("1.1 queue", rc == SBZ_OK, lib.sbz_ctx_error(ctx))
         rc = lib.sbz_ctx_wait(ctx)
         check("1.1 wait", rc == SBZ_OK, "rc %d %s" % (rc, lib.sbz_ctx_error(ctx)))
@@ -150,10 +150,10 @@ def case_queued_overflow(lib, cu, si, ce, device):
             if device:
                 rc = lib.sbz_bshuf_decode_device(ctx, SBZ_CODEC_ZSTD, ct.byref(j.geom), d_srcs[k],
                                                  j.spans, j.n, d_dsts[k], 0, j.out, d_errs[k],
-                                                 stream, None)
+                                                 stream)
             else:
                 rc = lib.sbz_bshuf_decode(ctx, SBZ_CODEC_ZSTD, j.elem, j.src, d_srcs[k], j.spans,
-                                          j.n, d_dsts[k], 0, j.out, d_errs[k], stream, None)
+                                          j.n, d_dsts[k], 0, j.out, d_errs[k], stream)
             check("%s queue %d" % (tag, k), rc == SBZ_OK, lib.sbz_ctx_error(ctx))
         assert cu.cuStreamSynchronize(stream) == 0
         errs0 = d_to_int32s(cu, d_errs[0], jobs[0].n)
@@ -188,7 +188,7 @@ def case_encode_overflow(lib, cu):
             caps = [64, cap, cap]
             for k in range(3):
                 rc = lib.sbz_bshuf_encode_device(ctx, codec, 2, blk, d_src, 1, fb, d_dst[k],
-                                                 caps[k], d_offs[k], None, None)
+                                                 caps[k], d_offs[k], None)
                 assert rc == SBZ_OK
             rc = lib.sbz_ctx_wait(ctx)
             check("1.3 codec %d: wait reports the overflow of call 0" % codec,
@@ -219,7 +219,7 @@ def case_staging_ring(lib, cu, si, codec, ncalls=8):
         # warm-up: allocations happen here, not while the ring is under test
         sp = si.spans
         assert lib.sbz_bshuf_decode_device(ctx, codec, ct.byref(si.geom), d_src, sp, n,
-                                           d_dsts[0], 0, si.out, 0, stream, None) == SBZ_OK
+                                           d_dsts[0], 0, si.out, 0, stream) == SBZ_OK
         assert lib.sbz_ctx_wait(ctx) == SBZ_OK
         for _ in range(4):
             assert cu.cuMemsetD32Async(d_big, 0x12345678, big_n, stream) == 0
@@ -233,7 +233,7 @@ def case_staging_ring(lib, cu, si, codec, ncalls=8):
             keep.append(spk)
             orders.append(order)
             rc = lib.sbz_bshuf_decode_device(ctx, codec, ct.byref(si.geom), d_src, spk, n,
-                                             d_dsts[k], 0, si.out, 0, stream, None)
+                                             d_dsts[k], 0, si.out, 0, stream)
             check("%s queue %d" % (tag, k), rc == SBZ_OK, lib.sbz_ctx_error(ctx))
         rc = lib.sbz_ctx_wait(ctx)
         check("%s wait" % tag, rc == SBZ_OK, "rc %d %s" % (rc, lib.sbz_ctx_error(ctx)))
@@ -260,7 +260,7 @@ def case_stale_lz4_status(lib, cu, lz):
     d_err = d_alloc(cu, 4 * lz.n)
     try:
         rc = lib.sbz_bshuf_decode(ctx, SBZ_CODEC_LZ4, lz.elem, src, 0, spans, lz.n, d_dst, 0,
-                                  lz.out, d_err, None, None)
+                                  lz.out, d_err, None)
         if rc == SBZ_OK:
             rc = lib.sbz_ctx_wait(ctx)
         check("1.7 corrupt LZ4 call fails", rc == SBZ_ERR_CORRUPT, "rc %d" % rc)
@@ -290,10 +290,10 @@ def case_tight_dev_src(lib, cu, ce):
         for device in (True, False):
             if device:
                 rc = lib.sbz_bshuf_decode_device(ctx, SBZ_CODEC_ZSTD, ct.byref(ce.geom), d_src,
-                                                 ce.spans, ce.n, d_dst, 0, ce.out, 0, None, None)
+                                                 ce.spans, ce.n, d_dst, 0, ce.out, 0, None)
             else:
                 rc = lib.sbz_bshuf_decode(ctx, SBZ_CODEC_ZSTD, ce.elem, ce.src, d_src, ce.spans,
-                                          ce.n, d_dst, 0, ce.out, 0, None, None)
+                                          ce.n, d_dst, 0, ce.out, 0, None)
             if rc == SBZ_OK:
                 rc = lib.sbz_ctx_wait(ctx)
             check("1.6 dev_src + 64 B slack (%s)" % ("device" if device else "host"), rc == SBZ_OK,

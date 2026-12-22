@@ -15,10 +15,27 @@
 
 #include "bit_unshuffle.slangh"
 
+// The zigzag variant of BitShuffleEncode maps each element as it is loaded, before the
+// OR that finds zero upper bytes; without SBZ_ZIGZAG these are empty.
+#ifdef SBZ_ZIGZAG
+#define BSE_ZZ_PARAM , SbzBlockCenter center
+#define BSE_ZZ_ARG , center
+#define BSE_ZZ_32(v) zz_encode32(v, elemSize, center)
+#else
+#define BSE_ZZ_PARAM
+#define BSE_ZZ_ARG
+#define BSE_ZZ_32(v) v
+#endif
+
 #define SBZ_ENC_CODEC_LZ4 1u
 #define SBZ_ENC_CODEC_ZSTD 2u
 #define SBZ_ZSTD_BLOCKSIZE_MAX 131072u
 #define SBZ_ENC_MAX_PIECES 256u
+
+// SbzEncBlockMeta.flags in a sparse encode
+#define SBZ_ENC_BLOCK_SPARSE 2u // [event offsets | event values]; zeroFrom = their bytes
+#define SBZ_ENC_BLOCK_RAW 4u    // too small to compress: blockBytes 0, zeroFrom = its bytes
+#define SBZ_ENC_MIN_ELEMS 64u   // blocks of fewer elements (or events) are not compressed
 
 // Packed 8-byte sequence:
 //   w0[17:0]  = litLen (0..131072, <= SBZ_ZSTD_BLOCKSIZE_MAX)
@@ -70,6 +87,8 @@ struct SbzEncBlockMeta
     uint32_t totalLits;      // written by PacParse: total literal bytes in block
     uint32_t numZstdBlocks;  // written by PacParse: number of zstd blocks (delimiters)
     uint32_t flags;          // input bits 8..15: tailBytes (< 64); output bit 0: narrow reduced keep < elemSize
+                             // sparse encode (SparseScan, SparseShuffle) also: SBZ_ENC_BLOCK_*, and
+                             // bits 16..23: 8 * this = bit planes of the block (PacParseSp)
 };
 
 struct SbzEncSubMeta
@@ -104,7 +123,7 @@ void bse_transpose_group(StructuredBuffer<uint8_t> inRaw,
                          uint32_t inByteOff, uint32_t outByteOff,
                          uint32_t blockElems, uint32_t elemSize,
                          uint32_t g,
-                         inout uint32_t orLo, inout uint32_t orHi)
+                         inout uint32_t orLo, inout uint32_t orHi BSE_ZZ_PARAM)
 {
     const uint32_t baseElem = g * 32u;
     const uint32_t remElems = blockElems - baseElem;
@@ -127,7 +146,7 @@ void bse_transpose_group(StructuredBuffer<uint8_t> inRaw,
     {
         for (uint32_t m = 0u; m < validElems; ++m)
         {
-            const uint32_t v = uint32_t(inRaw[srcBase + m]);
+            const uint32_t v = BSE_ZZ_32(uint32_t(inRaw[srcBase + m]));
             aLo[m] = v;
             orLo |= v;
         }
@@ -137,7 +156,7 @@ void bse_transpose_group(StructuredBuffer<uint8_t> inRaw,
         for (uint32_t m = 0u; m < validElems; ++m)
         {
             const uint32_t o = srcBase + m * 2u;
-            const uint32_t v = uint32_t(inRaw[o]) | (uint32_t(inRaw[o + 1u]) << 8u);
+            const uint32_t v = BSE_ZZ_32(uint32_t(inRaw[o]) | (uint32_t(inRaw[o + 1u]) << 8u));
             aLo[m] = v;
             orLo |= v;
         }
@@ -146,7 +165,7 @@ void bse_transpose_group(StructuredBuffer<uint8_t> inRaw,
     {
         for (uint32_t m = 0u; m < validElems; ++m)
         {
-            const uint32_t v = bse_load_u32_le(inRaw, srcBase + m * 4u);
+            const uint32_t v = BSE_ZZ_32(bse_load_u32_le(inRaw, srcBase + m * 4u));
             aLo[m] = v;
             orLo |= v;
         }
@@ -156,8 +175,14 @@ void bse_transpose_group(StructuredBuffer<uint8_t> inRaw,
         for (uint32_t m = 0u; m < validElems; ++m)
         {
             const uint32_t o = srcBase + m * 8u;
+#ifdef SBZ_ZIGZAG
+            const uint2 z = zz_encode64(uint2(bse_load_u32_le(inRaw, o), bse_load_u32_le(inRaw, o + 4u)), center);
+            const uint32_t lo = z.x;
+            const uint32_t hi = z.y;
+#else
             const uint32_t lo = bse_load_u32_le(inRaw, o);
             const uint32_t hi = bse_load_u32_le(inRaw, o + 4u);
+#endif
             aLo[m] = lo;
             aHi[m] = hi;
             orLo |= lo;

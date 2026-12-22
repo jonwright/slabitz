@@ -5,9 +5,10 @@
     (tests/bshuf_compat.py) for u8 to u64, block sizes 0 to 248 KiB, partial last blocks
     and leftover elements; chunks written by hdf5plugin (cname 'none') decoded, and
     encoded ones read back by it;
+  - chunks of fewer than 8 elements, all codecs;
   - any alignment of dev_src and dev_dst, all codecs, with guard bytes around the
     output, also for a zstd call that is decoded again in the wait;
-  - sbz_options: older, newer and wrong ones;
+  - the wide transpose (internal) gives the same chunks; wrong arguments;
   - sbz_bshuf_encode_scratch_bytes;
   - encode calls return while earlier ones still run.
 """
@@ -61,7 +62,7 @@ class Gpu(object):
         self.cu.htod(p, b"\x5a" * off + data + b"\x5a" * slack)
         return p, p + off
 
-    def encode(self, codec, elem, block, frames, src_off=0, dst_off=0, opts=None):
+    def encode(self, codec, elem, block, frames, src_off=0, dst_off=0):
         """The chunks of `frames` (nframes, n), encoded in one call."""
         lib, cu = self.lib, self.cu
         nf, fb = frames.shape[0], frames[0].nbytes
@@ -72,7 +73,7 @@ class Gpu(object):
         cu.htod(pd, np.full(dst_off + cap + 32, GUARD, np.uint8).tobytes())
         po = cu.alloc(8 * (nf + 1))
         self.ok(lib.sbz_bshuf_encode_device(self.ctx, codec, elem, block, src, nf, fb, pd + dst_off,
-                                            cap, po, None, opts))
+                                            cap, po, None))
         self.ok(lib.sbz_ctx_wait(self.ctx))
         offs = np.frombuffer(cu.dtoh(po, 8 * (nf + 1)), np.uint64).astype(np.int64)
         host = np.frombuffer(cu.dtoh(pd, dst_off + cap + 32), np.uint8)
@@ -86,7 +87,10 @@ class Gpu(object):
     def decode(self, codec, elem, block, chunks, frame_bytes, how="device", src_off=0, dst_off=0,
                stride=0, gap=0):
         """The decoded chunks, one row each. how: 'device' (sbz_bshuf_decode_device),
-        'host' (sbz_bshuf_decode uploads) or 'both' (host_src and dev_src)."""
+        'host' (sbz_bshuf_decode uploads) or 'both' (host_src and dev_src). Uncompressed
+        chunks do not say their block size: only 'device' takes one other than the default."""
+        if codec == RAW and block not in (0, 8192):
+            how = "device"
         lib, cu = self.lib, self.cu
         n = len(chunks)
         spans, blob = (sbzlib.Chunk * n)(), b""
@@ -104,12 +108,10 @@ class Gpu(object):
         if how == "device":
             g = sbzlib.Geom(elem, frame_bytes, block)
             self.ok(lib.sbz_bshuf_decode_device(self.ctx, codec, ct.byref(g), src, spans, n,
-                                                pd + dst_off, stride, cap, pe, None, None))
+                                                pd + dst_off, stride, cap, pe, None))
         else:
-            o = sbzlib.Options(ct.sizeof(sbzlib.Options), 0, block)
             self.ok(lib.sbz_bshuf_decode(self.ctx, codec, elem, blob, src if how == "both" else 0,
-                                         spans, n, pd + dst_off, stride, cap, pe, None,
-                                         ct.byref(o) if codec == RAW else None))
+                                         spans, n, pd + dst_off, stride, cap, pe, None))
         self.ok(lib.sbz_ctx_wait(self.ctx))
         err = np.frombuffer(cu.dtoh(pe, 4 * n), np.int32)
         assert (err == 0).all(), err
@@ -152,6 +154,22 @@ def check_raw(gpu, rng):
                 compared += a.nbytes
                 cases += 1
     print("raw bitshuffle vs %s: %d cases, compared %d bytes" % (BACKEND, cases, compared))
+    return compared
+
+
+def check_tiny(gpu, rng):
+    """Chunks of fewer than 8 elements: a header and the elements, no block."""
+    compared = 0
+    for codec in (LZ4, ZSTD, RAW):
+        for dtype in (np.uint8, np.uint16, np.uint32, np.uint64):
+            for n in (1, 5, 7):
+                a = frames_of(rng, dtype, n)
+                chunks = gpu.encode(codec, a.itemsize, 8192, a)
+                for how in ("device", "host", "both"):
+                    d = gpu.decode(codec, a.itemsize, 8192, chunks, a[0].nbytes, how)
+                    assert d.tobytes() == a.tobytes(), (NAME[codec], dtype, n, how)
+                    compared += a.nbytes
+    print("chunks without a block: compared %d bytes" % compared)
     return compared
 
 
@@ -245,53 +263,51 @@ def check_zstd_frames(gpu, rng):
     return compared
 
 
-def check_options(gpu, rng):
+def wide_encode(gpu, codec, elem, block, a):
+    """The chunks from an encoder with SBZ_ENC_WIDE (src/sbz_encode.h), as one string."""
+    lib, cu = gpu.lib, gpu.cu
+    err = ct.create_string_buffer(512)
+    ec = lib.sbz_ectx_create_cuda(0, sbzlib.kernel_dir().encode(), err, len(err))
+    assert ec, err.value
+    nf, fb = a.shape[0], a[0].nbytes
+    cap = max(nf * fb, lib.sbz_bshuf_encode_bound(elem, block, nf, fb))
+    ps, src = gpu.put(a.tobytes(), 0, 0)
+    pd, po = cu.alloc(cap), cu.alloc(8 * (nf + 1))
+    rc = lib.sbz_ectx_encode_device_async(ec, codec, elem, block, src, nf, fb, pd, cap, po, None,
+                                          sbzlib.ENC_WIDE, None)
+    assert rc == OK and lib.sbz_ectx_wait_encode(ec) == OK, lib.sbz_ectx_error(ec)
+    end = int(np.frombuffer(cu.dtoh(po, 8 * (nf + 1)), np.uint64)[-1])
+    out = cu.dtoh(pd, end)
+    lib.sbz_ectx_destroy(ec)
+    for p in (ps, pd, po):
+        cu.free(p)
+    return out
+
+
+def check_arguments(gpu, rng):
     lib, cu = gpu.lib, gpu.cu
     a = frames_of(rng, np.uint16, 20000, 2)
     a[:, ::97] = 7  # upper bytes zero: the narrow transpose applies
     fb = a[0].nbytes
-    opt = sbzlib.Options
-    full = ct.sizeof(opt)
     n = 0
     for codec in (LZ4, ZSTD, RAW):
-        want = gpu.encode(codec, 2, 8192, a)
-        wide = opt(full, sbzlib.OPT_ENC_WIDE, 0)
-        assert gpu.encode(codec, 2, 8192, a, opts=ct.byref(wide)) == want
-        # an older caller: only `size` itself, or without the last field
-        assert gpu.encode(codec, 2, 8192, a, opts=ct.byref(opt(4, 0xFFFFFFFF, 0xFFFFFFFF))) == want
-        assert gpu.encode(codec, 2, 8192, a, opts=ct.byref(opt(8, 0, 0xFFFFFFFF))) == want
-        n += 3
-
-    class Newer(ct.Structure):
-        _fields_ = [("o", opt), ("later", ct.c_uint64)]
-
+        assert wide_encode(gpu, codec, 2, 8192, a) == b"".join(gpu.encode(codec, 2, 8192, a))
+        n += 1
     want = gpu.encode(LZ4, 2, 8192, a)
-    newer = Newer(opt(ct.sizeof(Newer), 0, 0), 0)
-    assert gpu.encode(LZ4, 2, 8192, a, opts=ct.byref(newer)) == want
     ps, src = gpu.put(want[0])
     pd = cu.alloc(fb)
     sp = (sbzlib.Chunk * 1)(sbzlib.Chunk(0, len(want[0])))
     g = sbzlib.Geom(2, fb, 8192)
-    newer.later = 1
-    bad = [(ct.byref(newer), "does not know"), (ct.byref(opt(0, 0, 0)), "size 0"),
-           (ct.byref(opt(full, 0x80, 0)), "flags 0x80"),
-           (ct.byref(opt(full, sbzlib.OPT_ENC_WIDE, 0)), "flags 0x1"),
-           (ct.byref(opt(full, 0, 8192)), "block_bytes")]
-    for o, text in bad:
-        rc = lib.sbz_bshuf_decode_device(gpu.ctx, LZ4, ct.byref(g), src, sp, 1, pd, 0, fb, 0, None, o)
-        assert rc == ARGS and text in gpu.error(), (rc, text, gpu.error())
-        n += 1
     # misaligned dev_err and dev_chunk_offs
-    rc = lib.sbz_bshuf_decode_device(gpu.ctx, LZ4, ct.byref(g), src, sp, 1, pd, 0, fb, pd + 2, None,
-                                     None)
+    rc = lib.sbz_bshuf_decode_device(gpu.ctx, LZ4, ct.byref(g), src, sp, 1, pd, 0, fb, pd + 2, None)
     assert rc == ARGS and "dev_err" in gpu.error(), gpu.error()
-    rc = lib.sbz_bshuf_encode_device(gpu.ctx, LZ4, 2, 8192, src, 1, 64, pd, fb, pd + 4, None, None)
+    rc = lib.sbz_bshuf_encode_device(gpu.ctx, LZ4, 2, 8192, src, 1, 64, pd, fb, pd + 4, None)
     assert rc == ARGS and "dev_chunk_offs" in gpu.error(), gpu.error()
     # uncompressed chunks of a wrong size: refused at once, nothing queued
     sp[0].size = fb - 2
-    rc = lib.sbz_bshuf_decode_device(gpu.ctx, RAW, ct.byref(g), src, sp, 1, pd, 0, fb, 0, None, None)
+    rc = lib.sbz_bshuf_decode_device(gpu.ctx, RAW, ct.byref(g), src, sp, 1, pd, 0, fb, 0, None)
     assert rc == CORRUPT and "chunk 0" in gpu.error(), (rc, gpu.error())
-    rc = lib.sbz_bshuf_encode_device(gpu.ctx, RAW, 2, 0, src, 1, 64, pd, 63, 0, None, None)
+    rc = lib.sbz_bshuf_encode_device(gpu.ctx, RAW, 2, 0, src, 1, 64, pd, 63, 0, None)
     assert rc == LIMIT, (rc, gpu.error())
     gpu.ok(lib.sbz_ctx_wait(gpu.ctx))
     cu.free(ps)
@@ -300,7 +316,7 @@ def check_options(gpu, rng):
     assert 0 < scratch[2] < fb < scratch[0] < scratch[1], scratch
     assert lib.sbz_bshuf_encode_scratch_bytes(3, 8192, 4, fb, LZ4) == 0
     assert lib.sbz_bshuf_encode_scratch_bytes(2, 8192, 4, fb, 99) == 0
-    print("options and arguments: compared %d cases" % (n + 4))
+    print("arguments: compared %d cases" % (n + 4))
     return n + 4
 
 
@@ -320,7 +336,7 @@ def check_encode_returns(gpu, rng):
             for _ in range(k):
                 t0 = perf_counter()
                 gpu.ok(lib.sbz_bshuf_encode_device(gpu.ctx, codec, 2, 65536, src, nf, fb, pd, cap, 0,
-                                                   None, None))
+                                                   None))
                 ts.append(perf_counter() - t0)
             return ts
 
@@ -344,11 +360,12 @@ def main():
     run(["make", "-s", "-C", ROOT], check=True)
     rng = default_rng(33)
     gpu = Gpu()
-    compared = check_raw(gpu, rng)
+    compared = check_tiny(gpu, rng)
+    compared += check_raw(gpu, rng)
     compared += check_raw_hdf5(gpu, rng)
     compared += check_alignment(gpu, rng)
     compared += check_zstd_frames(gpu, rng)
-    assert check_options(gpu, rng) > 0
+    assert check_arguments(gpu, rng) > 0
     check_encode_returns(gpu, rng)
     gpu.close()
     from outcome import finish

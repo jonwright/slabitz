@@ -28,6 +28,7 @@ sys.path.insert(0, ROOT)
 
 import slabitz  # noqa: E402
 from slabitz import _lib  # noqa: E402
+from outcome import finish  # noqa: E402
 
 SBZ_OK = 0
 SBZ_ERR_ARGS = -3
@@ -64,6 +65,7 @@ cuMemsetD8 = _fn("cuMemsetD8_v2", ctypes.c_uint64, ctypes.c_ubyte, ctypes.c_size
 cuPointerGetAttribute = _fn("cuPointerGetAttribute", _P, ctypes.c_int, ctypes.c_uint64)
 cuStreamCreate = _fn("cuStreamCreate", ctypes.POINTER(_P), ctypes.c_uint)
 cuStreamDestroy = _fn("cuStreamDestroy_v2", _P)
+cuStreamSynchronize = _fn("cuStreamSynchronize", _P)
 HAVE_STREAM_GET_CTX = getattr(_cu, "cuStreamGetCtx", None) is not None
 HAVE_PRIMARY = cuDevicePrimaryCtxRetain is not None
 
@@ -268,7 +270,7 @@ def call_sequence(ctx, bufs, other, label, stream=None):
     for codec in (LZ4, ZSTD):
         name = "%s %s" % (label, "lz4" if codec == LZ4 else "zstd")
         rc = lib.sbz_bshuf_encode_device(ctx, codec, ELEM, BLOCK, bufs.src, NFR, FRAME_BYTES,
-                                         bufs.comp, bufs.bound, bufs.offs, stream, None)
+                                         bufs.comp, bufs.bound, bufs.offs, stream)
         F.check(rc == SBZ_OK, "%s: encode rc %d %s" % (name, rc, errstr(ctx)))
         expect_ctx(other, name + " encode_device")
         rc = lib.sbz_ctx_wait(ctx)
@@ -281,7 +283,7 @@ def call_sequence(ctx, bufs, other, label, stream=None):
         set_current(other)
         g = geom()
         rc = lib.sbz_bshuf_decode_device(ctx, codec, ctypes.byref(g), bufs.comp, ch, NFR,
-                                         bufs.out, 0, bufs.raw.nbytes, bufs.err, stream, None)
+                                         bufs.out, 0, bufs.raw.nbytes, bufs.err, stream)
         F.check(rc == SBZ_OK, "%s: decode_device rc %d %s" % (name, rc, errstr(ctx)))
         expect_ctx(other, name + " decode_device")
         rc = lib.sbz_ctx_query(ctx)
@@ -296,7 +298,7 @@ def call_sequence(ctx, bufs, other, label, stream=None):
         bufs.clear_out()
         set_current(other)
         rc = lib.sbz_bshuf_decode(ctx, codec, ELEM, comp.ctypes.data, 0, ch, NFR, bufs.out, 0,
-                                  bufs.raw.nbytes, bufs.err, stream, None)
+                                  bufs.raw.nbytes, bufs.err, stream)
         F.check(rc == SBZ_OK, "%s: decode (host) rc %d %s" % (name, rc, errstr(ctx)))
         expect_ctx(other, name + " decode (host path)")
         rc = lib.sbz_ctx_wait(ctx)
@@ -324,19 +326,19 @@ def call_sequence(ctx, bufs, other, label, stream=None):
     ch = (_lib.Chunk * 1)()
     ch[0].offs, ch[0].size = 0, 64
     rc = lib.sbz_bshuf_decode_device(ctx, 99, ctypes.byref(g), bufs.comp, ch, 1, bufs.out, 0,
-                                     bufs.raw.nbytes, bufs.err, stream, None)
+                                     bufs.raw.nbytes, bufs.err, stream)
     F.check(rc == SBZ_ERR_ARGS, "%s: decode_device codec 99 rc %d" % (label, rc))
     expect_ctx(other, label + " decode_device bad codec")
     rc = lib.sbz_bshuf_decode(ctx, 99, ELEM, bufs.raw.ctypes.data, 0, ch, 1, bufs.out, 0,
-                              bufs.raw.nbytes, bufs.err, stream, None)
+                              bufs.raw.nbytes, bufs.err, stream)
     F.check(rc == SBZ_ERR_ARGS, "%s: decode codec 99 rc %d" % (label, rc))
     expect_ctx(other, label + " decode bad codec")
     rc = lib.sbz_bshuf_encode_device(ctx, ZSTD, 3, BLOCK, bufs.src, NFR, FRAME_BYTES, bufs.comp,
-                                     bufs.bound, bufs.offs, stream, None)
+                                     bufs.bound, bufs.offs, stream)
     F.check(rc == SBZ_ERR_ARGS, "%s: encode elem_size 3 rc %d" % (label, rc))
     expect_ctx(other, label + " encode bad elem_size")
     rc = lib.sbz_bshuf_encode_device(ctx, 99, ELEM, BLOCK, bufs.src, NFR, FRAME_BYTES, bufs.comp,
-                                     bufs.bound, bufs.offs, stream, None)
+                                     bufs.bound, bufs.offs, stream)
     F.check(rc == SBZ_ERR_ARGS, "%s: encode codec 99 rc %d" % (label, rc))
     expect_ctx(other, label + " encode bad codec")
     # ... and before it (NULL context)
@@ -387,23 +389,23 @@ def foreign_stream_check(ctx, bufs, foreign_ctx, label):
     set_current(other)
     for codec in (LZ4, ZSTD):
         rc = lib.sbz_bshuf_decode_device(ctx, codec, ctypes.byref(g), bufs.comp, ch, NFR,
-                                         bufs.out, 0, bufs.raw.nbytes, bufs.err, s, None)
+                                         bufs.out, 0, bufs.raw.nbytes, bufs.err, s)
         F.check(rc == SBZ_ERR_ARGS, "%s: foreign stream decode_device rc %d" % (label, rc))
         F.check("another CUDA context" in errstr(ctx), "%s: message %r" % (label, errstr(ctx)))
         expect_ctx(other, label + " foreign stream decode_device")
     rc = lib.sbz_bshuf_encode_device(ctx, ZSTD, ELEM, BLOCK, bufs.src, NFR, FRAME_BYTES, bufs.comp,
-                                     bufs.bound, bufs.offs, s, None)
+                                     bufs.bound, bufs.offs, s)
     F.check(rc == SBZ_ERR_ARGS, "%s: foreign stream encode rc %d" % (label, rc))
     expect_ctx(other, label + " foreign stream encode")
     rc = lib.sbz_bshuf_decode(ctx, ZSTD, ELEM, _comp.ctypes.data, 0, ch, NFR, bufs.out, 0,
-                              bufs.raw.nbytes, bufs.err, s, None)
+                              bufs.raw.nbytes, bufs.err, s)
     F.check(rc == SBZ_ERR_ARGS, "%s: foreign stream decode rc %d" % (label, rc))
     expect_ctx(other, label + " foreign stream decode")
     # nothing was queued: a valid call on the same context works
     bufs.clear_out()
     set_current(other)
     rc = lib.sbz_bshuf_decode_device(ctx, ZSTD, ctypes.byref(g), bufs.comp, ch, NFR, bufs.out, 0,
-                                     bufs.raw.nbytes, bufs.err, None, None)
+                                     bufs.raw.nbytes, bufs.err, None)
     F.check(rc == SBZ_OK, "%s: valid call after foreign stream rc %d %s" % (label, rc,
                                                                             errstr(ctx)))
     rc = lib.sbz_ctx_wait(ctx)
@@ -422,7 +424,7 @@ def own_stream_accepted(ctx, bufs, label):
     other = current()
     s = stream_in(bufs.ctx)
     rc = lib.sbz_bshuf_encode_device(ctx, ZSTD, ELEM, BLOCK, bufs.src, NFR, FRAME_BYTES, bufs.comp,
-                                     bufs.bound, bufs.offs, s, None)
+                                     bufs.bound, bufs.offs, s)
     ok = F.check(rc == SBZ_OK, "%s: encode on the borrowed context's stream refused, rc %d %s"
                  % (label, rc, errstr(ctx)))
     if ok:
@@ -434,7 +436,7 @@ def own_stream_accepted(ctx, bufs, label):
     g = geom()
     if ok:
         rc = lib.sbz_bshuf_decode_device(ctx, ZSTD, ctypes.byref(g), bufs.comp, ch, NFR,
-                                         bufs.out, 0, bufs.raw.nbytes, bufs.err, s, None)
+                                         bufs.out, 0, bufs.raw.nbytes, bufs.err, s)
         ok = F.check(rc == SBZ_OK, "%s: decode on the borrowed context's stream refused, "
                      "rc %d %s" % (label, rc, errstr(ctx)))
     if ok:
@@ -470,7 +472,7 @@ def single_gpu_checks():
         g = geom()
         ch = (_lib.Chunk * 1)()
         ch[0].offs, ch[0].size = 0, 64
-        rc = lib.sbz_bshuf_decode_device(s, 99, ctypes.byref(g), 1, ch, 1, 1, 0, 64, 0, None, None)
+        rc = lib.sbz_bshuf_decode_device(s, 99, ctypes.byref(g), 1, ch, 1, 1, 0, 64, 0, None)
         F.check(rc == SBZ_ERR_ARGS, "own path bad codec rc %d" % rc)
         expect_ctx(other, "own path bad codec, " + tag)
     destroy(s, d_ctx, "own path (D current)")
@@ -701,8 +703,9 @@ def main():
     if skipped and os.environ.get("SLABITZ_REQUIRE_MULTI_GPU") == "1":
         print("FAIL: SLABITZ_REQUIRE_MULTI_GPU=1 and fewer than 2 GPUs")
         return 1
-    print("PASS" + (" (single-GPU checks only)" if skipped else ""))
-    return 0
+    if skipped:
+        print("single-GPU checks only")
+    finish(F.compared)
 
 
 if __name__ == "__main__":

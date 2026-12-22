@@ -415,8 +415,13 @@ output element by element with the reference and the oracle.
     the user docs, packaging and CI of T27. Two finds: misaligned device pointers faulted
     the GPU (fixed), and a "synchronous" upload from pageable memory is not complete for
     work on another stream (a race in `run_api.py`, now also a warning in `slabitz.h`).
+50. **Zigzag and sparse blocks** (2026-12-22). T34: experimental calls next to the v0.0.1
+    ones, whose arguments are frozen again (`tests/test_api_stable.py`): a centre and
+    zigzag before the bitshuffle for every codec, and sparse blocks (event offsets and
+    values) as bytes and a table, with no file format. Both checked against bsszstd v2.
+    A find: LZ4 chunks of fewer than 8 elements were reported as corrupt.
 
-All completed task specifications and reports (`T-1` through `T33`, where done)
+All completed task specifications and reports (`T-1` through `T34`, where done)
 are archived under `docs/archive/dev/` and `docs/archive/dev/reports/`.
 
 ## Publication snapshot

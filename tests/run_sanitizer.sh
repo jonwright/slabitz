@@ -149,10 +149,24 @@ for TOOL in memcheck racecheck; do
     fi
 done
 
+# --- the experimental calls: every zigzag and sparse kernel, changed sparse blocks ---
+for TOOL in memcheck racecheck; do
+    for T in run_zigzag run_sparse; do
+        printf '\n=== %s / %s.py --quick ===\n' "$TOOL" "$T" | tee -a "$LOG"
+        if PYTHONPATH="$ROOT" timeout 900 "$SAN" --tool "$TOOL" $SAN_OPTS \
+            python3 "tests/$T.py" --quick >>"$LOG" 2>&1; then
+            printf '  %s: ok (exit 0)\n' "$T" | tee -a "$LOG"
+        else
+            printf '  %s: FAIL (see %s)\n' "$T" "$LOG" | tee -a "$LOG"
+            RESULT=1
+        fi
+    done
+done
+
 printf '\n--- sanitizer result ---\n' | tee -a "$LOG"
 # a compute-sanitizer memory/race error is reported as an "Invalid __global__"
 # access or a nonzero "ERROR SUMMARY".
-if grep -E "ERROR SUMMARY: [1-9]|Invalid __global__|Invalid __shared__|Race discovered|ERROR SUMMARY" "$LOG" >/dev/null 2>&1; then
+if grep -E "ERROR SUMMARY: [1-9]|Invalid __global__|Invalid __shared__|Race discovered|RACECHECK SUMMARY: [1-9]" "$LOG" >/dev/null 2>&1; then
     RESULT=1
 fi
 if [ "$RESULT" -ne 0 ]; then

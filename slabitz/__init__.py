@@ -27,6 +27,7 @@ import collections
 import ctypes
 import functools
 import numbers
+import operator
 import os
 import struct
 import weakref
@@ -61,6 +62,16 @@ _ZSTD_READ_SLACK = 64  # bytes the zstd decoder may read past the input (include
 _CHUNK_DTYPE = np.dtype([("offs", "<u8"), ("size", "<u8")])
 
 Geom = collections.namedtuple("Geom", ("elem_size", "chunk_bytes", "block_bytes"))
+
+# One bitshuffle block of a zigzag chunk (experimental): its centre, and 1 to map its
+# elements or 0 to leave them (sbz_block_center in include/slabitz.h)
+BLOCK_CENTER = np.dtype([("center", "<u8"), ("zigzag", "<u4"), ("reserved", "<u4")])
+# one block of encode_sparse (sbz_sparse_block in include/slabitz.h); `mode` is a sum of
+# BLOCK_ZSTD, BLOCK_BITSHUFFLE, BLOCK_ZIGZAG and BLOCK_SPARSE
+SPARSE_BLOCK = np.dtype([("offs", "<u8"), ("background", "<u8"), ("bytes", "<u4"), ("mode", "<u4"),
+                         ("events", "<u4"), ("elems", "<u4")])
+BLOCK_ZSTD, BLOCK_BITSHUFFLE, BLOCK_ZIGZAG, BLOCK_SPARSE = 1, 2, 4, 8
+SPARSE_BLOCK_BYTES = 253952  # what encode_sparse uses for block_bytes=None
 
 _cu_mod = None
 
@@ -234,6 +245,72 @@ def _coerce_geom(geom, codec):
     if block <= 0 or block > 0xFFFFFFFF:
         raise ValueError("geom block_bytes must be in 1..2**32-1, got %d" % block)
     return _lib.Geom(elem, chunk, block)
+
+
+def _int_center(center, elem_size, name="center"):
+    """A centre as the unsigned value of its bits; negative ones are for signed elements."""
+    bits = 8 * elem_size
+    c = operator.index(center)
+    if c < -(1 << (bits - 1)) or c >= 1 << bits:
+        raise ValueError("%s %d does not fit an element of %d bytes" % (name, c, elem_size))
+    return c & ((1 << bits) - 1)
+
+
+def _host_centers(center, elem_size, nblocks):
+    """A host array of centres as a BLOCK_CENTER table of nblocks entries."""
+    arr = np.ascontiguousarray(center)
+    if arr.size != nblocks:
+        raise ValueError("center has %d entries, the call has %d blocks" % (arr.size, nblocks))
+    if arr.dtype == BLOCK_CENTER:
+        return arr.reshape(-1)
+    if arr.dtype.kind not in "iu":
+        raise TypeError("center must be integers or slabitz.BLOCK_CENTER, not %s" % arr.dtype)
+    table = np.zeros(nblocks, BLOCK_CENTER)
+    table["center"] = arr.reshape(-1).astype(np.uint64)  # negative ones wrap to their bits
+    table["zigzag"] = 1
+    if nblocks:
+        _int_center(int(arr.min()), elem_size)
+        _int_center(int(arr.max()), elem_size)
+    return table
+
+
+def _sparse_table(blocks, c_geom):
+    """(the table as one contiguous row, number of frames)"""
+    arr = np.asarray(blocks)
+    if arr.dtype != SPARSE_BLOCK:
+        raise TypeError("blocks must be an array of slabitz.SPARSE_BLOCK, not %s" % arr.dtype)
+    if c_geom.chunkBytes == 0:
+        raise ValueError("frames of 0 bytes")
+    per = -(-c_geom.chunkBytes // c_geom.blockBytes)
+    if arr.size == 0 or arr.size % per:
+        raise ValueError("blocks has %d entries, a frame has %d" % (arr.size, per))
+    return np.ascontiguousarray(arr).reshape(-1), arr.size // per
+
+
+def _frame_list(frames):
+    """(is one frame, the frames as contiguous arrays) of encode()'s argument."""
+    if isinstance(frames, (bytes, bytearray, memoryview, str)):
+        raise TypeError("frames must be an ndarray or a sequence of ndarrays, not %s" % type(frames).__name__)
+
+    single = isinstance(frames, np.ndarray) and frames.ndim < 3
+    if isinstance(frames, np.ndarray) and frames.ndim > 3:
+        raise ValueError("frames has %d dimensions: pass a (nframes, rows, columns) stack, or a "
+                         "sequence with one array per chunk" % frames.ndim)
+    if single:
+        arrs = [np.ascontiguousarray(frames)]
+    else:
+        items = list(frames)
+        if not items:
+            raise ValueError("frames must not be empty")
+        for f in items:
+            if not isinstance(f, np.ndarray):
+                raise TypeError("each frame must be a numpy.ndarray, got %s" % type(f).__name__)
+        arrs = [np.ascontiguousarray(f) for f in items]
+    dt = arrs[0].dtype
+    fb = arrs[0].nbytes
+    if any(a.dtype != dt or a.nbytes != fb for a in arrs):
+        raise ValueError("all frames in a batch must have the same dtype and byte size")
+    return single, arrs
 
 
 def _alloc_on_stream(cu, shape, dtype, c_stream, stream_obj=None):
@@ -462,6 +539,7 @@ class Codec(object):
         stride=None,
         err=None,
         stream=None,
+        center=None,
     ):
         """Queue the decode of chunks that are in GPU memory. Does not wait.
 
@@ -484,6 +562,8 @@ class Codec(object):
         stream : optional
             A cupy, torch or `slabitz.cuda` stream, or a CUstream handle. Default: the
             legacy default stream.
+        center : optional
+            For chunks encoded with one: the same `center`, see `encode_device`.
 
         Returns
         -------
@@ -539,16 +619,7 @@ class Codec(object):
                     "needed): the decoder reads up to %d bytes ahead"
                     % (_src_bytes, _ZSTD_READ_SLACK, need, _ZSTD_READ_SLACK))
 
-        err_ptr = 0
-        if err is not None:
-            err_ptr, err_bytes = _cai_ptr_nbytes(
-                err, "err", writable=True, cu=cu, dev=self._dev, c_stream=c_stream
-            )
-            err_dt = np.dtype(err.__cuda_array_interface__["typestr"])
-            if err_dt != np.int32:
-                raise ValueError("err must have dtype int32, got %s" % err_dt)
-            if err_bytes < n * 4:
-                raise ValueError("err buffer (%d bytes) smaller than %d int32s" % (err_bytes, n))
+        err_ptr = self._err_arg(err, n, c_stream)
 
         if n == 0:
             return err
@@ -560,25 +631,109 @@ class Codec(object):
 
         stride_bytes = 0 if stride is None else int(stride)
 
-        rc = self._lib.sbz_bshuf_decode_device(
-            self._ctx,
-            c_codec,
-            ctypes.byref(c_geom),
-            src_ptr,
-            c_chunks,
-            n,
-            dst_ptr,
-            stride_bytes,
-            dst_cap,
-            err_ptr,
-            c_stream,
-            None,
-        )
-        if rc != _lib.SBZ_OK:
-            _raise_rc(rc, self._ctx_err() or "sbz_bshuf_decode_device failed")
-
-        self._pending.append(((src, out, err), err_ptr, n, None))
+        keep = self._call_decode(c_codec, c_geom, src_ptr, c_chunks, n, dst_ptr, stride_bytes,
+                                 dst_cap, err_ptr, c_stream, center)
+        self._pending.append(((src, out, err, keep), err_ptr, n, None))
         return err
+
+    def _err_arg(self, err, n, c_stream):
+        """The address of an int32 device array of n statuses, 0 for None."""
+        if err is None:
+            return 0
+        err_ptr, err_bytes = _cai_ptr_nbytes(err, "err", writable=True, cu=self._cu, dev=self._dev,
+                                             c_stream=c_stream)
+        err_dt = np.dtype(err.__cuda_array_interface__["typestr"])
+        if err_dt != np.int32:
+            raise ValueError("err must have dtype int32, got %s" % err_dt)
+        if err_bytes < n * 4:
+            raise ValueError("err buffer (%d bytes) smaller than %d int32s" % (err_bytes, n))
+        return err_ptr
+
+    def _frames_arg(self, src, elem_size, nframes_i, frame_bytes, c_stream):
+        """(address, elem_size, frame_bytes) of the frames to encode, a device array or int."""
+        cu = self._cu
+        if isinstance(src, (numbers.Integral, np.integer)):
+            src_ptr = int(src)
+            _check_dev_ordinal(cu, self._dev, src_ptr, "src")
+            if elem_size is None or frame_bytes is None:
+                raise ValueError("elem_size and frame_bytes are required when src is a raw pointer")
+            fb_i = int(frame_bytes)
+            if fb_i <= 0:
+                raise ValueError("frame_bytes must be > 0, got %d" % fb_i)
+        else:
+            src_ptr, src_bytes = _cai_ptr_nbytes(
+                src, "src", writable=False, cu=cu, dev=self._dev, c_stream=c_stream
+            )
+            if elem_size is None:
+                elem_size = np.dtype(src.__cuda_array_interface__["typestr"]).itemsize
+            if frame_bytes is None:
+                if (src_bytes % nframes_i) != 0:
+                    raise ValueError("src bytes (%d) not divisible by nframes (%d)" % (src_bytes, nframes_i))
+                fb_i = src_bytes // nframes_i
+            else:
+                fb_i = int(frame_bytes)
+            if fb_i <= 0:
+                raise ValueError("frame_bytes must be > 0, got %d" % fb_i)
+            if src_bytes < nframes_i * fb_i:
+                raise ValueError("src (%d bytes) smaller than %d frames * %d bytes" % (src_bytes, nframes_i, fb_i))
+        return src_ptr, int(elem_size), fb_i
+
+    def _dst_arg(self, dst, dst_capacity, c_stream):
+        """(address, bytes) of an encode's output, a device array or int."""
+        cu = self._cu
+        if isinstance(dst, (numbers.Integral, np.integer)):
+            dst_ptr = int(dst)
+            _check_dev_ordinal(cu, self._dev, dst_ptr, "dst")
+            if dst_capacity is None or int(dst_capacity) <= 0:
+                raise ValueError("dst_capacity > 0 is required when dst is a raw pointer")
+            dst_cap = int(dst_capacity)
+        else:
+            dst_ptr, dst_cap = _cai_ptr_nbytes(
+                dst, "dst", writable=True, cu=cu, dev=self._dev, c_stream=c_stream
+            )
+            if dst_capacity is not None:
+                req_cap = int(dst_capacity)
+                if req_cap <= 0 or req_cap > dst_cap:
+                    raise ValueError("dst_capacity (%d) out of range for dst (%d bytes)" % (req_cap, dst_cap))
+                dst_cap = req_cap
+        return dst_ptr, dst_cap
+
+    def _centers(self, center, elem_size, nblocks, c_stream):
+        """(center, address of the table or 0, objects to keep until the wait)"""
+        if getattr(center, "__cuda_array_interface__", None) is not None:
+            ptr, nbytes = _cai_ptr_nbytes(center, "center", cu=self._cu, dev=self._dev,
+                                          c_stream=c_stream)
+            if nbytes < nblocks * BLOCK_CENTER.itemsize:
+                raise ValueError("center has %d bytes, %d blocks need %d of 16"
+                                 % (nbytes, nblocks, nblocks))
+            return 0, ptr, center
+        if not isinstance(center, np.ndarray) or center.ndim == 0:
+            return _int_center(center, elem_size), 0, None
+        table = _host_centers(center, elem_size, nblocks)
+        d_table = _alloc_on_stream(self._cu, (table.nbytes,), np.uint8, c_stream)
+        self._cu._check(self._cu.cuMemcpyHtoDAsync(d_table.ptr, table.ctypes.data, table.nbytes,
+                                                   c_stream))
+        return 0, d_table.ptr, (table, d_table)
+
+    def _call_decode(self, c_codec, c_geom, src_ptr, c_chunks, n, dst_ptr, stride, dst_cap, err_ptr,
+                     c_stream, center):
+        """sbz_bshuf_decode_device, or sbz_bshuf_decode_zigzag when there is a center.
+        Returns what must be kept until the wait."""
+        name, keep = "sbz_bshuf_decode_device", None
+        if center is None:
+            rc = self._lib.sbz_bshuf_decode_device(
+                self._ctx, c_codec, ctypes.byref(c_geom), src_ptr, c_chunks, n, dst_ptr, stride,
+                dst_cap, err_ptr, c_stream)
+        else:
+            name = "sbz_bshuf_decode_zigzag"
+            nblocks = n * -(-c_geom.chunkBytes // c_geom.blockBytes)
+            c, table, keep = self._centers(center, c_geom.elemSize, nblocks, c_stream)
+            rc = self._lib.sbz_bshuf_decode_zigzag(
+                self._ctx, c_codec, ctypes.byref(c_geom), src_ptr, c_chunks, n, c, table, dst_ptr,
+                stride, dst_cap, err_ptr, c_stream)
+        if rc != _lib.SBZ_OK:
+            _raise_rc(rc, self._ctx_err() or name + " failed")
+        return keep
 
     @_on_device
     def decode(
@@ -592,6 +747,7 @@ class Codec(object):
         offsets=None,
         lengths=None,
         block_bytes=None,
+        center=None,
     ):
         """Upload chunks and queue their decode. Does not wait.
 
@@ -613,6 +769,9 @@ class Codec(object):
             For BITSHUFFLE only, whose chunks do not say it: the bitshuffle block size in
             bytes, ``cd_values[3] * dtype.itemsize``. Default (also for 0): bitshuffle's
             own.
+        center : optional
+            For chunks encoded with one: the same `center`, see `encode`. Every chunk must
+            have the same block size.
 
         Returns
         -------
@@ -734,8 +893,9 @@ class Codec(object):
                 )
             )
         try:
-            self._queue_decode(c_codec, dt, frame_bytes, views, offs, lens, n, d_slab, h_slab,
-                               total_bytes, dst_ptr, dst_cap, err_ptr, c_stream, block_bytes)
+            keep = self._queue_decode(c_codec, dt, frame_bytes, views, offs, lens, n, d_slab,
+                                      h_slab, total_bytes, dst_ptr, dst_cap, err_ptr, c_stream,
+                                      block_bytes, center)
         except Exception:
             # the queued upload may still read h_slab: it is not freed (nor reused)
             # before the next wait
@@ -744,12 +904,12 @@ class Codec(object):
         call = err._call = _Call(self)
         if ours:
             out._call = call
-        self._pending.append(((h_slab, d_slab, out, err, views), err_ptr, n, call))
+        self._pending.append(((h_slab, d_slab, out, err, views, keep), err_ptr, n, call))
         return out, err
 
     def _queue_decode(self, c_codec, dt, frame_bytes, views, offs, lens, n, d_slab, h_slab,
-                      total_bytes, dst_ptr, dst_cap, err_ptr, c_stream, block_bytes):
-        """decode(): the C call, once the upload is queued."""
+                      total_bytes, dst_ptr, dst_cap, err_ptr, c_stream, block_bytes, center):
+        """decode(): the C call, once the upload is queued. Returns what to keep."""
         cbuf = self._ensure_chunks(n)
         cbuf["offs"][:n] = offs
         cbuf["size"][:n] = lens
@@ -773,25 +933,14 @@ class Codec(object):
                 walk_on_device = False
                 break
 
+        if center is not None:
+            if not walk_on_device:
+                raise ValueError("chunks with a center must all have the same block size")
+            block_bytes_set = block_bytes_set or {DEFAULT_BLOCK_BYTES}
         if walk_on_device and len(block_bytes_set) == 1:
-            bb = next(iter(block_bytes_set))
-            c_geom = _lib.Geom(dt.itemsize, frame_bytes, bb)
-            rc = self._lib.sbz_bshuf_decode_device(
-                self._ctx,
-                c_codec,
-                ctypes.byref(c_geom),
-                d_slab.ptr,
-                c_chunks,
-                n,
-                dst_ptr,
-                0,
-                dst_cap,
-                err_ptr,
-                c_stream,
-                None,
-            )
-            if rc != _lib.SBZ_OK:
-                _raise_rc(rc, self._ctx_err() or "sbz_bshuf_decode_device failed")
+            c_geom = _lib.Geom(dt.itemsize, frame_bytes, next(iter(block_bytes_set)))
+            return self._call_decode(c_codec, c_geom, d_slab.ptr, c_chunks, n, dst_ptr, 0, dst_cap,
+                                     err_ptr, c_stream, center)
         else:
             h_ptr = ctypes.addressof(h_slab) if total_bytes > 0 else 0
             rc = self._lib.sbz_bshuf_decode(
@@ -807,7 +956,6 @@ class Codec(object):
                 dst_cap,
                 err_ptr,
                 c_stream,
-                None,
             )
             if rc != _lib.SBZ_OK:
                 _raise_rc(rc, self._ctx_err() or "sbz_bshuf_decode failed")
@@ -825,6 +973,7 @@ class Codec(object):
         frame_bytes=None,
         stream=None,
         dst_capacity=None,
+        center=None,
     ):
         """Queue the encode of frames that are in GPU memory. Does not wait.
 
@@ -851,6 +1000,16 @@ class Codec(object):
             As in `decode_device`.
         dst_capacity : int, optional
             Bytes of `dst` that may be used.
+        center : int, array or device array, optional
+            Experimental. Store each element as its distance from this value, small ones
+            of either sign with zero upper bits (zigzag), for data on both sides of a
+            pedestal. An array gives each bitshuffle block its own: ``nframes *
+            ceil(frame_bytes / block_bytes)`` integers, or `BLOCK_CENTER` entries, which
+            can also leave a block as it is; on the GPU, `BLOCK_CENTER` entries only.
+
+            **The chunks do not say that they were made this way: every reader that is not
+            given the same `center`, hdf5plugin and this one included, returns wrong values
+            without an error.** There is no file format for them yet.
         """
         if not self._ctx:
             raise SlabitzError("Codec is closed")
@@ -870,46 +1029,8 @@ class Codec(object):
         stream_h = cu._stream_handle(stream)
         c_stream = ctypes.c_void_p(stream_h) if stream_h else None
 
-        if isinstance(src, (numbers.Integral, np.integer)):
-            src_ptr = int(src)
-            _check_dev_ordinal(cu, self._dev, src_ptr, "src")
-            if elem_size is None or frame_bytes is None:
-                raise ValueError("elem_size and frame_bytes are required when src is a raw pointer")
-            fb_i = int(frame_bytes)
-            if fb_i <= 0:
-                raise ValueError("frame_bytes must be > 0, got %d" % fb_i)
-        else:
-            src_ptr, src_bytes = _cai_ptr_nbytes(
-                src, "src", writable=False, cu=cu, dev=self._dev, c_stream=c_stream
-            )
-            if elem_size is None:
-                elem_size = np.dtype(src.__cuda_array_interface__["typestr"]).itemsize
-            if frame_bytes is None:
-                if (src_bytes % nframes_i) != 0:
-                    raise ValueError("src bytes (%d) not divisible by nframes (%d)" % (src_bytes, nframes_i))
-                fb_i = src_bytes // nframes_i
-            else:
-                fb_i = int(frame_bytes)
-            if fb_i <= 0:
-                raise ValueError("frame_bytes must be > 0, got %d" % fb_i)
-            if src_bytes < nframes_i * fb_i:
-                raise ValueError("src (%d bytes) smaller than %d frames * %d bytes" % (src_bytes, nframes_i, fb_i))
-
-        if isinstance(dst, (numbers.Integral, np.integer)):
-            dst_ptr = int(dst)
-            _check_dev_ordinal(cu, self._dev, dst_ptr, "dst")
-            if dst_capacity is None or int(dst_capacity) <= 0:
-                raise ValueError("dst_capacity > 0 is required when dst is a raw pointer")
-            dst_cap = int(dst_capacity)
-        else:
-            dst_ptr, dst_cap = _cai_ptr_nbytes(
-                dst, "dst", writable=True, cu=cu, dev=self._dev, c_stream=c_stream
-            )
-            if dst_capacity is not None:
-                req_cap = int(dst_capacity)
-                if req_cap <= 0 or req_cap > dst_cap:
-                    raise ValueError("dst_capacity (%d) out of range for dst (%d bytes)" % (req_cap, dst_cap))
-                dst_cap = req_cap
+        src_ptr, elem_size, fb_i = self._frames_arg(src, elem_size, nframes_i, frame_bytes, c_stream)
+        dst_ptr, dst_cap = self._dst_arg(dst, dst_capacity, c_stream)
 
         if chunk_offs is None:
             offs_ptr = 0
@@ -926,27 +1047,28 @@ class Codec(object):
             if offs_bytes < (nframes_i + 1) * 8:
                 raise ValueError("chunk_offs (%d bytes) smaller than %d uint64s" % (offs_bytes, nframes_i + 1))
 
-        rc = self._lib.sbz_bshuf_encode_device(
-            self._ctx,
-            c_codec,
-            int(elem_size),
-            blk_i,
-            src_ptr,
-            nframes_i,
-            fb_i,
-            dst_ptr,
-            int(dst_cap),
-            offs_ptr,
-            c_stream,
-            None,
-        )
+        keep = None
+        if center is None:
+            name = "sbz_bshuf_encode_device"
+            rc = self._lib.sbz_bshuf_encode_device(
+                self._ctx, c_codec, int(elem_size), blk_i, src_ptr, nframes_i, fb_i, dst_ptr,
+                int(dst_cap), offs_ptr, c_stream)
+        else:
+            name = "sbz_bshuf_encode_zigzag"
+            if int(elem_size) not in (1, 2, 4, 8):
+                raise ValueError("elem_size must be 1, 2, 4, or 8, got %d" % int(elem_size))
+            c, table, keep = self._centers(center, int(elem_size), nframes_i * -(-fb_i // blk_i),
+                                           c_stream)
+            rc = self._lib.sbz_bshuf_encode_zigzag(
+                self._ctx, c_codec, int(elem_size), blk_i, src_ptr, nframes_i, fb_i, c, table,
+                dst_ptr, int(dst_cap), offs_ptr, c_stream)
         if rc != _lib.SBZ_OK:
-            _raise_rc(rc, self._ctx_err() or "sbz_bshuf_encode_device failed")
+            _raise_rc(rc, self._ctx_err() or name + " failed")
 
-        self._pending.append(((src, dst, chunk_offs), 0, 0, None))
+        self._pending.append(((src, dst, chunk_offs, keep), 0, 0, None))
 
     @_on_device
-    def encode(self, frames, codec=ZSTD, block_bytes=None, stream=None):
+    def encode(self, frames, codec=ZSTD, block_bytes=None, stream=None, center=None):
         """Encode numpy arrays into chunks. Waits for the result.
 
         Parameters
@@ -957,6 +1079,9 @@ class Codec(object):
             Default: ``ENCODE_BLOCK_BYTES[codec]``.
         stream : optional
             As in `decode`.
+        center : int or array, optional
+            Experimental: see `encode_device`. The chunks can only be read with the same
+            `center`.
 
         Returns
         -------
@@ -973,28 +1098,8 @@ class Codec(object):
         if not self._ctx:
             raise SlabitzError("Codec is closed")
 
-        if isinstance(frames, (bytes, bytearray, memoryview, str)):
-            raise TypeError("frames must be an ndarray or a sequence of ndarrays, not %s" % type(frames).__name__)
-
-        single = isinstance(frames, np.ndarray) and frames.ndim < 3
-        if isinstance(frames, np.ndarray) and frames.ndim > 3:
-            raise ValueError("frames has %d dimensions: pass a (nframes, rows, columns) stack, or a "
-                             "sequence with one array per chunk" % frames.ndim)
-        if single:
-            arrs = [np.ascontiguousarray(frames)]
-        else:
-            items = list(frames)
-            if not items:
-                raise ValueError("frames must not be empty")
-            for f in items:
-                if not isinstance(f, np.ndarray):
-                    raise TypeError("each frame must be a numpy.ndarray, got %s" % type(f).__name__)
-            arrs = [np.ascontiguousarray(f) for f in items]
-        dt = arrs[0].dtype
-        fb = arrs[0].nbytes
-        if any(a.dtype != dt or a.nbytes != fb for a in arrs):
-            raise ValueError("all frames in a batch must have the same dtype and byte size")
-
+        single, arrs = _frame_list(frames)
+        dt, fb = arrs[0].dtype, arrs[0].nbytes
         c_codec = _coerce_codec(codec)
         if block_bytes is None:
             block_bytes = ENCODE_BLOCK_BYTES[c_codec]
@@ -1022,6 +1127,7 @@ class Codec(object):
             frame_bytes=fb,
             stream=c_stream,
             dst_capacity=bound,
+            center=center,
         )
         if alone:
             self.wait()
@@ -1029,7 +1135,7 @@ class Codec(object):
             # earlier calls are left to the caller's wait(): the copy back below waits for
             # this one, which cannot run out of room (dst holds the bound). Its entry stays,
             # without the buffers, so that the calls keep their numbers.
-            self._pending[-1] = ((), 0, 0, None)
+            self._pending[-1] = ((), 0, 0, None)  # the read-back also ends the table's use
 
         offs = [int(x) for x in self._read(d_offs, c_stream)]
         total_out = offs[nframes]
@@ -1037,6 +1143,241 @@ class Codec(object):
         blob = self._read(d_dst[:total_out], c_stream).tobytes() if total_out > 0 else b""
         chunks = [blob[offs[i] : offs[i + 1]] for i in range(nframes)]
         return chunks[0] if single else chunks
+
+    @_on_device
+    def encode_sparse_device(self, src, dst, blocks, background=0, max_events=100, elem_size=None,
+                             block_bytes=SPARSE_BLOCK_BYTES, nframes=1, frame_bytes=None, center=None,
+                             stream=None, dst_capacity=None):
+        """Queue the sparse encode of frames that are in GPU memory. Does not wait.
+
+        Experimental. For frames where most elements have one value, the `background`:
+        a block holds the places and values of the others (the events), bitshuffled and
+        compressed with zstd. Blocks with too many events are stored as zstd-compressed
+        bitshuffle blocks. There is no file format: `blocks` says what is where, and
+        `decode_sparse_device` takes the two.
+
+        Parameters
+        ----------
+        src, elem_size, nframes, frame_bytes, stream, dst_capacity
+            As in `encode_device`.
+        dst : device array or int
+            Receives the blocks of all frames back to back: never more than `src` has. If
+            it is too small `wait` raises `LimitError`.
+        blocks : device array or int
+            Receives a `SPARSE_BLOCK` entry (32 bytes) per block, ``ceil(frame_bytes /
+            block_bytes)`` for each frame in turn; aligned to 8 bytes. The size of the
+            result is ``offs + bytes`` of the last one.
+        background : int
+        max_events : int
+            A block with more events than this in 1000 elements is stored dense.
+        block_bytes : int
+            A multiple of ``8 * elem_size``, up to 1 MiB.
+        center : optional
+            For the dense blocks, as in `encode_device`; `blocks` records it.
+        """
+        if not self._ctx:
+            raise SlabitzError("Codec is closed")
+        cu = self._cu
+        stream_h = cu._stream_handle(stream)
+        c_stream = ctypes.c_void_p(stream_h) if stream_h else None
+        nframes_i = int(nframes)
+        if nframes_i <= 0 or nframes_i > 0xFFFFFFFF:
+            raise ValueError("nframes out of range: %d" % nframes_i)
+        src_ptr, elem, fb = self._frames_arg(src, elem_size, nframes_i, frame_bytes, c_stream)
+        elem, blk, nframes_i, fb = _encode_shape(elem, block_bytes, nframes_i, fb)
+        dst_ptr, dst_cap = self._dst_arg(dst, dst_capacity, c_stream)
+        nblocks = nframes_i * -(-fb // blk)
+        if isinstance(blocks, (numbers.Integral, np.integer)):
+            blk_ptr = int(blocks)
+            _check_dev_ordinal(cu, self._dev, blk_ptr, "blocks")
+        else:
+            blk_ptr, nbytes = _cai_ptr_nbytes(blocks, "blocks", writable=True, cu=cu, dev=self._dev,
+                                              c_stream=c_stream)
+            if nbytes < nblocks * SPARSE_BLOCK.itemsize:
+                raise ValueError("blocks has %d bytes, %d blocks need %d" %
+                                 (nbytes, nblocks, nblocks * SPARSE_BLOCK.itemsize))
+        bg = _int_center(background, elem, "background")
+        max_i = operator.index(max_events)
+        if not 0 <= max_i <= 1000:
+            raise ValueError("max_events must be in 0..1000, got %d" % max_i)
+        table, keep = 0, None
+        if center is not None:
+            if getattr(center, "__cuda_array_interface__", None) is None and np.ndim(center) == 0:
+                one = np.zeros(nblocks, BLOCK_CENTER)
+                one["center"], one["zigzag"] = _int_center(center, elem), 1
+                center = one
+            _c, table, keep = self._centers(center, elem, nblocks, c_stream)
+        rc = self._lib.sbz_sparse_encode_device(
+            self._ctx, elem, blk, src_ptr, nframes_i, fb, bg, max_i, table, dst_ptr, int(dst_cap),
+            blk_ptr, c_stream)
+        if rc != _lib.SBZ_OK:
+            _raise_rc(rc, self._ctx_err() or "sbz_sparse_encode_device failed")
+        self._pending.append(((src, dst, blocks, keep), 0, 0, None))
+
+    @_on_device
+    def encode_sparse(self, frames, background=0, max_events=100, block_bytes=SPARSE_BLOCK_BYTES,
+                      center=None, stream=None):
+        """Encode numpy arrays with mostly one value. Waits for the result.
+
+        Experimental, see `encode_sparse_device`.
+
+        Parameters
+        ----------
+        frames
+            As in `encode`.
+        background, max_events, block_bytes, center
+            As in `encode_sparse_device`.
+
+        Returns
+        -------
+        data : uint8 ndarray
+            The blocks of all frames.
+        blocks : ndarray of `SPARSE_BLOCK`, shape (number of frames, blocks per frame)
+            What `decode_sparse` needs to read `data`. To store them, write both; block k
+            of frame i is ``data[offs:offs + bytes]`` of ``blocks[i, k]``.
+        """
+        if not self._ctx:
+            raise SlabitzError("Codec is closed")
+        _single, arrs = _frame_list(frames)
+        dt, fb, n = arrs[0].dtype, arrs[0].nbytes, len(arrs)
+        elem, blk, n, fb = _encode_shape(dt.itemsize, block_bytes, n, fb)
+        cu = self._cu
+        stream_h = cu._stream_handle(cu._current_stream() if stream is None else stream)
+        c_stream = ctypes.c_void_p(stream_h) if stream_h else None
+        alone = not self._pending and not self._held
+        per = -(-fb // blk)
+        d_src = _alloc_on_stream(cu, (n * fb,), np.uint8, c_stream)
+        d_dst = _alloc_on_stream(cu, (n * fb,), np.uint8, c_stream)
+        d_blocks = _alloc_on_stream(cu, (n * per * SPARSE_BLOCK.itemsize,), np.uint8, c_stream)
+        raw = np.frombuffer(b"".join(a.tobytes() for a in arrs), dtype=np.uint8)
+        cu._check(cu.cuMemcpyHtoDAsync(d_src.ptr, raw.ctypes.data, raw.nbytes, c_stream))
+        self.encode_sparse_device(d_src.ptr, d_dst.ptr, d_blocks.ptr, background, max_events, elem, blk,
+                                  n, fb, center, c_stream, n * fb)
+        if alone:
+            self.wait()
+        else:
+            self._pending[-1] = ((), 0, 0, None)  # as in encode()
+        blocks = self._read(d_blocks, c_stream).view(SPARSE_BLOCK).reshape(n, per)
+        size = int(blocks["offs"][-1, -1]) + int(blocks["bytes"][-1, -1])
+        return (self._read(d_dst[:size], c_stream) if size else np.zeros(0, np.uint8)), blocks
+
+    @_on_device
+    def decode_sparse_device(self, src, blocks, out, geom, stride=None, err=None, stream=None):
+        """Queue the decode of sparse blocks that are in GPU memory. Does not wait.
+
+        Experimental, see `encode_sparse_device`.
+
+        Parameters
+        ----------
+        src : device array
+            The blocks' bytes. With zstd blocks it must reach 64 bytes past the last one.
+        blocks : ndarray of `SPARSE_BLOCK`
+            On the host: every block of every frame, in order. It may come from another
+            encoder: every combination of the mode bits is read. An entry that does not fit
+            `geom` or `src` is a `CorruptChunk` here, with nothing queued.
+        out : device array
+            Frame i is written at byte ``i * stride``.
+        geom : Geom or (elem_size, frame_bytes, block_bytes)
+        stride, err, stream
+            As in `decode_device`; `err` has one status per frame.
+
+        Returns
+        -------
+        err
+        """
+        if not self._ctx:
+            raise SlabitzError("Codec is closed")
+        cu = self._cu
+        stream_h = cu._stream_handle(stream)
+        c_stream = ctypes.c_void_p(stream_h) if stream_h else None
+        c_geom = _coerce_geom(geom, None)
+        src_ptr, src_bytes = _cai_ptr_nbytes(src, "src", cu=cu, dev=self._dev, c_stream=c_stream)
+        dst_ptr, dst_cap = _cai_ptr_nbytes(out, "out", writable=True, cu=cu, dev=self._dev,
+                                           c_stream=c_stream)
+        table, n = _sparse_table(blocks, c_geom)
+        if (table["mode"] & BLOCK_ZSTD).any():
+            end = max(int(o) + int(b) for o, b in zip(table["offs"], table["bytes"]))
+            if end <= src_bytes < end + _ZSTD_READ_SLACK:
+                raise ValueError("src (%d bytes) must extend %d bytes past the last zstd block (%d "
+                                 "bytes needed)" % (src_bytes, _ZSTD_READ_SLACK, end + _ZSTD_READ_SLACK))
+            src_bytes = min(src_bytes, end)
+        err_ptr = self._err_arg(err, n, c_stream)
+        self._call_decode_sparse(c_geom, src_ptr, src_bytes, table, n, dst_ptr,
+                                 0 if stride is None else int(stride), dst_cap, err_ptr, c_stream)
+        self._pending.append(((src, out, err), err_ptr, n, None))
+        return err
+
+    def _call_decode_sparse(self, c_geom, src_ptr, src_bytes, table, n, dst_ptr, stride, dst_cap,
+                            err_ptr, c_stream):
+        rc = self._lib.sbz_sparse_decode_device(
+            self._ctx, ctypes.byref(c_geom), src_ptr, src_bytes, table.ctypes.data, n, dst_ptr, stride,
+            dst_cap, err_ptr, c_stream)
+        if rc != _lib.SBZ_OK:
+            _raise_rc(rc, self._ctx_err() or "sbz_sparse_decode_device failed")
+
+    @_on_device
+    def decode_sparse(self, data, blocks, dtype, shape, block_bytes=SPARSE_BLOCK_BYTES, stream=None,
+                      out=None):
+        """Upload sparse blocks and queue their decode. Does not wait.
+
+        Experimental, see `encode_sparse_device`.
+
+        Parameters
+        ----------
+        data : bytes-like
+        blocks : ndarray of `SPARSE_BLOCK`
+            The two from `encode_sparse`.
+        dtype, shape
+            Of one frame.
+        block_bytes : int
+            What the frames were encoded with.
+        stream, out
+            As in `decode`.
+
+        Returns
+        -------
+        out : slabitz.cuda.ndarray of shape ``(nframes,) + shape``, or the `out` given
+        err : slabitz.cuda.ndarray of int32, one status per frame, 0 = decoded
+            Complete after `wait`, as in `decode`.
+        """
+        if not self._ctx:
+            raise SlabitzError("Codec is closed")
+        cu = self._cu
+        dt = np.dtype(dtype)
+        frame_shape = tuple(int(k) for k in shape)
+        fb = int(np.prod(frame_shape, dtype=np.int64)) * dt.itemsize
+        view = _as_u8_view(data) if len(data) else np.zeros(0, np.uint8)
+        c_geom = _coerce_geom((dt.itemsize, fb, int(block_bytes)), None)
+        table, n = _sparse_table(blocks, c_geom)
+        stream_obj = getattr(cu._tls, "stream", None) if stream is None else stream
+        stream_h = cu._stream_handle(stream_obj)
+        c_stream = ctypes.c_void_p(stream_h) if stream_h else None
+        if isinstance(stream_obj, (numbers.Integral, np.integer, ctypes.c_void_p)):
+            stream_obj = None
+        ours = out is None
+        if ours:
+            out = _alloc_on_stream(cu, (n,) + frame_shape, dt, c_stream, stream_obj=stream_obj)
+            dst_ptr, dst_cap = out.ptr, out.nbytes
+        else:
+            dst_ptr, dst_cap = _cai_ptr_nbytes(out, "out", writable=True, cu=cu, dev=self._dev,
+                                               c_stream=c_stream)
+        err = _alloc_on_stream(cu, (n,), np.int32, c_stream, stream_obj=stream_obj)
+        h_slab = self._take_pinned(view.size)
+        d_slab = _alloc_on_stream(cu, (view.size + _ZSTD_READ_SLACK,), np.uint8, c_stream)
+        if view.size:
+            np.frombuffer(h_slab, np.uint8, view.size)[:] = view
+            cu._check(cu.cuMemcpyHtoDAsync(d_slab.ptr, ctypes.addressof(h_slab), view.size, c_stream))
+        try:
+            self._call_decode_sparse(c_geom, d_slab.ptr, view.size, table, n, dst_ptr, 0, dst_cap,
+                                     err.ptr, c_stream)
+        except Exception:
+            self._held.append((h_slab, d_slab))  # as in decode()
+            raise
+        call = err._call = _Call(self)
+        if ours:
+            out._call = call
+        self._pending.append(((h_slab, d_slab, out, err), err.ptr, n, call))
+        return out, err
 
     def _read(self, arr, c_stream):
         """A host copy of a device array, behind the work queued on `c_stream`."""
@@ -1179,6 +1520,13 @@ __all__ = [
     "ZSTD",
     "BITSHUFFLE",
     "DEFAULT_BLOCK_BYTES",
+    "BLOCK_CENTER",
+    "SPARSE_BLOCK",
+    "SPARSE_BLOCK_BYTES",
+    "BLOCK_ZSTD",
+    "BLOCK_BITSHUFFLE",
+    "BLOCK_ZIGZAG",
+    "BLOCK_SPARSE",
     "ENCODE_BLOCK_BYTES",
     "Geom",
     "SlabitzError",

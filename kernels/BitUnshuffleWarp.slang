@@ -27,6 +27,11 @@ void main(StructuredBuffer<uint8_t> inUnCompressedFramesData,
           RWStructuredBuffer<uint32_t> inoutBshufOutput32,
           RWStructuredBuffer<uint4> inoutBshufOutput16,
           StructuredBuffer<uint2> inBlockTable,
+#ifdef SBZ_ZIGZAG
+          StructuredBuffer<SbzBlockCenter> inBlockCenters,
+          uint32_t centerCount, uint32_t centerStride, uint32_t centerBlockBytes,
+          uint32_t centerPerChunk,
+#endif
           uint32_t elemSize, uint32_t blockElems, uint32_t fullBlocks, uint32_t tgOffset,
           uint2 groupId2 : SV_GroupID, uint32_t t : SV_GroupThreadID)
 {
@@ -66,6 +71,10 @@ void main(StructuredBuffer<uint8_t> inUnCompressedFramesData,
     planes.buf8 = inUnCompressedFramesData;
     planes.aligned = inAligned;
 
+#ifdef SBZ_ZIGZAG
+    const SbzBlockCenter center = zz_center_at(inBlockCenters, centerCount, outByteOffset,
+                                               centerStride, centerBlockBytes, centerPerChunk);
+#endif
     bu_unshuffle_group(planes, wpByte, g, blockElems, elemSize, oByte, inoutBshufOutput,
-                       inoutBshufOutput32, inoutBshufOutput16);
+                       inoutBshufOutput32, inoutBshufOutput16 BU_ZZ_ARG);
 }

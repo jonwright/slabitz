@@ -28,7 +28,7 @@ Calls run on the GPU in the order they were made. A `Codec` has no lock: use it 
 thread at a time. Different ones can be used from different threads. Every method leaves
 the calling thread's current CUDA context as it was.
 
-### `decode(chunks, codec, dtype, shape, stream=None, out=None, offsets=None, lengths=None, block_bytes=None)`
+### `decode(chunks, codec, dtype, shape, stream=None, out=None, offsets=None, lengths=None, block_bytes=None, center=None)`
 
 Uploads the chunks and queues their decode. Returns `(out, err)`, two
 `slabitz.cuda.ndarray`: the frames, `(nchunks,) + shape`, and an `int32` status per
@@ -39,11 +39,12 @@ chunk.
 - `dtype`, `shape`: of one decoded chunk; a chunk of another size is a `ValueError`.
 - `out`: an array on the GPU to decode to, instead of a new one.
 - `block_bytes`: for `BITSHUFFLE` only.
+- `center`: only for chunks encoded with one, see [Experimental](#experimental).
 
 Reading a returned array before `wait` waits first. `out.ptr` is the address, without a
 wait.
 
-### `decode_device(src, offsets, lengths, out, codec, geom, stride=None, err=None, stream=None)`
+### `decode_device(src, offsets, lengths, out, codec, geom, stride=None, err=None, stream=None, center=None)`
 
 Queues the decode of chunks that are on the GPU.
 
@@ -55,13 +56,13 @@ Queues the decode of chunks that are on the GPU.
 - `stream`: a cupy, torch or `slabitz.cuda` stream, or a `CUstream` as an integer.
   Default: the legacy default stream.
 
-### `encode(frames, codec=ZSTD, block_bytes=None, stream=None)`
+### `encode(frames, codec=ZSTD, block_bytes=None, stream=None, center=None)`
 
 Encodes host arrays and waits for the result: `bytes` for an array of one or two
 dimensions, a list with one chunk per frame for a 3-D stack or a sequence of arrays. The
 errors of calls queued before are left for `wait`.
 
-### `encode_device(src, dst, chunk_offs=None, codec=ZSTD, elem_size=None, block_bytes=None, nframes=1, frame_bytes=None, stream=None, dst_capacity=None)`
+### `encode_device(src, dst, chunk_offs=None, codec=ZSTD, elem_size=None, block_bytes=None, nframes=1, frame_bytes=None, stream=None, dst_capacity=None, center=None)`
 
 Queues the encode of `nframes` frames, back to back in `src`, into chunks back to back in
 `dst`. `chunk_offs` (`uint64[nframes + 1]`) receives where each chunk starts. `src`, `dst`
@@ -79,6 +80,54 @@ raise.
 
 The CUDA device number, and how many device allocations the library has made: constant
 once warm.
+
+## Experimental
+
+Two ways to make smaller chunks. Neither has a file format yet: what they write can only
+be read by slabitz, given the same arguments, and these calls may change until there is
+one. The calls above write and read the ordinary filter 32008 chunks and do not depend on
+any of this.
+
+### `center`: data around an offset
+
+`encode`, `encode_device`, `decode` and `decode_device` take a `center`. Each element is
+stored as its distance from it, small ones of either sign as small numbers (zigzag). For
+frames with a pedestal, noise around the offset then leaves the upper bits zero.
+
+- An integer: for every block. Negative ones are for signed data.
+- An array: one for each bitshuffle block, `ceil(frame_bytes / block_bytes)` per frame. As
+  integers, or as `BLOCK_CENTER` entries, whose `zigzag = 0` leaves a block as it is. On
+  the GPU, `BLOCK_CENTER` entries only.
+
+The median of the block is a good centre. Data around 0 gains little, and some gets
+larger.
+
+!!! warning "The chunks do not say that they were made this way"
+    hdf5plugin, and every other reader that is not given the same `center`, returns
+    wrong values **without an error**. Keep the centre next to the data, for instance as
+    an attribute of the dataset.
+
+### Sparse blocks: data with a background
+
+For frames where most elements have one value. A block holds the places and values of the
+others (the events), bitshuffled and compressed with zstd. A block with too many events is
+stored as a zstd-compressed bitshuffle block, so any data can be given.
+
+```python
+data, blocks = codec.encode_sparse(frames, background=0)
+out, err = codec.decode_sparse(data, blocks, frames.dtype, frames.shape[1:])
+```
+
+`data` holds the bytes of all blocks, and `blocks` (`SPARSE_BLOCK`, 32 bytes for each
+block) says what they are. How the two are stored is up to the program. The header
+describes the bytes, for those who write a container for them.
+
+| Method | |
+|---|---|
+| `encode_sparse(frames, background=0, max_events=100, block_bytes=253952, center=None, stream=None)` | Encodes host arrays and waits. Returns `(data, blocks)`, `blocks` with one row per frame. A block with more than `max_events` events in 1000 elements is stored dense; `center` is for those. |
+| `decode_sparse(data, blocks, dtype, shape, block_bytes=253952, stream=None, out=None)` | Returns `(out, err)`, as `decode`. |
+| `encode_sparse_device(src, dst, blocks, background=0, max_events=100, elem_size=None, block_bytes=253952, nframes=1, frame_bytes=None, center=None, stream=None, dst_capacity=None)` | The same between buffers on the GPU. The output is never larger than the frames. |
+| `decode_sparse_device(src, blocks, out, geom, stride=None, err=None, stream=None)` | `blocks` is a host array: it says how much there is to do. |
 
 ## Exceptions
 
@@ -126,9 +175,16 @@ contract. Every function returns `SBZ_OK` or a negative `SBZ_ERR_*` code unless 
 | `sbz_ctx_alloc_count` | How many device allocations the context has made. |
 | `sbz_version` | The version, as `SBZ_VERSION_STRING`. |
 
+Experimental, see [above](#experimental) and the end of the header:
+
+| Function | |
+|---|---|
+| `sbz_bshuf_encode_zigzag`, `sbz_bshuf_decode_zigzag` | `sbz_bshuf_encode_device` and `sbz_bshuf_decode_device` with a centre, for all blocks or in a table on the GPU. |
+| `sbz_sparse_encode_device`, `sbz_sparse_decode_device` | Sparse blocks and their table. |
+
 The library is `libslabitz.so.0`. The number changes when a program built against an
-older header would no longer work. Settings added later go into `sbz_options`, which
-carries its own size.
+older header would no longer work. New features come as new functions: the ones of
+version 0.0.1 keep their arguments.
 
 ## Environment variables
 

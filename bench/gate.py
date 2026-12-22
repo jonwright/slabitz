@@ -768,7 +768,7 @@ class EncRunner(object):
     def encode(self, inp, ctx, st, buf):
         return self.lib.sbz_bshuf_encode_device(
             ctx, inp.codec_id, inp.elem, inp.block, inp.dev_src, inp.n, inp.frame_bytes,
-            buf.dst, buf.cap, buf.offs, st, None)
+            buf.dst, buf.cap, buf.offs, st)
 
     def make_call(self, inp, mode, pairs, bufs):
         lib = self.lib
@@ -816,7 +816,7 @@ class EncRunner(object):
                 g = Geom(inp.elem, inp.frame_bytes, inp.block)
                 self.check(ctx, lib.sbz_bshuf_decode_device(
                     ctx, inp.codec_id, ct.byref(g), buf.dst, spans, inp.n, out, 0,
-                    inp.raw_bytes, err, st, None), "decode")
+                    inp.raw_bytes, err, st), "decode")
                 self.check(ctx, lib.sbz_ctx_wait(ctx), "decode wait")
                 codes = cuda.dtoh(err, 4 * inp.n).view(np.int32)
                 if codes.any():

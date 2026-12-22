@@ -4,8 +4,7 @@
 
 ### Breaking changes
 
-- C: `sbz_bshuf_decode`, `sbz_bshuf_decode_device` and `sbz_bshuf_encode_device` have a
-  last argument `const sbz_options *`; pass `NULL`. The library now has the soname
+- C: no function of 0.0.1 changed its arguments. The library now has the soname
   `libslabitz.so.0` and exports only the functions in `slabitz.h`.
 - Python: `encode` takes a 3-D array as a stack of frames and returns a list with one
   chunk per frame. It used to return one chunk with all of it. Pass
@@ -26,8 +25,8 @@
 - Error codes: out of memory in an encoder is `SBZ_ERR_NOMEM` (was `SBZ_ERR_BACKEND`), too
   large inputs are `SBZ_ERR_LIMIT`, and an empty frame list is `SBZ_ERR_ARGS`. A CUDA
   stream of another context is refused.
-- The variable `SLABITZ_ENC_NARROW` is gone (`SBZ_OPT_ENC_WIDE` for tests). The others are
-  read once, when a context is created.
+- The variable `SLABITZ_ENC_NARROW` is gone. The others are read once, when a context is
+  created.
 
 ### New
 
@@ -46,6 +45,12 @@
   needs. `sbz_ctx_device`.
 - `make install`, and a C example.
 - Python 2.7 works, and is tested.
+- Experimental: `center` in the encodes and decodes (C: `sbz_bshuf_encode_zigzag`,
+  `sbz_bshuf_decode_zigzag`), for smaller chunks of data around an offset. **Other readers
+  return wrong values for these chunks without an error.**
+- Experimental: `encode_sparse` and `decode_sparse` (C: `sbz_sparse_encode_device`,
+  `sbz_sparse_decode_device`), for frames where most elements have one value. The blocks
+  come with a table; there is no file format yet.
 
 ### Faster
 
@@ -59,6 +64,9 @@
 - An output buffer that is not 16-byte aligned, or a zstd input that is not 4-byte
   aligned, made the GPU fault. Any address works now.
 - Two GPUs in one process, from one or several threads.
+- LZ4 chunks of fewer than 8 elements were reported as corrupt.
+- A race in the zstd decoder after some corrupt blocks. The call reported them as corrupt
+  already.
 - Encoder buffers were freed or grown while the GPU could still be using them.
 - `encode` copied the worst case back from the GPU; it now copies the compressed bytes.
 - Argument errors in C always set a message that names the argument.

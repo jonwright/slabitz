@@ -27,7 +27,9 @@ from __future__ import print_function, division
 import argparse
 import os
 import subprocess
+import multiprocessing
 import sys
+from multiprocessing.pool import ThreadPool
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -68,6 +70,19 @@ KERNEL_MAP = [
     ("Lz4EncodeBlocks", "lz4enc", "lz4enc.cubin"),
     ("ChunkCompact", "ccompact", "ccompact.cubin"),
     ("ZstdEncodeBlocks", "zstdenc", "zstdenc.cubin"),
+    # centre + zigzag (kernels/lib/zigzag.slangh)
+    ("BitShuffleEncodeZz", "bshuf_enc_zz", "bshuf_enc_zz.cubin"),
+    ("BitUnshuffleWarpZz", "unshufw_zz", "unshufw_zz.cubin"),
+    ("BitUnshuffleSlowZz", "unshuf_zz", "unshuf_zz.cubin"),
+    ("Lz4DecodeUnshuffleZz", "lz4fus_zz", "lz4fus_zz.cubin"),
+    ("ZigzagTail", "zztail", "zztail.cubin"),
+    # sparse blocks (kernels/lib/sparse.slangh)
+    ("SparseScan", "spscan", "spscan.cubin"),
+    ("SparseShuffle", "spshuf", "spshuf.cubin"),
+    ("PacParseSp", "pacparse_sp", "pacparse_sp.cubin"),
+    ("SparseSizes", "spsizes", "spsizes.cubin"),
+    ("SparseCompact", "spcompact", "spcompact.cubin"),
+    ("SparseExpand", "spexpand", "spexpand.cubin"),
 ]
 
 
@@ -75,6 +90,15 @@ def run(cmd, **kw):
     print("  +", " ".join(str(c) for c in cmd))
     sys.stdout.flush()
     py23_run([str(c) for c in cmd], check=True, **kw)
+
+
+def default_jobs():
+    """The CPUs this process may use (a Slurm job's, not the node's), at most 8."""
+    try:
+        n = len(os.sched_getaffinity(0))
+    except AttributeError:  # Python 2
+        n = multiprocessing.cpu_count()
+    return min(n, 8)
 
 
 def find_slangc(arg):
@@ -96,6 +120,7 @@ def main(argv=None):
     ap.add_argument("--slang-profile", default="sm_6_0")
     ap.add_argument("--slangc", default=os.environ.get("SLANGC"))
     ap.add_argument("--nvcc", default=os.environ.get("NVCC", "nvcc"))
+    ap.add_argument("--jobs", type=int, default=default_jobs(), help="kernels compiled at once")
     a = ap.parse_args(argv)
 
     out = a.out
@@ -104,10 +129,11 @@ def main(argv=None):
     print("slangc:", slangc)
 
     transform(out)
-    for ker, sub, cubin_name in KERNEL_MAP:
+
+    def compile_kernel(entry):
+        ker, sub, cubin_name = entry
         d = os.path.join(out, sub)
         makedirs(d)
-        print("* %s" % ker)
         src = os.path.join(KERNELS, "%s.slang" % ker)
         cu = os.path.join(d, "%s.cu" % ker)
         run([slangc, str(src), "-target", "cu", "-profile", a.slang_profile,
@@ -118,6 +144,14 @@ def main(argv=None):
         run([a.nvcc, "-arch=" + a.arch, "-cubin", "-I", str(HERE),
              "-I", str(os.path.join(ROOT, "third_party", "slang", "include")),
              "-include", "slang_cuda_prevolta.h", str(cu), "-o", str(os.path.join(d, cubin_name))])
+
+    # each kernel is two compiler processes of its own; the first failure ends the build
+    pool = ThreadPool(max(1, a.jobs))
+    try:
+        for _ in pool.imap_unordered(compile_kernel, KERNEL_MAP):
+            pass
+    finally:
+        pool.terminate()
 
     # C launch table (param names/kinds/element sizes + numthreads) for src/sbz_chain.c
     run([sys.executable, os.path.join(HERE, "gen_kernel_table.py"), "--build", str(out)])

@@ -34,6 +34,17 @@ enum sbz_kernel_id {
     SBZK_Lz4EncodeBlocks,
     SBZK_ChunkCompact,
     SBZK_ZstdEncodeBlocks,
+    SBZK_BitShuffleEncodeZz,
+    SBZK_BitUnshuffleWarpZz,
+    SBZK_BitUnshuffleSlowZz,
+    SBZK_Lz4DecodeUnshuffleZz,
+    SBZK_ZigzagTail,
+    SBZK_SparseScan,
+    SBZK_SparseShuffle,
+    SBZK_PacParseSp,
+    SBZK_SparseSizes,
+    SBZK_SparseCompact,
+    SBZK_SparseExpand,
     SBZK_COUNT
 };
 
@@ -489,6 +500,157 @@ static const sbz_kparam sbz_kparams_ZstdEncodeBlocks[] = {
     { "numBlocks", 2, 4, 0 },
     { "tgOffset", 2, 4, 0 },
 };
+static const sbz_kparam sbz_kparams_BitShuffleEncodeZz[] = {
+    { "inRaw", 0, 1, 0 },
+    { "inRaw32", 0, 4, 0 },
+    { "outTransposed", 0, 1, 1 },
+    { "outTransposed32", 0, 4, 1 },
+    { "inoutMeta", 0, 32, 1 },
+    { "inBlockCenters", 0, 16, 0 },
+    { "centerCount", 2, 4, 0 },
+    { "elemSize", 2, 4, 0 },
+    { "narrow", 2, 4, 0 },
+    { "numBlocks", 2, 4, 0 },
+    { "tgOffset", 2, 4, 0 },
+};
+static const sbz_kparam sbz_kparams_BitUnshuffleWarpZz[] = {
+    { "inUnCompressedFramesData", 0, 1, 0 },
+    { "inUnCompressedFramesData32", 0, 4, 0 },
+    { "inoutBshufOutput", 0, 1, 1 },
+    { "inoutBshufOutput32", 0, 4, 1 },
+    { "inoutBshufOutput16", 0, 16, 1 },
+    { "inBlockTable", 0, 8, 0 },
+    { "inBlockCenters", 0, 16, 0 },
+    { "centerCount", 2, 4, 0 },
+    { "centerStride", 2, 4, 0 },
+    { "centerBlockBytes", 2, 4, 0 },
+    { "centerPerChunk", 2, 4, 0 },
+    { "elemSize", 2, 4, 0 },
+    { "blockElems", 2, 4, 0 },
+    { "fullBlocks", 2, 4, 0 },
+    { "tgOffset", 2, 4, 0 },
+};
+static const sbz_kparam sbz_kparams_BitUnshuffleSlowZz[] = {
+    { "inUnCompressedFramesData", 0, 1, 0 },
+    { "inoutBshufOutput", 0, 1, 1 },
+    { "inBlockTable", 0, 8, 0 },
+    { "inBlockCenters", 0, 16, 0 },
+    { "centerCount", 2, 4, 0 },
+    { "centerStride", 2, 4, 0 },
+    { "centerBlockBytes", 2, 4, 0 },
+    { "centerPerChunk", 2, 4, 0 },
+    { "elemSize", 2, 4, 0 },
+    { "blockElems", 2, 4, 0 },
+    { "fullBlocks", 2, 4, 0 },
+    { "tgOffset", 2, 4, 0 },
+};
+static const sbz_kparam sbz_kparams_Lz4DecodeUnshuffleZz[] = {
+    { "inCompressedData", 0, 1, 0 },
+    { "inBlockTable", 0, 20, 0 },
+    { "inoutStatus", 0, 4, 1 },
+    { "inoutBshufOutput", 0, 1, 1 },
+    { "inoutBshufOutput32", 0, 4, 1 },
+    { "inoutBshufOutput16", 0, 16, 1 },
+    { "inBlockCenters", 0, 16, 0 },
+    { "centerCount", 2, 4, 0 },
+    { "centerStride", 2, 4, 0 },
+    { "centerBlockBytes", 2, 4, 0 },
+    { "centerPerChunk", 2, 4, 0 },
+    { "blockCount", 2, 4, 0 },
+    { "elemSize", 2, 4, 0 },
+    { "tgOffset", 2, 4, 0 },
+};
+static const sbz_kparam sbz_kparams_ZigzagTail[] = {
+    { "inoutBshufOutput", 0, 1, 1 },
+    { "inChunkStatus", 0, 4, 0 },
+    { "inBlockCenters", 0, 16, 0 },
+    { "centerCount", 2, 4, 0 },
+    { "centerStride", 2, 4, 0 },
+    { "centerPerChunk", 2, 4, 0 },
+    { "elemSize", 2, 4, 0 },
+    { "chunkCount", 2, 4, 0 },
+    { "tailOffset", 2, 4, 0 },
+    { "tailElems", 2, 4, 0 },
+    { "checkStatus", 2, 4, 0 },
+    { "tgOffset", 2, 4, 0 },
+};
+static const sbz_kparam sbz_kparams_SparseScan[] = {
+    { "inRaw", 0, 1, 0 },
+    { "inRaw32", 0, 4, 0 },
+    { "inoutMeta", 0, 32, 1 },
+    { "outEvents", 0, 1, 1 },
+    { "elemSize", 2, 4, 0 },
+    { "backgroundLo", 2, 4, 0 },
+    { "backgroundHi", 2, 4, 0 },
+    { "maxEvents", 2, 4, 0 },
+    { "eventStride", 2, 4, 0 },
+    { "numBlocks", 2, 4, 0 },
+    { "tgOffset", 2, 4, 0 },
+};
+static const sbz_kparam sbz_kparams_SparseShuffle[] = {
+    { "inRaw", 0, 1, 0 },
+    { "inEvents", 0, 1, 0 },
+    { "outTransposed", 0, 1, 1 },
+    { "inoutMeta", 0, 32, 1 },
+    { "elemSize", 2, 4, 0 },
+    { "eventStride", 2, 4, 0 },
+    { "numBlocks", 2, 4, 0 },
+    { "tgOffset", 2, 4, 0 },
+};
+static const sbz_kparam sbz_kparams_PacParseSp[] = {
+    { "inTransposed", 0, 1, 0 },
+    { "inoutMeta", 0, 32, 1 },
+    { "outSeqs", 0, 8, 1 },
+    { "outSubMeta", 0, 24, 1 },
+    { "codec", 2, 4, 0 },
+    { "seqStride", 2, 4, 0 },
+    { "maxSubs", 2, 4, 0 },
+    { "numBlocks", 2, 4, 0 },
+    { "tgOffset", 2, 4, 0 },
+};
+static const sbz_kparam sbz_kparams_SparseSizes[] = {
+    { "inMeta", 0, 32, 0 },
+    { "inBlockSizes", 0, 4, 0 },
+    { "outSizes", 0, 4, 1 },
+    { "numBlocks", 2, 4, 0 },
+    { "tgOffset", 2, 4, 0 },
+};
+static const sbz_kparam sbz_kparams_SparseCompact[] = {
+    { "inSlots", 0, 1, 0 },
+    { "inTransposed", 0, 1, 0 },
+    { "inMeta", 0, 32, 0 },
+    { "inSubMeta", 0, 24, 0 },
+    { "inSubSizes", 0, 4, 0 },
+    { "inBlockSizes", 0, 4, 0 },
+    { "inBlockOffs", 0, 4, 0 },
+    { "inBlockCenters", 0, 16, 0 },
+    { "centerCount", 2, 4, 0 },
+    { "outDst", 0, 1, 1 },
+    { "outBlocks", 0, 32, 1 },
+    { "outOverflow", 0, 4, 1 },
+    { "elemSize", 2, 4, 0 },
+    { "backgroundLo", 2, 4, 0 },
+    { "backgroundHi", 2, 4, 0 },
+    { "blockBytesArg", 2, 4, 0 },
+    { "frameBytes", 2, 4, 0 },
+    { "blocksPerFrame", 2, 4, 0 },
+    { "slotStride", 2, 4, 0 },
+    { "maxSubs", 2, 4, 0 },
+    { "dstCapLo", 2, 4, 0 },
+    { "dstCapHi", 2, 4, 0 },
+    { "numBlocks", 2, 4, 0 },
+    { "tgOffset", 2, 4, 0 },
+};
+static const sbz_kparam sbz_kparams_SparseExpand[] = {
+    { "inUnCompressedFramesData", 0, 1, 0 },
+    { "inExpandJobs", 0, 32, 0 },
+    { "inoutBshufOutput", 0, 1, 1 },
+    { "inoutBshufOutput32", 0, 4, 1 },
+    { "inoutStatus", 0, 4, 1 },
+    { "elemSize", 2, 4, 0 },
+    { "jobCount", 2, 4, 0 },
+    { "tgOffset", 2, 4, 0 },
+};
 
 static const sbz_kinfo sbz_kernel_table[SBZK_COUNT] = {
     { "MemsetMemcpy", "mmcpy/mmcpy.cubin", "main_0", 256, 9, sbz_kparams_MemsetMemcpy },
@@ -521,10 +683,21 @@ static const sbz_kinfo sbz_kernel_table[SBZK_COUNT] = {
     { "Lz4EncodeBlocks", "lz4enc/lz4enc.cubin", "main_0", 32, 11, sbz_kparams_Lz4EncodeBlocks },
     { "ChunkCompact", "ccompact/ccompact.cubin", "main_0", 256, 21, sbz_kparams_ChunkCompact },
     { "ZstdEncodeBlocks", "zstdenc/zstdenc.cubin", "main_0", 32, 17, sbz_kparams_ZstdEncodeBlocks },
+    { "BitShuffleEncodeZz", "bshuf_enc_zz/bshuf_enc_zz.cubin", "main_0", 256, 11, sbz_kparams_BitShuffleEncodeZz },
+    { "BitUnshuffleWarpZz", "unshufw_zz/unshufw_zz.cubin", "main_0", 256, 15, sbz_kparams_BitUnshuffleWarpZz },
+    { "BitUnshuffleSlowZz", "unshuf_zz/unshuf_zz.cubin", "main_0", 256, 12, sbz_kparams_BitUnshuffleSlowZz },
+    { "Lz4DecodeUnshuffleZz", "lz4fus_zz/lz4fus_zz.cubin", "main_0", 32, 14, sbz_kparams_Lz4DecodeUnshuffleZz },
+    { "ZigzagTail", "zztail/zztail.cubin", "main_0", 64, 12, sbz_kparams_ZigzagTail },
+    { "SparseScan", "spscan/spscan.cubin", "main_0", 256, 11, sbz_kparams_SparseScan },
+    { "SparseShuffle", "spshuf/spshuf.cubin", "main_0", 256, 8, sbz_kparams_SparseShuffle },
+    { "PacParseSp", "pacparse_sp/pacparse_sp.cubin", "main_0", 256, 9, sbz_kparams_PacParseSp },
+    { "SparseSizes", "spsizes/spsizes.cubin", "main_0", 64, 5, sbz_kparams_SparseSizes },
+    { "SparseCompact", "spcompact/spcompact.cubin", "main_0", 256, 24, sbz_kparams_SparseCompact },
+    { "SparseExpand", "spexpand/spexpand.cubin", "main_0", 256, 8, sbz_kparams_SparseExpand },
 };
 
 /* Build ID of the kernel set this library was generated with; a kernel
  * directory must carry the same ID in its sbz_kernels.id file. */
-#define SBZ_KERNELS_ID "6667e3f13b133710"
+#define SBZ_KERNELS_ID "8b8c4d23211357ba"
 
 #endif /* SBZ_KERNELS_GEN_H */

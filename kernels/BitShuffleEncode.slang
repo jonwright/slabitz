@@ -21,7 +21,7 @@ groupshared uint32_t gsOrHi[8];
 // local memory (128 B stack frame on sm_89). Returns the first group not done.
 uint32_t bse_tiles(StructuredBuffer<uint32_t> inRaw32, RWStructuredBuffer<uint32_t> outTransposed32,
                    uint32_t inDwBase, uint32_t outDwBase, uint32_t planeDw, uint32_t numGroups,
-                   uint32_t elemSize, uint32_t lane, uint32_t wid, inout uint32_t orLo)
+                   uint32_t elemSize, uint32_t lane, uint32_t wid, inout uint32_t orLo BSE_ZZ_PARAM)
 {
     const uint32_t groupsPerTile = 128u / elemSize;
     const uint32_t numTiles = numGroups / groupsPerTile;
@@ -39,7 +39,11 @@ uint32_t bse_tiles(StructuredBuffer<uint32_t> inRaw32, RWStructuredBuffer<uint32
             [unroll]
             for (uint32_t k = 0u; k < 32u; ++k)
             {
+#ifdef SBZ_ZIGZAG
+                const uint32_t v = zz_encode_word(inRaw32[inTile + k * 32u + lane], elemSize, center);
+#else
                 const uint32_t v = inRaw32[inTile + k * 32u + lane];
+#endif
                 if (elemSize == 4u)
                     orLo |= v;
                 else if (elemSize == 2u)
@@ -137,6 +141,9 @@ void main(StructuredBuffer<uint8_t> inRaw,
           RWStructuredBuffer<uint8_t> outTransposed,
           RWStructuredBuffer<uint32_t> outTransposed32,
           RWStructuredBuffer<SbzEncBlockMeta> inoutMeta,
+#ifdef SBZ_ZIGZAG
+          StructuredBuffer<SbzBlockCenter> inBlockCenters, uint32_t centerCount,
+#endif
           uint32_t elemSize, uint32_t narrow, uint32_t numBlocks, uint32_t tgOffset,
           uint2 groupId2 : SV_GroupID, uint32_t t : SV_GroupThreadID)
 {
@@ -148,8 +155,18 @@ void main(StructuredBuffer<uint8_t> inRaw,
     const uint32_t blockBytes = meta.blockBytes;
     const uint32_t tailBytes = (meta.flags >> 8u) & 0xffu;
 
+#ifdef SBZ_ZIGZAG
+    if ((meta.flags & (SBZ_ENC_BLOCK_SPARSE | SBZ_ENC_BLOCK_RAW)) != 0u) // for SparseShuffle
+        return;
+    const SbzBlockCenter center = inBlockCenters[b < centerCount ? b : centerCount - 1u];
+    if (t < tailBytes / elemSize) // the elements behind the last group of 8 too
+        zz_store(outTransposed, meta.outByteOff + blockBytes + t * elemSize, elemSize,
+                 zz_encode(zz_load(inRaw, meta.inByteOff + blockBytes + t * elemSize, elemSize),
+                           elemSize, center));
+#else
     if (t < tailBytes)
         outTransposed[meta.outByteOff + blockBytes + t] = inRaw[meta.inByteOff + blockBytes + t];
+#endif
 
     const uint32_t blockElems = blockBytes / elemSize;
     const uint32_t numGroups = (blockElems + 31u) / 32u;
@@ -167,7 +184,7 @@ void main(StructuredBuffer<uint8_t> inRaw,
     {
         startGroup = bse_tiles(inRaw32, outTransposed32, meta.inByteOff >> 2u,
                                meta.outByteOff >> 2u, planeBytes >> 2u, numGroups,
-                               elemSize, lane, wid, orLo);
+                               elemSize, lane, wid, orLo BSE_ZZ_ARG);
     }
 
     // Remaining groups (the part of a block after its last full tile, blocks whose
@@ -177,7 +194,7 @@ void main(StructuredBuffer<uint8_t> inRaw,
     for (uint32_t g = startGroup + t; g < numGroups; g += 256u)
     {
         bse_transpose_group(inRaw, outTransposed, meta.inByteOff, meta.outByteOff,
-                            blockElems, elemSize, g, orLo, orHi);
+                            blockElems, elemSize, g, orLo, orHi BSE_ZZ_ARG);
     }
 
     const uint32_t wOrLo = WaveActiveBitOr(orLo);
