@@ -80,6 +80,7 @@ stage() {  # stage NAME CMD...: run, report, remember a failure
     "$@"
     rc=$?
     echo "== $name: rc=$rc ($(( $(date +%s) - t0 )) s)"
+    [ "$rc" = 3 ] && { echo "NOT RUN: $name (an optional input is missing)"; return 0; }
     [ "$rc" = 0 ] || fail=1
     return "$rc"
 }
