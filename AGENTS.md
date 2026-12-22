@@ -40,7 +40,7 @@ shows up as a hang.
 
 | Area | State |
 |---|---|
-| Kernels (`SBZ_KERNELS_ID` `6bfd0d2af88e8539`) | **41 Slang entries** (decode + encode, shared stage code in `kernels/lib/`; 11 are for the experimental calls and load on first use). Portable fatbins (`build/kernels/`): sm_35 (NVRTC 11.8), sm_50..sm_90 (nvcc 12.6), compute_90 PTX |
+| Kernels (`SBZ_KERNELS_ID` `8b8c4d23211357ba`) | **41 Slang entries** (decode + encode, shared stage code in `kernels/lib/`; 11 are for the experimental calls and load on first use). Portable fatbins (`build/kernels/`): sm_35 (NVRTC 11.8), sm_50..sm_90 (nvcc 12.6), compute_90 PTX |
 | Decoders | `sbz_zstd_decode`, `sbz_bshuf_decode`, `sbz_bshuf_decode_device` (LZ4 fused/unfused + zstd device chunk walk). Byte-exact vs libzstd (`18d02cbf`..`1.6.0`), hdf5plugin, and 370-entry feature matrix (`run_features.py`); u8–u64, 8k–256k blocks, tails, corrupt input -> per-chunk `dev_err`. ExecuteSequences batched, and fused with the unshuffle for blocks up to 32 KiB (`T24`) |
 | Encoders (T17–T19, merged `3f25856`) | `sbz_bshuf_encode_device` + `sbz_bshuf_encode_bound`: bitshuffle-LZ4 (byte-identical to pac) and bitshuffle-zstd (-0.78% vs pac across 12-case matrix, decoded by slabitz, hdf5plugin, `check_rfc`, libzstd `18d02cbf`..`1.6.0`). Hardened C/Python safety + 50k-case ASan `fuzz_encode` + `compute-sanitizer` memcheck clean (`0` errors). L40S 16 frames/call: ZSTD 65.0 / 61.1 GB/s, LZ4 114.5 / 101.8 GB/s (`silicon_u16` / `ceo2_u32`) |
 | Hardware verified | Volta+ (`sm_89` L40S; `sm_70` 2x V100 on POWER9, whole suite, `T26`), Pascal (`sm_61` GTX 1050 Ti), Kepler (`sm_35` TITAN Black, driver 340 — both decode and encode verified). `sm_50` GTX 960M pending (`T05`) |

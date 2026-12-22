@@ -786,6 +786,8 @@ static void sbz_ExecuteSequences_Tile(ZSTDGPU_PARAM_INOUT(zstdgpu_ExecuteSequenc
             ZSTDGPU_BRANCH if (L > litLim)
             {
                 InterlockedOr(srt.inCounters[0].Frames_RequestTooLarge, kzstdgpu_CallFlag_CorruptBlock);
+                // as at the end of a batch: the frame's next block writes the tables read above
+                GroupMemoryBarrierWithGroupSync();
                 return;
             }
 
