@@ -308,26 +308,41 @@ static int enc(sbz_ectx *ec, int codec, uint32_t elem, uint32_t block, uint64_t 
                                         offs, stream, 0u, NULL);
 }
 
+static int enc_sparse(sbz_ectx *ec, uint32_t elem, uint32_t block, uint64_t src, uint32_t nframes,
+                      uint64_t frame_bytes, uint32_t max_events, uint64_t centers, uint64_t dst,
+                      uint64_t cap, uint64_t table)
+{
+    return sbz_ectx_encode_sparse_async(ec, elem, block, src, nframes, frame_bytes, 0u, max_events,
+                                        centers, dst, cap, table, NULL);
+}
+
+/* the calls check_never_waits makes: 0 is a sparse encode */
+static int enc_small(sbz_ectx *ec, int codec)
+{
+    if (!codec)
+        return enc_sparse(ec, 2u, 8192u, 1u, 1u, 32768u, 100u, 0u, 1u, 32768u, 8u);
+    return enc(ec, codec, 2u, 8192u, 1u, 1u, 32768u, 1u, 1u << 20, 8u, NULL);
+}
+
 /* A queued encode must not wait for the ones before it: with a GPU that never
  * finishes, 64 calls go through without a wait and the next one waits. */
 static void check_never_waits(int codec)
 {
     mock_be *m = make_mock();
     sbz_ectx *ec = sbz_ectx_create(&m->base, 1);
-    const uint64_t cap = 1u << 20;
     int i;
     assert(ec != NULL);
-    assert(enc(ec, codec, 2u, 8192u, 1u, 1u, 32768u, 1u, cap, 8u, NULL) == SBZ_OK); /* allocates */
+    assert(enc_small(ec, codec) == SBZ_OK); /* allocates */
     assert(sbz_ectx_wait_encode(ec) == SBZ_OK);
     m->gpu_stuck = 1;
     m->sync_done_calls = m->sync_slot_calls = 0;
     for (i = 0; i < SBZ_STAGE_SLOTS; ++i)
-        assert(enc(ec, codec, 2u, 8192u, 1u, 1u, 32768u, 1u, cap, 8u, NULL) == SBZ_OK);
+        assert(enc_small(ec, codec) == SBZ_OK);
     assert(m->sync_done_calls == 0 && m->sync_slot_calls == 0);
-    assert(enc(ec, codec, 2u, 8192u, 1u, 1u, 32768u, 1u, cap, 8u, NULL) == SBZ_OK);
+    assert(enc_small(ec, codec) == SBZ_OK);
     assert(m->sync_done_calls + m->sync_slot_calls >= 1u);
     sbz_ectx_destroy(ec);
-    printf("never_waits codec %d: %d calls queued without a wait\n", codec, SBZ_STAGE_SLOTS);
+    printf("never_waits codec %d (0: sparse): %d calls queued without a wait\n", codec, SBZ_STAGE_SLOTS);
 }
 
 static void check_targeted(void)
@@ -436,6 +451,7 @@ static void run_fuzz(void)
     mock_be *m = make_mock();
     sbz_ectx *ec = sbz_ectx_create(&m->base, 1);
     unsigned long n_ok = 0, n_args = 0, n_limit = 0, n_nomem = 0, n_backend = 0, n_other = 0;
+    unsigned long n_zigzag = 0, n_sparse = 0;
     int iter;
     assert(ec != NULL);
 
@@ -454,7 +470,23 @@ static void run_fuzz(void)
         uint64_t scratch;
         int rc;
 
-        if ((iter & 3) == 0) {
+        if ((iter & 3) == 1) {
+            /* the experimental calls: a table of centres (misaligned: ARGS), sparse blocks */
+            const uint64_t table = ((r >> 32) & 3u) * 16u + (((r >> 34) & 7u) == 0 ? 4u : 0u);
+            sbz_zigzag zz;
+            zz.center = (r >> 40) & 0xFFFFu;
+            zz.table = table;
+            if ((r >> 35) & 1u) {
+                rc = sbz_ectx_encode_device_async(ec, codec, elem, blk, src, nf, fb, dst, cap, offs,
+                                                  NULL, 0u, &zz);
+                n_zigzag += rc == SBZ_OK;
+            } else {
+                cap = ((r >> 24) & 3u) == 0 ? 8u : nf * fb;
+                rc = enc_sparse(ec, elem, blk, src, nf, fb, (uint32_t)((r >> 40) % 1200u), table, dst,
+                                cap, ((r >> 36) & 7u) ? 8u : 0u);
+                n_sparse += rc == SBZ_OK;
+            }
+        } else if ((iter & 3) == 0) {
             rc = sbz_ectx_transpose_and_parse_device(ec, src, nf, fb, elem, blk, codec, (int)((r >> 26) & 1u));
         } else {
             rc = enc(ec, codec, elem, blk, src, nf, fb, dst, cap, offs, NULL);
@@ -477,10 +509,11 @@ static void run_fuzz(void)
     }
 
     sbz_ectx_destroy(ec);
-    printf("fuzz_encode: 50000 cases: OK=%lu ARGS=%lu LIMIT=%lu NOMEM=%lu BACKEND=%lu OTHER=%lu\n",
-           n_ok, n_args, n_limit, n_nomem, n_backend, n_other);
+    printf("fuzz_encode: 50000 cases: OK=%lu (zigzag %lu, sparse %lu) ARGS=%lu LIMIT=%lu NOMEM=%lu "
+           "BACKEND=%lu OTHER=%lu\n",
+           n_ok, n_zigzag, n_sparse, n_args, n_limit, n_nomem, n_backend, n_other);
     assert(n_other == 0);
-    assert(n_ok > 0 && n_args > 0 && n_limit > 0);
+    assert(n_ok > 0 && n_args > 0 && n_limit > 0 && n_zigzag > 0 && n_sparse > 0);
 }
 
 int main(void)
@@ -489,6 +522,7 @@ int main(void)
     check_never_waits(SBZ_CODEC_LZ4);
     check_never_waits(SBZ_CODEC_ZSTD);
     check_never_waits(SBZ_CODEC_BITSHUFFLE);
+    check_never_waits(0);
     run_fuzz();
     return 0;
 }

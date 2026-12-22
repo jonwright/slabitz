@@ -148,6 +148,29 @@ ZSTD `248 KiB` blocks; 4,021,115,200 bytes verified byte-exact).
 
 ---
 
+## Experimental: centre and sparse blocks
+
+What the two [experimental](api.md#experimental) ways to encode do to real frames, against
+the ordinary bitshuffle-zstd: compression ratio, then encode / decode in GB/s. Measured on
+an idle L40S with `bench/experimental.py`, `248 KiB` blocks and frames
+as they are in their files; the centre is the median of each block, the background is 0, and blocks with more than 100
+events in 1000 pixels are stored dense.
+
+| Frames | bitshuffle-zstd | with a centre | sparse | sparse blocks |
+|---|---|---|---|---:|
+| `silicon` u16 | 288.4x, 63.8 / 111.3 | **323.6x**, 61.4 / 115.0 | 320.8x, 69.6 / 170.4 | 100% |
+| `ceo2` u32 | 5.13x, 60.7 / 105.2 | **5.74x**, 44.8 / 89.4 | 5.13x, 48.8 / 92.1 | 1% |
+| `thaumatin` u16 | 64.5x, 43.8 / 94.4 | **69.0x**, 39.1 / 99.7 | 62.7x, 44.6 / 89.1 | 90% |
+| `big_eiger` u16 | 399.3x, 81.2 / 114.7 | **421.7x**, 83.2 / 116.7 | 375.7x, 61.6 / 143.5 | 92% |
+| `Al2O3` u32 | **13.30x**, 58.4 / 84.0 | 12.49x, 46.2 / 76.6 | 13.28x, 42.0 / 72.9 | 4% |
+| synthetic: noise of +-4 around 1024, u16 | 2.80x, 17.4 / 38.6 | **3.80x**, 20.1 / 36.9 | 2.80x, 16.5 / 38.1 | 0% |
+
+Neither is better for everything. A centre helped in four of the five real datasets and lost
+6% in one. Sparse blocks decode up to 1.5 times faster where nearly all pixels are 0
+(`silicon`), but gave larger files for two datasets. Try both on your own data.
+
+---
+
 ## Decoder Streaming Overlap (`bench/stream_pipeline.py`)
 
 Measured on an idle Slurm L40S (16 frames/call, median of 7 reps, 2 contexts +
