@@ -17,7 +17,7 @@ and T19b. All are done and archived.
 
 | # | Task | Executor | Status |
 |---|---|---|---|
-| T27 | [Release hygiene, docs for people, plan docs, CI, release checks](T27_release_hygiene.md) | Claude + user (Part F) | Parts A, C, D and E done with T33 ([report](../archive/dev/reports/T33.md)); **Part F, the release checks below, is open** |
+| T27 | [Release hygiene, docs for people, plan docs, CI, release checks](T27_release_hygiene.md) | Claude + user (Part F) | Parts A, C, D and E done with T33 ([report](../archive/dev/reports/T33.md)); **Part F, the release checks below, is open** ([report](reports/T27.md)) |
 | ext | External validators built on the ESRF root (minor item 3) | worker | todo; does not block the release |
 
 ### After the release
@@ -31,9 +31,9 @@ and T19b. All are done and archived.
 
 | # | Task | Status |
 |---|---|---|
-| T16 | [Wheel](T16_wheel.md) | released v0.0.1 (PyPI, 2026-11-29); open: L40S and crunch fresh-venv install of the release-candidate wheel |
-| T15 | [bslz4_to_sparse decoder hook (other repo)](T15_bslz4_to_sparse_hook.md) | implemented on `bslz4_to_sparse` branch `slabitz-decoder` (`c483f9e`); merge once checked against the release-candidate wheel |
-| T05 | [Portable kernels and old cards re-check](T05_old_cards.md) | sm_35 (crunch) and sm_61 (1050 Ti) rerun at the current kernel ID; sm_50 (960M) waits for the hardware and does not block the release |
+| T16 | [Wheel](T16_wheel.md) | released v0.0.1 (PyPI, 2026-11-29); the 0.0.2rc1 wheel passes on the L40S (Python 3 and 2.7), crunch and POWER9 |
+| T15 | [bslz4_to_sparse decoder hook (other repo)](T15_bslz4_to_sparse_hook.md) | fixed for 0.0.2 and passing against the 0.0.2rc1 wheel (`601767f`, on current `main`); to be pushed and merged there |
+| T05 | [Portable kernels and old cards re-check](T05_old_cards.md) | open: the suite on crunch (sm_35; the machine went down) and on the 1050 Ti (sm_61; `tests/check_wheel.sh`); sm_50 (960M) waits for the hardware and does not block the release |
 
 ### Wontfix (decided 2026-12-13)
 

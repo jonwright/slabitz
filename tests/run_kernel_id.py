@@ -7,6 +7,7 @@ build/sbz_kernels.id; build_kubins.py and build_fatbins.py copy the file into
 their output. sbz_dctx_create_cuda must succeed for a directory with the same ID
 and fail, with a message, for a directory with another ID or none (a stale
 kernel set once loaded silently and crashed on a changed argument list).
+The directory with the same ID is SLABITZ_KERNEL_DIR, by default build/.
 """
 
 from __future__ import print_function, division
@@ -19,6 +20,7 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BUILD = os.path.join(ROOT, "build")
+KDIR = os.environ.get("SLABITZ_KERNEL_DIR") or BUILD
 from sbzlib import load  # noqa: E402
 
 
@@ -36,7 +38,7 @@ def main():
     hdr = open(os.path.join(ROOT, "src", "sbz_kernels_gen.h")).read()
     m = re.search(r'#define SBZ_KERNELS_ID "([0-9a-f]{16})"', hdr)
     want = m.group(1) if m else None
-    have = open(os.path.join(BUILD, "sbz_kernels.id")).read().strip()
+    have = open(os.path.join(KDIR, "sbz_kernels.id")).read().strip()
     stat = {"bad": 0, "checks": 0}
 
     def check(name, ok, detail=""):
@@ -44,11 +46,11 @@ def main():
         stat["bad"] += not ok
         print("%s %s%s" % ("ok  " if ok else "FAIL", name, (": " + detail) if detail else ""))
 
-    check("header id == build/sbz_kernels.id", want is not None and want == have,
+    check("header id == %s/sbz_kernels.id" % KDIR, want is not None and want == have,
           "%s vs %s" % (want, have))
 
-    ok, msg = create(lib, BUILD)
-    check("build/ (matching id) loads", ok, msg)
+    ok, msg = create(lib, KDIR)
+    check("%s (matching id) loads" % KDIR, ok, msg)
 
     for sub in ("sm_35", "kernels"):
         d = os.path.join(BUILD, sub)

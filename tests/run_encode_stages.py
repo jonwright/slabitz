@@ -425,7 +425,7 @@ def main():
     if not ec:
         raise SystemExit("sbz_ectx_create_cuda failed: %s" % err.value.decode())
 
-    mod_slow, fn_slow = drv.load_fn(os.path.join(KDIR, "unshuf", "unshuf.cubin"), "main_0")
+    mod_slow, fn_slow = drv.load_fn(kparams.kernel_file("BitUnshuffleSlow", KDIR), "main_0")
 
     try:
         if not a.bench:

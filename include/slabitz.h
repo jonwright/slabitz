@@ -79,7 +79,7 @@
 #define SBZ_VERSION_MAJOR 0
 #define SBZ_VERSION_MINOR 0
 #define SBZ_VERSION_PATCH 2
-#define SBZ_VERSION_STRING "0.0.2.dev0"
+#define SBZ_VERSION_STRING "0.0.2rc1"
 
 #ifdef __cplusplus
 extern "C" {
