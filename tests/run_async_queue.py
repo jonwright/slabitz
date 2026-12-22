@@ -107,6 +107,7 @@ def upload(cu, data, slack=0):
     """an allocation of len(data) + slack bytes holding data"""
     p = d_alloc(cu, len(data) + slack)
     assert cu.cuMemcpyHtoD_v2(p, data, len(data)) == 0
+    assert cu.cuStreamSynchronize(None) == 0  # landed: sbzlib.upload says why
     return p
 
 

@@ -32,7 +32,7 @@ from py23 import perf_counter, run, as_bytes, default_rng  # noqa: E402
 from h5compat import read_chunk, zstd_fallback, decode_chunk, decoded_chunk_part  # noqa: E402
 from run_bshuf_chain import (KDIR, find_chunked)  # noqa: E402
 from sbzlib import load as load_lib, Chunk, Geom  # noqa: E402
-from sbzlib import cuda_driver as cuda  # noqa: E402
+from sbzlib import cuda_driver as cuda, upload  # noqa: E402
 from paths import example  # noqa: E402
 from outcome import finish, data_missing  # noqa: E402
 
@@ -167,7 +167,7 @@ def main():
     assert out_bytes.value == len(raw0) * g0.chunkBytes
     d_src0 = d_alloc(cu, len(src0) + SLACK)
     d_dst0 = d_alloc(cu, g0.chunkBytes * len(raw0))
-    assert cu.cuMemcpyHtoD_v2(d_src0, src0, len(src0)) == 0
+    assert upload(cu, d_src0, src0, len(src0)) == 0
     rc = lib.sbz_bshuf_decode_device(c0, SBZ_CODEC_ZSTD, ct.byref(g0), d_src0, sp0, len(raw0),
                                      d_dst0, g0.chunkBytes - 1, g0.chunkBytes * len(raw0), 0, s_a, None)
     assert rc == SBZ_ERR_ARGS, "expected SBZ_ERR_ARGS for stride=frame-1, got {}".format(rc)
@@ -195,7 +195,7 @@ def main():
         d_src = d_alloc(cu, len(src) + SLACK)
         d_dst = d_alloc(cu, cap)
         d_err = d_alloc(cu, len(raws) * 4)
-        assert cu.cuMemcpyHtoD_v2(d_src, src, len(src)) == 0
+        assert upload(cu, d_src, src, len(src)) == 0
         assert cu.cuMemsetD8_v2(d_dst, 0xA5, cap) == 0
         rc = lib.sbz_bshuf_decode_device(c0, codec, ct.byref(g), d_src, sp, len(raws),
                                          d_dst, stride, cap, d_err, s_a, None)
@@ -286,7 +286,7 @@ def main():
     cap_u = stride_u + g_u.chunkBytes
     d_src_u = d_alloc(cu, len(src_u) + SLACK)
     d_dst_u = d_alloc(cu, cap_u)
-    assert cu.cuMemcpyHtoD_v2(d_src_u, src_u, len(src_u)) == 0
+    assert upload(cu, d_src_u, src_u, len(src_u)) == 0
     assert cu.cuMemsetD8_v2(d_dst_u, 0xA5, cap_u) == 0
     assert lib.sbz_bshuf_decode_device(c0, SBZ_CODEC_LZ4, ct.byref(g_u), d_src_u, sp_u, 2,
                                        d_dst_u, stride_u, cap_u, 0, s_a, None) == SBZ_OK
@@ -308,7 +308,7 @@ def main():
     d_src_bl = d_alloc(cu, len(src_bl) + SLACK)
     d_dst_bl = d_alloc(cu, 3 * g_u.chunkBytes)
     d_err_bl = d_alloc(cu, 12)
-    assert cu.cuMemcpyHtoD_v2(d_src_bl, src_bl, len(src_bl)) == 0
+    assert upload(cu, d_src_bl, src_bl, len(src_bl)) == 0
     assert lib.sbz_bshuf_decode_device(c0, SBZ_CODEC_LZ4, ct.byref(g_u), d_src_bl, sp_bl, 3,
                                        d_dst_bl, 0, 3 * g_u.chunkBytes, d_err_bl, s_a, None) == SBZ_OK
     rc = lib.sbz_ctx_wait(c0)
@@ -336,7 +336,7 @@ def main():
     d_src_bz = d_alloc(cu, len(src_bz) + SLACK)
     d_dst_bz = d_alloc(cu, 4 * g_z.chunkBytes)
     d_err_bz = d_alloc(cu, 16)
-    assert cu.cuMemcpyHtoD_v2(d_src_bz, src_bz, len(src_bz)) == 0
+    assert upload(cu, d_src_bz, src_bz, len(src_bz)) == 0
     assert lib.sbz_bshuf_decode_device(c0, SBZ_CODEC_ZSTD, ct.byref(g_z), d_src_bz, sp_bz, 4,
                                        d_dst_bz, 0, 4 * g_z.chunkBytes, d_err_bz, s_a, None) == SBZ_OK
     rc = lib.sbz_ctx_wait(c0)
@@ -415,7 +415,7 @@ def main():
         d_tsrc = d_alloc(cu, len(t_src) + SLACK)
         d_tdst = d_alloc(cu, len(t_raws) * t_g.chunkBytes)
         d_terr = d_alloc(cu, len(t_raws) * 4)
-        assert cu.cuMemcpyHtoD_v2(d_tsrc, t_src, len(t_src)) == 0
+        assert upload(cu, d_tsrc, t_src, len(t_src)) == 0
         # warmup
         for _ in range(2):
             assert lib.sbz_bshuf_decode_device(c0, codec, ct.byref(t_g), d_tsrc, t_sp, len(t_raws),
@@ -477,8 +477,8 @@ def main():
     out_sz = len(r_a) * g_oa.chunkBytes
     d_outa = d_alloc(cu, out_sz)
     d_outb = d_alloc(cu, out_sz)
-    assert cu.cuMemcpyHtoD_v2(d_ina, src_oa, len(src_oa)) == 0
-    assert cu.cuMemcpyHtoD_v2(d_inb, src_ob, len(src_ob)) == 0
+    assert upload(cu, d_ina, src_oa, len(src_oa)) == 0
+    assert upload(cu, d_inb, src_ob, len(src_ob)) == 0
     # Warmup c0 so zstd capacities are learned and capture expected outputs
     assert lib.sbz_bshuf_decode_device(c0, SBZ_CODEC_ZSTD, ct.byref(g_oa), d_ina, sp_oa, len(r_a),
                                        d_outa, 0, out_sz, 0, s_a, None) == SBZ_OK
@@ -553,7 +553,7 @@ def test_encode_api(lib, cu):
         d_dec = d_alloc(cu, fb)
         try:
             for i in range(5):
-                assert cu.cuMemcpyHtoD_v2(d_srcs[i], frames[i].ctypes.data, fb) == 0
+                assert upload(cu, d_srcs[i], frames[i].ctypes.data, fb) == 0
                 assert lib.sbz_bshuf_encode_device(
                     ctx, SBZ_CODEC_ZSTD, 2, blk, d_srcs[i], 1, fb, d_dsts[i], cap, d_offs[i], None, None
                 ) == SBZ_OK
@@ -661,7 +661,7 @@ def test_error_reports(lib, cu):
     d_out = d_alloc(cu, fb)
     d_err = d_alloc(cu, 8)
     try:
-        assert cu.cuMemcpyHtoD_v2(d_src, frame.tobytes(), fb) == 0
+        assert upload(cu, d_src, frame.tobytes(), fb) == 0
         assert lib.sbz_bshuf_encode_device(ctx, SBZ_CODEC_ZSTD, 2, blk, d_src, 1, fb, d_dst,
                                            cap, d_offs, None, None) == SBZ_OK
         assert lib.sbz_ctx_wait(ctx) == SBZ_OK
@@ -724,7 +724,7 @@ def test_error_reports(lib, cu):
         bad[12:16] = struct.pack(">I", len(bad))  # first block record past the chunk's end
         d_bad = d_alloc(cu, len(bad) + 64)
         try:
-            assert cu.cuMemcpyHtoD_v2(d_bad, as_bytes(bad), len(bad)) == 0
+            assert upload(cu, d_bad, as_bytes(bad), len(bad)) == 0
             assert lib.sbz_bshuf_encode_device(ctx, SBZ_CODEC_ZSTD, 2, blk, d_src, 1, fb, d_dst,
                                                8, d_offs, None, None) == SBZ_OK
             bsp = Chunk(0, len(bad))
@@ -752,7 +752,7 @@ def test_error_reports(lib, cu):
     d_src = d_alloc(cu, fb)
     d_dst = d_alloc(cu, cap)
     try:
-        assert cu.cuMemcpyHtoD_v2(d_src, frame.tobytes(), fb) == 0
+        assert upload(cu, d_src, frame.tobytes(), fb) == 0
         rc = lib.sbz_bshuf_encode_device(ctx, SBZ_CODEC_ZSTD, 2, blk, d_src, 1, fb, d_dst, cap,
                                          0, None, None)
         expect("A2 encoder allocation failure", rc, SBZ_ERR_NOMEM, "SLABITZ_FAIL_ALLOC")

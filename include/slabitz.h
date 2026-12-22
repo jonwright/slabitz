@@ -11,7 +11,10 @@
  * Order. The calls of one context run one after another on the GPU, in the order
  * they were made, also on different streams. Work of the caller's own is ordered
  * by the stream alone: queue the upload of dev_src before the call and the use of
- * dev_dst after it on the same stream, or connect the streams with events.
+ * dev_dst after it on the same stream, or connect the streams with events. This goes
+ * for cuMemcpyHtoD too: from pageable memory it may return before the last bytes are
+ * on the device, and a call on another stream then reads old ones. Upload with
+ * cuMemcpyHtoDAsync on the stream of the call.
  *
  * When a call does wait. The calls keep to device memory allocated by earlier
  * ones. A call that needs more than any before it waits for the queued work and

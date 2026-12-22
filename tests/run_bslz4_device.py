@@ -28,7 +28,7 @@ from h5compat import read_chunk  # noqa: E402
 from run_bslz4_chain import (load, read_buf, make_h5, Span, KDIR, find_chunked,  # noqa: E402
                              SBZ_ERR_CORRUPT)
 from sbzlib import Geom  # noqa: E402
-from sbzlib import cuda_driver as cuda  # noqa: E402
+from sbzlib import cuda_driver as cuda, upload  # noqa: E402
 from paths import example  # noqa: E402
 from outcome import finish, data_missing  # noqa: E402
 
@@ -59,7 +59,7 @@ def main():
         spans = (Span * len(raws))(*[Span(offs[i], len(r)) for i, r in enumerate(raws)])
         d = ct.c_uint64()
         assert cu.cuMemAlloc_v2(ct.byref(d), len(src)) == 0
-        assert cu.cuMemcpyHtoD_v2(d.value, src, len(src)) == 0
+        assert upload(cu, d.value, src, len(src)) == 0
         # From pageable memory the copy can return before its DMA lands, and the
         # context's stream is non-blocking (it does not wait for the legacy stream):
         # without this sync the decode can read the input's last bytes too early, flag

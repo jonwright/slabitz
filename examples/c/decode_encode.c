@@ -74,7 +74,8 @@ int main(void)
     cu(cuMemAlloc(&d_offs, sizeof(offs)), "cuMemAlloc");
     cu(cuMemAlloc(&d_out, raw_bytes), "cuMemAlloc");
     cu(cuMemAlloc(&d_status, sizeof(status)), "cuMemAlloc");
-    cu(cuMemcpyHtoD(d_raw, frames, raw_bytes), "upload");
+    /* on the stream, so that the encode runs behind it (see "Order" in slabitz.h) */
+    cu(cuMemcpyHtoDAsync(d_raw, frames, raw_bytes, stream), "upload");
 
     ctx = sbz_ctx_create(0, NULL, err, sizeof(err));
     if (!ctx) {

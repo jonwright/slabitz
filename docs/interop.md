@@ -48,7 +48,9 @@ with cupy.cuda.Stream() as stream:
 
 `stream` may be a cupy or torch stream, a `slabitz.cuda.Stream` or the integer value of a
 `CUstream`. To use the result on another stream before `wait`, connect the two with an
-event, as for any other GPU work.
+event, as for any other GPU work. The same goes for the upload of `src`: do it on
+`stream`, as `cupy.asarray` does inside the `with` block. A copy from ordinary host
+memory can return before its last bytes are on the GPU.
 
 If a zstd call needs more scratch memory than was reserved it is decoded inside `wait`
 (its `status` entries are `-9` until then), so what was computed before is wrong for that

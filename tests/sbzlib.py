@@ -252,6 +252,14 @@ def make_dctx(lib, kdir=None, exc=None, errmsg=None):
     return dc
 
 
+def upload(cu, dst, src, nbytes):
+    """cuMemcpyHtoD, landed: returns the CUresult. From pageable memory the copy may
+    return with its last piece still on the way, and work on another stream does not wait
+    for it: a decode queued right behind it read old bytes (the last chunks failed)."""
+    rc = cu.cuMemcpyHtoD_v2(dst, src, nbytes)
+    return rc or cu.cuStreamSynchronize(None)
+
+
 def cuda_driver():
     """libcuda (ctypes) with device 0's primary context current (driver 340: a context
     of its own) and the argtypes the tests use declared. For tests that hand the

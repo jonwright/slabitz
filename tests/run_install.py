@@ -102,7 +102,7 @@ def main():
             check=True)
         env = dict(os.environ)
         env.pop("SLABITZ_KERNEL_DIR", None)
-        env.pop("LD_LIBRARY_PATH", None)
+        env["LD_LIBRARY_PATH"] = os.path.dirname(libcuda_path())  # and nothing else
         r = run([exe], capture=True, text=True, env=env, timeout=120)
         print(r.stdout.strip() + r.stderr)
         assert r.returncode == 0, r.returncode

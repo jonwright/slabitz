@@ -127,6 +127,7 @@ def dalloc(nbytes):
 def htod(ptr, host):
     host = np.ascontiguousarray(host)
     ck(cuMemcpyHtoD(ptr, host.ctypes.data, host.nbytes), "cuMemcpyHtoD")
+    ck(cuStreamSynchronize(None), "cuStreamSynchronize")  # sbzlib.upload says why
 
 
 def dtoh(ptr, nbytes, dtype=np.uint8):
