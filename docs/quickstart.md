@@ -1,84 +1,94 @@
 # Quickstart
 
-## 1. Encode and decode in Python
-
-See [`examples/quickstart.py`](https://github.com/jonwright/slabitz/blob/main/examples/quickstart.py):
+## Encode and decode
 
 ```python
 import numpy as np
 import slabitz
 
-frame = np.zeros((512, 512), dtype=np.uint16)
-frame[200:220, 200:220] = 42
+frames = np.random.poisson(1.0, size=(8, 2162, 2068)).astype(np.uint16)
 
-with slabitz.Decoder(device=0) as dec:
-    # Encode on the GPU (slabitz.ZSTD or slabitz.LZ4)
-    chunk = dec.encode(frame, codec=slabitz.ZSTD)
-
-    # Inspect the filter-32008 header
-    codec = slabitz.codec_of_chunk(chunk)
-    geom = slabitz.geom_from_chunk(chunk, frame.dtype)
-
-    # Decode back on the GPU
-    out, err = dec.decode([chunk], codec, frame.dtype, frame.shape)
-    dec.wait()
-    assert (err.get() == 0).all()
-
-    decoded = out.get()[0]
-    assert np.array_equal(decoded, frame)
+with slabitz.Codec(device=0) as gpu:
+    chunks = gpu.encode(frames, codec=slabitz.ZSTD)
+    out, err = gpu.decode(chunks, slabitz.ZSTD, frames.dtype, frames.shape[1:])
+    gpu.wait()
+    assert np.array_equal(out.get(), frames)
 ```
 
-## 2. HDF5 (`h5py` + `hdf5plugin`) round-trip
+- `encode` takes a stack of frames, a list of arrays, or one 2-D array, and returns the
+  chunks as `bytes`: a list for the first two, one chunk for the last.
+- `decode` uploads the chunks, queues the work and returns at once. `out` is an array on
+  the GPU, `err` one status per chunk (0: decoded).
+- `wait` waits for everything queued and raises what went wrong, for example
+  `CorruptChunk` with the numbers of the bad chunks in `.indices`.
 
-`slabitz` produces and consumes standard HDF5 filter-32008 chunks. You can
-write GPU-encoded chunks directly with `h5py`'s `write_direct_chunk` and read
-them with `hdf5plugin`, or read raw chunks with `read_direct_chunk` and decode
-them on the GPU. See `examples/hdf5_roundtrip.py`:
+Reading `out` or `err` before `wait` is safe: it waits first.
+
+Keep one `Codec` for the life of the program. Creating one loads the kernels and the
+first calls allocate GPU memory; later calls of the same size allocate nothing.
+
+## HDF5 files
+
+h5py reads and writes stored chunks as they are, so the CPU never decompresses:
 
 ```python
 import h5py
 import hdf5plugin
 
+block = slabitz.ENCODE_BLOCK_BYTES[slabitz.ZSTD]
 with h5py.File("out.h5", "w") as f:
     ds = f.create_dataset(
-        "data",
-        shape=frames.shape,
-        dtype=frames.dtype,
-        chunks=(1,) + frames.shape[1:],
-        **hdf5plugin.Bitshuffle(nelems=253952 // frames.dtype.itemsize, cname="zstd"),
-    )
+        "data", shape=frames.shape, dtype=frames.dtype, chunks=(1,) + frames.shape[1:],
+        **hdf5plugin.Bitshuffle(nelems=block // frames.itemsize, cname="zstd"))
     for i, chunk in enumerate(chunks):
         ds.id.write_direct_chunk((i, 0, 0), chunk)
+
+with h5py.File("out.h5", "r") as f, slabitz.Codec() as gpu:
+    ds = f["data"]
+    chunks = [ds.id.read_direct_chunk((i, 0, 0))[1] for i in range(len(ds))]
+    out, err = gpu.decode(chunks, slabitz.ZSTD, ds.dtype, ds.chunks[1:])
+    gpu.wait()
 ```
 
-## 3. Zero-copy GPU handoff (CuPy / PyTorch)
-
-`dec.decode(...)` returns a device array implementing `__cuda_array_interface__`
-v3 and `__dlpack__`:
+`nelems`, the block size in elements, must be the one the chunks were encoded with.
+Which compression a dataset has is in its filter parameters:
 
 ```python
-import cupy as cp
-import torch
-
-out, err = dec.decode(chunks, slabitz.ZSTD, np.uint16, (2162, 2068))
-dec.wait()
-
-cp_arr = cp.from_dlpack(out)     # or cp.asarray(out)
-pt_arr = torch.from_dlpack(out)  # zero-copy view on GPU
+params = ds.id.get_create_plist().get_filter_by_id(32008)[1]
+codec = {0: slabitz.BITSHUFFLE, 2: slabitz.LZ4, 3: slabitz.ZSTD}[params[4] if len(params) > 4 else 0]
 ```
 
-## 4. Device-resident streaming (`decode_device` / `encode_device`)
+A chunk of an uncompressed dataset (`BITSHUFFLE`) does not say its block size: pass
+`block_bytes=params[3] * ds.dtype.itemsize` to `decode` (0 is bitshuffle's default).
 
-For pipelines where data stays on the GPU, pre-allocate device buffers once and
-pass a CUDA stream (`CuPy` stream, driver `Stream`, or integer `CUstream`
-handle). After warmup, `decode_device` and `encode_device` perform **zero
-hot-path device allocations** and return without synchronizing the host:
+`examples/hdf5_roundtrip.py` does all this and compares with `hdf5plugin`.
+
+## Everything on the GPU
+
+With buffers that are already on the GPU, `decode_device` and `encode_device` do not
+wait and, once warm, allocate nothing:
 
 ```python
-dec.decode_device(
-    d_src, offsets, lengths, d_out,
-    codec=slabitz.ZSTD, geom=geom, err=d_err, stream=stream,
-)
-# ... queue downstream GPU reduction on `stream` ...
-dec.wait()
+gpu.decode_device(src, offsets, lengths, out, codec=slabitz.ZSTD,
+                  geom=slabitz.geom_from_chunk(chunk0, "uint16"), err=status, stream=stream)
+# ... queue your own kernels on `stream` here: they see the decoded frames ...
+gpu.wait()
 ```
+
+Several calls may be queued before one `wait`, so that the upload of one batch overlaps
+the decode of the one before. Until the `wait` returns:
+
+- `src` must not change;
+- for zstd, `src` must reach 64 bytes past the last chunk: the decoder reads ahead;
+- a kernel queued behind the call can look at `status`: a chunk whose entry is not 0 was
+  not decoded. `-9` means that this call needed more scratch memory than was reserved:
+  `wait` decodes it again and rewrites `out` and `status`.
+
+See [Other GPU libraries](interop.md) for cupy and torch, and the
+[API reference](api.md).
+
+## From C
+
+`examples/c/decode_encode.c` encodes a stack of frames and decodes it again through
+[`include/slabitz.h`](https://github.com/jonwright/slabitz/blob/main/include/slabitz.h),
+whose first comment is the contract: order, waiting, lifetimes, alignment and threads.

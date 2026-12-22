@@ -1,59 +1,48 @@
 # slabitz
 
-**GPU bitshuffle-ZSTD and bitshuffle-LZ4 decoder and encoder for HDF5 filter 32008.**
+**Bitshuffle HDF5 chunks (filter 32008) compressed and decompressed on NVIDIA GPUs,
+from Python and C.**
 
-`slabitz` accelerates compression and decompression of X-ray detector frames
-stored in the HDF5 bitshuffle container format (filter ID `32008`, compatible
-with `hdf5plugin` and [`pac-zstd`](https://github.com/jonwright/pac-zstd)).
+```bash
+pip install slabitz
+```
 
-## Features
+- **Decodes and encodes** bitshuffle-LZ4, bitshuffle-zstd and uncompressed bitshuffle:
+  the chunks `hdf5plugin` reads and writes.
+- **Stays on the GPU.** Calls queue work on your CUDA stream and return, between
+  buffers you own. Decoded frames go to cupy, torch, jax or numba without a copy.
+- **Needs only the driver.** One wheel for any Python from 2.7, with the kernels for
+  every GPU from Kepler (`sm_35`) to Hopper (`sm_90`), and PTX for newer ones.
+- **Works from C:** one header, one library, no CUDA toolkit.
 
-- **Decode & Encode on NVIDIA GPUs:**
-  - **Bitshuffle-ZSTD:** DirectStorage GPU zstd shaders ported to Slang/CUDA
-    (decode) and a plane-aware GPU bitshuffle-zstd encoder (`-0.78%` smaller
-    than [`pac-zstd`](https://github.com/jonwright/pac-zstd) across the 12-case detector matrix).
-  - **Bitshuffle-LZ4:** Slang port of the nvCOMP LZ4 decoder with fused
-    decode+unshuffle, plus a GPU bitshuffle-LZ4 encoder (byte-identical to `pac`).
-- **Python & C APIs:**
-  - Pure-`ctypes` Python package (`slabitz`) supporting `numpy`,
-    `__cuda_array_interface__` v3, and `__dlpack__` (CuPy, PyTorch).
-  - Non-blocking C API (`include/slabitz.h`) over the CUDA driver API
-    (`libcuda.so.1` via `dlopen`), with zero hot-path device allocations.
-- **Broad GPU support:** Runs from Kepler (`sm_35`) through Ada/Hopper
-  (`sm_89`/`sm_90`) and newer via PTX.
+Start with the [quickstart](quickstart.md). The [benchmarks](benchmarks.md) say how
+fast it is.
 
-## Current Status & Limits
+## Requirements
 
-- **Installation:** Build the wheel (`pixi run wheel` / `sbz wheel`) and
-  `pip install dist/slabitz-*.whl` (`py2.py3-none-manylinux_2_17_x86_64` /
-  `ppc64le`, bundling `libslabitz.so` and all 30 portable fatbins), or run from
-  a built checkout (`PYTHONPATH=.`).
-- **Supported element sizes:** `uint8`/`int8` (1 B), `uint16` (2 B),
-  `uint32` (4 B), `uint64` (8 B); block sizes 8 KiB – 256 KiB (any multiple
-  of `8 * elem_size`).
-- **Out of scope / limits:**
-  - Zstd dictionaries are rejected (`Unsupported`).
-  - Zstd windows `>= 2^29` bytes are rejected (`Unsupported`).
-  - Plain `.zst` streams without `Frame_Content_Size` are rejected (`Unsupported`);
-    bitshuffle-zstd chunks without FCS are supported.
-  - **Security:** Valid frames are memcheck-clean and host walks are
-    bounds-checked. The GPU decode kernels check the block sizes, FSE and
-    Huffman table headers that a byte-mutation fuzz found to cause faults
-    (0 faults in 20,008 corrupt inputs), but that is a test, not a proof.
-    **Do not decode untrusted data.**
+Linux on x86_64 or ppc64le, an NVIDIA GPU and its driver: version 525 or later (CUDA 12)
+for Maxwell (`sm_50`) and newer cards, 340 for Kepler. Tested on L40S, V100 (POWER9),
+GTX 1050 Ti and GTX TITAN Black.
 
-## Authors & License
+## Limits
 
-- **Project direction:** @jonwright.
-- **GPU decoder:** Ported and developed with Claude (Anthropic) and DeepSeek V4
-  (served at ESRF).
-- **GPU encoder:** Bitshuffle transpose and plane-aware LZ4/zstd encoders were
-  developed by Neon and Hydrogen running in Antigravity on a home computer with
-  an NVIDIA GeForce GTX 1050 Ti.
-- **Code review & hardening audits:** DeepSeek V4.1 Flash identified the
-  encoder safety, testing, and regression items fixed prior to merge.
+!!! warning "Do not decode data you do not trust"
+    The headers are checked on the host and the compressed blocks on the GPU, and
+    20,000 corrupted inputs gave no GPU fault. That is a test and not a proof.
 
-Bug reports may be looked at.
+- **Elements** of 1, 2, 4 or 8 bytes.
+- **Block sizes** of 8 KiB to 256 KiB are tested; any multiple of 8 elements is
+  accepted.
+- **Size of one call:** at most 4 GiB of frames in an encode, 4 GiB of output in an LZ4
+  decode, 1 GiB of output in a zstd decode. Split larger batches.
+- **zstd:** frames that need a dictionary, or a window of 512 MiB or more, are refused.
+  Checksums are skipped, not verified.
+- **Plain zstd frames** (not in a bitshuffle chunk) can be decoded from C only, and must
+  say their content size, as `zstd file` writes them and a stream from a pipe does not.
+  Bitshuffle-zstd chunks need not.
 
-MIT License, Copyright (c) 2026 European Synchrotron Radiation Facility (ESRF)
-and Jon Wright.
+## Bugs and source
+
+[github.com/jonwright/slabitz](https://github.com/jonwright/slabitz): please report bugs
+as [issues](https://github.com/jonwright/slabitz/issues). MIT License, Copyright (c) 2026
+European Synchrotron Radiation Facility (ESRF) and Jon Wright.

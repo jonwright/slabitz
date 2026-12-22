@@ -1,105 +1,150 @@
-# API Reference
+# API reference
 
-## Python Package (`slabitz`)
+The docstrings (`help(slabitz.Codec)`) and the header `include/slabitz.h` say the same
+with more detail.
 
-### Constants & Helpers
+## `slabitz`
 
-- `slabitz.LZ4`, `slabitz.ZSTD`: codec constants (`1`, `2`; `'lz4'` and `'zstd'` strings are also accepted).
-- `slabitz.DEFAULT_BLOCK_BYTES`: default bitshuffle block size (`8192`).
-- `slabitz.version() -> str`: C library version string (`"v0.0.2dev0"`).
-- `slabitz.codec_of_chunk(buf) -> int`: detect `LZ4` or `ZSTD` from a bitshuffle chunk header.
-- `slabitz.geom_from_chunk(buf, dtype) -> Geom`: extract `Geom(elem_size, chunk_bytes, block_bytes)` from a chunk header (element sizes 1, 2, 4 or 8 bytes; `ValueError` otherwise).
-- `slabitz.encode_bound(elem_size, block_bytes, nframes, frame_bytes) -> int`: worst-case compressed buffer size in bytes.
+| Name | |
+|---|---|
+| `LZ4`, `ZSTD`, `BITSHUFFLE` | The codecs: 1, 2, 3. Wherever a codec is expected, `"lz4"`, `"zstd"` and `"bitshuffle"` work too. `BITSHUFFLE` is filter 32008 without compression. |
+| `ENCODE_BLOCK_BYTES` | The block size encoders use by default, per codec: 57344 for LZ4, 253952 for ZSTD, 8192 for BITSHUFFLE. |
+| `DEFAULT_BLOCK_BYTES` | 8192, what bitshuffle takes for "0" in the filter parameters. |
+| `Codec` | The decoder and encoder, below. `Decoder` is its old name. |
+| `Geom` | A named tuple `(elem_size, chunk_bytes, block_bytes)`. |
+| `geom_from_chunk(buf, dtype)` | The `Geom` in the header of an LZ4 or zstd chunk. |
+| `codec_of_chunk(buf)` | `LZ4` or `ZSTD`, from the chunk. The filter parameters of the dataset are the better source: an uncompressed chunk cannot be told. |
+| `encode_bound(elem_size, block_bytes, nframes, frame_bytes, codec=None)` | The most bytes an encode can write: the size of its output buffer. |
+| `encode_scratch_bytes(elem_size, block_bytes, nframes, frame_bytes, codec=ZSTD)` | The GPU memory a `Codec` allocates for an encode of this shape, and keeps. |
+| `version()` | The version of the C library, the same as `__version__`. |
 
-### `slabitz.Decoder(device=0, kernel_dir=None)`
+## `Codec(device=0, kernel_dir=None)`
 
-Context manager (`with slabitz.Decoder(device=0) as dec:`) holding a CUDA driver
-context and reusable scratch buffers. `device` is a CUDA device ordinal (`None`:
-the device of the current context, or 0); `dec.device` reports the device the C
-context uses. Every method runs with that device's primary context current and
-leaves the calling thread's current context as it found it (or none current).
-Device arrays from `decode()` read back (`.get()`) on their own device, whatever
-is current.
+One GPU's decoder and encoder. `device=None` is the device of the current CUDA context,
+or 0. Use it as a context manager: the end of the block waits for queued calls, raises
+their errors and frees the GPU memory.
 
-- `dec.decode(chunks, codec, dtype, shape, stream=None, out=None, offsets=None, lengths=None) -> (out, err)`
-  Uploads host chunks via pinned staging and queues GPU decode onto `stream`.
-  `chunks` can be a list or tuple of bytes-like objects (a tuple is always a
-  sequence of chunks), or `buf` with `offsets`/`lengths` keyword arguments. Every chunk must decode to
-  one frame of `shape` and `dtype` (`ValueError` otherwise). The Decoder keeps the
-  call's staging buffers until the next `dec.wait()`.
-- `dec.decode_device(src, offsets, lengths, out, codec=..., geom=..., stride=None, err=None, stream=None)`
-  Non-blocking decode from caller-owned device buffers (`__cuda_array_interface__`).
-  Zero hot-path allocations after warmup. `src` must not be changed before
-  `dec.wait()` returns. For ZSTD, `src` must hold 64 bytes past the last chunk
-  (the decoder reads ahead): `ValueError` if it is shorter than
-  `max(offsets + lengths) + 64` bytes. `geom` values are range-checked
-  (`ValueError`).
-- `dec.encode(frames, codec=slabitz.ZSTD, block_bytes=None) -> bytes | list[bytes]`
-  Encodes a `numpy.ndarray` (or sequence of same-shape/dtype `ndarray`s) into
-  filter-32008 chunks. `block_bytes=None` is `57344` for LZ4 and `253952` for
-  ZSTD; `0` raises `ValueError`. Copies back only the compressed bytes.
-- `dec.encode_device(src, dst, chunk_offs=None, codec=slabitz.ZSTD, elem_size=None, block_bytes=None, nframes=1, frame_bytes=None, stream=None, dst_capacity=None)`
-  Non-blocking encode from device memory `src` into back-to-back chunks in `dst`.
-  `chunk_offs` (if provided) receives `uint64[nframes + 1]` byte offsets.
-  `elem_size` defaults to the itemsize of `src`'s dtype: pass it when that is not
-  the data's (a `uint8` view of `uint16` frames needs `elem_size=2`).
-- `dec.wait()`
-  Waits for every call queued on `dec` since the last wait and raises
-  `CorruptChunk`, `Unsupported`, `LimitError`, or `SlabitzError` on failure. The
-  exception's `call` is the failing call's position among the calls queued since
-  the last wait (decode, decode_device and encode_device each count, from 0).
-  Several calls may be queued before one wait. A zstd call whose scratch was too
-  small is skipped on the GPU, with every `err` entry set to `-9`
-  (`SBZ_ERR_RETRY`); `wait()` decodes it again and rewrites `out` and `err`.
-- `dec.query() -> bool`
-  Non-blocking completion check (`True` if complete, `False` if busy; raises on error).
-- `dec.alloc_count -> int`
-  Total device allocations performed by the underlying C context.
-- `dec.close()`
-  Releases the C context and staging resources.
+Calls run on the GPU in the order they were made. A `Codec` has no lock: use it from one
+thread at a time. Different ones can be used from different threads. Every method leaves
+the calling thread's current CUDA context as it was.
 
-### Exceptions
+### `decode(chunks, codec, dtype, shape, stream=None, out=None, offsets=None, lengths=None, block_bytes=None)`
 
-- `SlabitzError`: base exception; `call` as described under `wait()` (None if
-  not known).
-- `CorruptChunk(message, indices=(), codes=None)`: corrupt/truncated chunk(s), with failing indices.
-- `Unsupported(message, indices=(), codes=None)`: valid zstd feature outside v1 scope (dictionaries, window `>= 2^29`).
-- `LimitError(message, indices=(), codes=None)`: capacity or 1 GiB/4 GiB limit exceeded.
+Uploads the chunks and queues their decode. Returns `(out, err)`, two
+`slabitz.cuda.ndarray`: the frames, `(nchunks,) + shape`, and an `int32` status per
+chunk.
 
-`indices` are the chunks of the failing call with a nonzero status; `codes` is
-that call's whole `int32` status array.
+- `chunks`: a sequence of bytes-like objects, or one buffer with `offsets` and `lengths`.
+- `codec`: `None` finds LZ4 or ZSTD from the chunks.
+- `dtype`, `shape`: of one decoded chunk; a chunk of another size is a `ValueError`.
+- `out`: an array on the GPU to decode to, instead of a new one.
+- `block_bytes`: for `BITSHUFFLE` only.
 
-### Encoder Scratch Memory
+Reading a returned array before `wait` waits first. `out.ptr` is the address, without a
+wait.
 
-The encoder context allocates reusable device scratch buffers proportional to
-`nframes * frame_bytes`. For example, 16 frames of `CeO2` (`uint32`, 248 KiB
-blocks, 286 MB raw) uses ~1.5 GB of device scratch in addition to caller
-`src`/`dst` buffers. Use smaller batches (e.g., 4–8 frames) on 4 GB GPUs.
+### `decode_device(src, offsets, lengths, out, codec, geom, stride=None, err=None, stream=None)`
 
-## Public C API (`include/slabitz.h`)
+Queues the decode of chunks that are on the GPU.
 
-The C header `include/slabitz.h` exposes `sbz_ctx_create`, `sbz_ctx_destroy`,
-`sbz_bshuf_decode_device`, `sbz_bshuf_decode`, `sbz_zstd_decode`,
-`sbz_bshuf_encode_bound`, `sbz_bshuf_encode_device`, `sbz_ctx_wait`,
-`sbz_ctx_query`, `sbz_ctx_alloc_count`, and `sbz_ctx_device`.
+- `src`, `out`, `err` (`int32`): any arrays with `__cuda_array_interface__`.
+- `offsets`, `lengths`: host arrays, in bytes. For zstd, `src` must reach 64 bytes past
+  the last chunk.
+- `geom`: a `Geom`, the same for all chunks.
+- `stride`: bytes from one decoded chunk to the next in `out`; default, back to back.
+- `stream`: a cupy, torch or `slabitz.cuda` stream, or a `CUstream` as an integer.
+  Default: the legacy default stream.
 
-CUDA contexts and devices: `sbz_ctx_create(device, ...)` with `device >= 0` uses
-the calling thread's current CUDA context if it is on `device` (so a caller's own
-`cuCtxCreate` context works), otherwise the device's primary context;
-`device == -1` uses the current context and fails if none is current.
-`sbz_ctx_device` returns the device ordinal. Every call makes the context's CUDA
-context current while it runs and restores the caller's current context (or
-none) before returning, on every path. Buffers and streams passed to a context
-must belong to its CUDA context: a stream of another context is refused with
-`SBZ_ERR_ARGS` before anything is queued (drivers with `cuStreamGetCtx`, CUDA
-9.2+). Use one context from one thread at a time.
+### `encode(frames, codec=ZSTD, block_bytes=None, stream=None)`
 
-Several calls may be queued on one context before one `sbz_ctx_wait`; it checks
-all of them. Until it returns, the inputs of every queued decode call
-(`host_src`, `dev_src`) must stay valid and unchanged; the chunk lists are copied
-during the call. `dev_err` entries read `SBZ_ERR_RETRY` (`-9`) for a call the
-wait will decode again. A zstd call with a corrupt compressed block (a size,
-FSE or Huffman table header out of range) stops on the GPU: every `dev_err`
-entry of that call reads `SBZ_ERR_CORRUPT` (`-5`), not only the corrupt frame's,
-and the call's output is undefined. See the comment at the top of the header for
-the full contract.
+Encodes host arrays and waits for the result: `bytes` for an array of one or two
+dimensions, a list with one chunk per frame for a 3-D stack or a sequence of arrays. The
+errors of calls queued before are left for `wait`.
+
+### `encode_device(src, dst, chunk_offs=None, codec=ZSTD, elem_size=None, block_bytes=None, nframes=1, frame_bytes=None, stream=None, dst_capacity=None)`
+
+Queues the encode of `nframes` frames, back to back in `src`, into chunks back to back in
+`dst`. `chunk_offs` (`uint64[nframes + 1]`) receives where each chunk starts. `src`, `dst`
+and `chunk_offs` may be addresses; `elem_size`, `frame_bytes` and `dst_capacity` are then
+required. The element size is that of the dtype of `src` unless `elem_size` says otherwise.
+
+### `wait()`, `query()`, `close()`
+
+`wait` waits for every call since the last one and raises the error of the first that
+failed. The other calls are complete. `query` returns `False` while work is running, and
+otherwise does what `wait` does and returns `True`. `close` frees the memory and does not
+raise.
+
+### `device`, `alloc_count`
+
+The CUDA device number, and how many device allocations the library has made: constant
+once warm.
+
+## Exceptions
+
+All are `slabitz.SlabitzError`. Wrong arguments are a `ValueError` or `TypeError`.
+
+| Exception | |
+|---|---|
+| `CorruptChunk` | A chunk is damaged. |
+| `Unsupported` | Valid zstd that slabitz does not decode: a dictionary, a window of 512 MiB or more. |
+| `LimitError` | Too much for one call, or `dst` was too small for the encoded chunks. |
+| `NoDevice` | No CUDA driver, or no such GPU. Also an `ImportError`. |
+| `OutOfMemory` | Of the GPU, or of page-locked host memory. Also a `MemoryError`. |
+| `CudaError` | Another error of the CUDA driver. |
+
+The first three have `indices` (the chunks that failed) and `codes` (the status of all
+chunks of the call). `call` is the position of the failing call since the last `wait`,
+from 0.
+
+One corrupt compressed block stops the whole zstd call it is in: every chunk of that call
+is then marked. In an LZ4 call only the bad chunks are.
+
+## `slabitz.cuda`
+
+GPU arrays and streams for programs without cupy or torch: `empty`, `zeros`, `asarray`,
+`ndarray` (`.get()`, `.set()`, `.ptr`, slices of the first axis), `Stream`, `device`,
+`device_count`, `device_name`, `current_device`, `synchronize`.
+
+## C API
+
+`#include <slabitz.h>`, link with `-lslabitz`. The first comment of the header is the
+contract. Every function returns `SBZ_OK` or a negative `SBZ_ERR_*` code unless noted.
+
+| Function | |
+|---|---|
+| `sbz_ctx_create`, `sbz_ctx_destroy` | A context on one GPU. `NULL` on failure, with a message. |
+| `sbz_ctx_device` | The number of that GPU. |
+| `sbz_ctx_error` | The message of the last failed call. |
+| `sbz_bshuf_decode_device` | Decode chunks in GPU memory. |
+| `sbz_bshuf_decode` | The same from host memory, for chunks of any mix of sizes. |
+| `sbz_zstd_decode` | Decode plain zstd frames. |
+| `sbz_bshuf_encode_device` | Encode frames in GPU memory. |
+| `sbz_ctx_wait`, `sbz_ctx_query` | Wait for the queued calls, or ask whether they are done, and get their errors. |
+| `sbz_bshuf_output_bytes`, `sbz_zstd_frame_sizes` | What host chunks or frames decode to. |
+| `sbz_bshuf_encode_bound`, `sbz_bshuf_encode_scratch_bytes` | The sizes of an encode's output buffer and of the library's scratch memory (0: invalid arguments). |
+| `sbz_ctx_alloc_count` | How many device allocations the context has made. |
+| `sbz_version` | The version, as `SBZ_VERSION_STRING`. |
+
+The library is `libslabitz.so.0`. The number changes when a program built against an
+older header would no longer work. Settings added later go into `sbz_options`, which
+carries its own size.
+
+## Environment variables
+
+Read when a `Codec` or `sbz_ctx` is created, except `SLABITZ_LIB`, read when the library
+is first loaded, and `CUDA_DRIVER`, when the driver is.
+
+| Variable | |
+|---|---|
+| `SLABITZ_KERNEL_DIR` | Directory of the GPU kernels, instead of the ones installed with the library. |
+| `SLABITZ_LIB` | The `libslabitz.so` the Python package loads. |
+| `CUDA_DRIVER` | The driver library to open, before `libcuda.so.1`. |
+| `SLABITZ_PROFILE=1` | Print the time of every kernel when the context is destroyed. Slower: it waits after each one. |
+| `SLABITZ_TRACE=1` | Print a time line of uploads and kernels when the context is destroyed. |
+
+For debugging and tests only: `SLABITZ_DEBUG_SYNC=1` (wait after each zstd kernel and
+check it), `SLABITZ_CHECK_SYNC=1` (read the sizes back in the middle of each zstd call), `SLABITZ_LZ4_FUSED=0` and
+`SLABITZ_ZSTD_FUSED=0` (use the separate decode and unshuffle kernels),
+`SLABITZ_FORCE_OVERFLOW` and `SLABITZ_FAIL_ALLOC` (make a call run out of scratch, or an
+allocation fail).
