@@ -65,6 +65,8 @@
   aligned, made the GPU fault. Any address works now.
 - Two GPUs in one process, from one or several threads.
 - LZ4 chunks of fewer than 8 elements were reported as corrupt.
+- A race in the zstd decoder after some corrupt blocks. The call reported them as corrupt
+  already.
 - Encoder buffers were freed or grown while the GPU could still be using them.
 - `encode` copied the worst case back from the GPU; it now copies the compressed bytes.
 - Argument errors in C always set a message that names the argument.
