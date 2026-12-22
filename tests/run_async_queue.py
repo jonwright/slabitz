@@ -212,7 +212,7 @@ def case_staging_ring(lib, cu, si, codec, ncalls=8):
     n = si.n
     d_src = upload(cu, si.src, 64)
     d_dsts = [d_alloc(cu, si.out) for _ in range(ncalls)]
-    big_n = (1 << 30) if not SMALL else (1 << 24)
+    big_n = 1 << 26  # 256 MiB, set 64 times: 16 GiB of work that fits on a 4 GB card
     d_big = d_alloc(cu, 4 * big_n)
     cu.cuMemsetD32Async.argtypes = [ct.c_uint64, ct.c_uint, ct.c_size_t, ct.c_void_p]
     try:
@@ -221,7 +221,7 @@ def case_staging_ring(lib, cu, si, codec, ncalls=8):
         assert lib.sbz_bshuf_decode_device(ctx, codec, ct.byref(si.geom), d_src, sp, n,
                                            d_dsts[0], 0, si.out, 0, stream) == SBZ_OK
         assert lib.sbz_ctx_wait(ctx) == SBZ_OK
-        for _ in range(4):
+        for _ in range(64):
             assert cu.cuMemsetD32Async(d_big, 0x12345678, big_n, stream) == 0
         orders = []
         keep = []
@@ -235,6 +235,8 @@ def case_staging_ring(lib, cu, si, codec, ncalls=8):
             rc = lib.sbz_bshuf_decode_device(ctx, codec, ct.byref(si.geom), d_src, spk, n,
                                              d_dsts[k], 0, si.out, 0, stream)
             check("%s queue %d" % (tag, k), rc == SBZ_OK, lib.sbz_ctx_error(ctx))
+        print("%s: the GPU was %s when the last call was queued"
+              % (tag, "behind" if cu.cuStreamQuery(stream) == 600 else "NOT behind"))
         rc = lib.sbz_ctx_wait(ctx)
         check("%s wait" % tag, rc == SBZ_OK, "rc %d %s" % (rc, lib.sbz_ctx_error(ctx)))
         for k in range(ncalls):
