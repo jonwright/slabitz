@@ -1,6 +1,7 @@
 # T27: Release hygiene, docs for people, plan-doc refresh, release checks
 
-Status: todo, the last task before the release
+Status: Parts A, C, D and E done on `t33-public-api` (2026-12-22, `docs/archive/dev/reports/T33.md`);
+Part F, the release checks on the hardware, is open
 Executor: worker (DeepSeek) for Parts A, C, D, E, with Claude checking every
 sentence of Part C against the code; the user for Part F (hardware, pip).
 Reviewed by Claude.
@@ -287,7 +288,7 @@ From the worktree with `. $SLABITZ_DEV_ROOT/env.sh`, `PYTHONPATH=$PWD`.
 2. `sbz wheel` (or `python3 tools/build_wheel.py ...` as in `release.yml`):
    `unzip -l dist/*.whl` lists no `loader.py`, no `zstd_frame.py`; `unzip -p
    dist/*.whl '*/METADATA'` has no `Free Threading` line and no relative
-   Markdown link (`grep -n '](\(examples\|docs\)/'` prints nothing).
+   Markdown link (a `grep` for links to `examples/` or `docs/` prints nothing).
 3. `sbz lint`: 0 findings under both interpreters (T29).
 4. Installed-wheel test: in a fresh venv under `tmp/t27-release-hygiene/`,
    install the wheel, then from the worktree `SLABITZ_TEST_INSTALLED=1
@@ -309,7 +310,7 @@ From the worktree with `. $SLABITZ_DEV_ROOT/env.sh`, `PYTHONPATH=$PWD`.
    both outputs in the report: a link already broken on `main` is listed as
    pre-existing, not fixed silently. This covers links into the moved task
    files and reports (Part D item 1) and links out of them (e.g. an archived
-   report's `](../T25_async_api_correctness.md)`). `mkdocs build --strict` for the
+   report's link to `../T25_async_api_correctness.md`). `mkdocs build --strict` for the
    public docs runs in `docs.yml` and in the new `ci.yml`: "not run" locally.
 7. Workflows: no `actionlint` and no PyYAML in the shared env. Check by eye
    that `ci.yml` and the changed `release.yml` use only steps and actions

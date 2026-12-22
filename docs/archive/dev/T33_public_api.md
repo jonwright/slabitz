@@ -254,7 +254,7 @@ From the worktree, with `. $SLABITZ_DEV_ROOT/env.sh` and `export PYTHONPATH=$PWD
 
 ## Report
 
-`docs/dev/reports/T33.md` holds:
+`docs/archive/dev/reports/T33.md` holds:
 - the symbol list and its check;
 - every acceptance command with its output;
 - the API changes for `CHANGELOG.md`: tuple form (from T32), options struct,

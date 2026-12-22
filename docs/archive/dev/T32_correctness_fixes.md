@@ -147,7 +147,7 @@ From the worktree, with `. $SLABITZ_DEV_ROOT/env.sh` and `export PYTHONPATH=$PWD
 
 ## Report
 
-`docs/dev/reports/T32.md` holds:
+`docs/archive/dev/reports/T32.md` holds:
 - each fix with its test;
 - the B18 finding;
 - the environment-variable table (name, effect, read when, test-only or not);

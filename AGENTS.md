@@ -5,7 +5,8 @@ GPU decoders and encoders for bitshuffle-zstd and bitshuffle-LZ4 HDF5 chunks
 shaders (HLSL) transformed and compiled with Slang to CUDA, a Slang port of
 the nvCOMP LZ4 decoder, and Slang GPU bitshuffle + plane-aware LZ4/zstd
 encoders, driven by a C host library through the CUDA driver API.
-History and lessons: `docs/history.md`. Build and quickstart: `README.md`.
+History and lessons: `docs/history.md`. Users: `README.md`; building and testing
+outside ESRF: `CONTRIBUTING.md`.
 
 ## Build and test
 
@@ -32,10 +33,10 @@ download: a missing dependency goes into QUESTIONS.txt. Do not search the
 filesystem for test data.
 
 Outside ESRF, `tools/setup_workspace.sh` makes a single-checkout workspace
-(see `README.md`). Run every GPU test under `timeout`: a wave-divergence bug
+(see `CONTRIBUTING.md`). Run every GPU test under `timeout`: a wave-divergence bug
 shows up as a hang.
 
-## Status (2026-12-15)
+## Status (2026-12-22)
 
 | Area | State |
 |---|---|
@@ -43,10 +44,10 @@ shows up as a hang.
 | Decoders | `sbz_zstd_decode`, `sbz_bshuf_decode`, `sbz_bshuf_decode_device` (LZ4 fused/unfused + zstd device chunk walk). Byte-exact vs libzstd (`18d02cbf`..`1.6.0`), hdf5plugin, and 370-entry feature matrix (`run_features.py`); u8–u64, 8k–256k blocks, tails, corrupt input -> per-chunk `dev_err`. ExecuteSequences batched, and fused with the unshuffle for blocks up to 32 KiB (`T24`) |
 | Encoders (T17–T19, merged `3f25856`) | `sbz_bshuf_encode_device` + `sbz_bshuf_encode_bound`: bitshuffle-LZ4 (byte-identical to pac) and bitshuffle-zstd (-0.78% vs pac across 12-case matrix, decoded by slabitz, hdf5plugin, `check_rfc`, libzstd `18d02cbf`..`1.6.0`). Hardened C/Python safety + 50k-case ASan `fuzz_encode` + `compute-sanitizer` memcheck clean (`0` errors). L40S 16 frames/call: ZSTD 65.0 / 61.1 GB/s, LZ4 114.5 / 101.8 GB/s (`silicon_u16` / `ceo2_u32`) |
 | Hardware verified | Volta+ (`sm_89` L40S; `sm_70` 2x V100 on POWER9, whole suite, `T26`), Pascal (`sm_61` GTX 1050 Ti), Kepler (`sm_35` TITAN Black, driver 340 — both decode and encode verified). `sm_50` GTX 960M pending (`T05`) |
-| Public C API & Python package | `include/slabitz.h` (non-blocking, caller-owned device buffers & CUDA streams) and `slabitz/` (`Decoder.decode`, `Decoder.decode_device`, `Decoder.encode`, `Decoder.encode_device`, `encode_bound`, `__cuda_array_interface__` v3 & `__dlpack__`). Several calls in flight (`T25`): each call is checked at `sbz_ctx_wait`; a scratch overflow is found on the device, sets `SBZ_ERR_RETRY` and is decoded again at the wait; inputs stay live until the wait. Multi-GPU (`T26`): the caller's CUDA context is restored, `device` is honoured, `sbz_ctx_device`. Wheel (`T16`) released v0.0.1 on PyPI; `bslz4_to_sparse` hook (`T15`) on its branch `slabitz-decoder` (`c483f9e`), merged once checked against the release-candidate wheel (T27 Part F) |
-| Examples & docs | `examples/` (`quickstart.py`, `hdf5_roundtrip.py`, `bench_simple.py`) and `docs/` + `mkdocs.yml` (MVP). Pages and release workflows; pull-request CI is T27 Part E |
+| Public C API & Python package | `include/slabitz.h` (its first comment is the contract: order, waits, lifetimes, alignment, retry, threads) and `slabitz/` (`Codec`, alias `Decoder`; `slabitz.cuda` for arrays and streams). `libslabitz.so` exports the header's 16 functions only (soname `libslabitz.so.0`); tests that need internals load `build/libslabitz_internal.so` through `tests/sbzlib.py`. Codecs: LZ4, zstd, uncompressed bitshuffle. Several calls in flight, each checked at `sbz_ctx_wait`; a scratch overflow sets `SBZ_ERR_RETRY` and is decoded again there. A warm context never blocks the host, encodes included; staging has 64 slots (`src/sbz_stage.h`). New settings go into `sbz_options` (its `size` keeps old callers working). `make install` puts the kernels in `lib/slabitz/kernels`. v0.0.1 is on PyPI; the `bslz4_to_sparse` hook (`T15`) is on its branch `slabitz-decoder` (`c483f9e`), merged once checked against the release-candidate wheel (T27 Part F) |
+| Examples & docs | `examples/` (Python, `examples/c/decode_encode.c`, `interop.py` for cupy, torch, jax, numba, pycuda), `README.md` and `docs/` for users, `CONTRIBUTING.md` for people who build it. Workflows: `ci.yml` (no GPU), `lint.yml`, `docs.yml`, `release.yml` |
 | `src/host_walk.c` | Bounds-checked (`SBZ_OK` / `CORRUPT` / `LIMIT` / `UNSUPPORTED`, 200k-mutant ASan fuzz). GPU kernels check corrupt block contents since `T11b` (call-wide `SBZ_ERR_CORRUPT`; 0 faults in 20,008 fuzz inputs) |
-| Test harness & gates | `sbz test` (24 scripts from `tests/suite.txt`, incl. encode), `sbz test-kernels` (30 pass), `sbz pytest`. Shared test helpers: `tests/sbzlib.py` (loads the library), `tests/paths.py` (data paths). `SLABITZ_REQUIRE_DATA=1` enforces real/synth data; `SLABITZ_SKIP_EXTERNAL=1` skips unbuilt `pac-zstd` external validators. Gate: `bench/gate.py`, 164 decode and 54 encode cells (encode output size gated too, T19b), L40S baseline on the hpc7 nodes |
+| Test harness & gates | `sbz test` (26 scripts from `tests/suite.txt`, incl. encode), `sbz test-kernels` (30 pass), `sbz pytest`. Shared test helpers: `tests/sbzlib.py` (loads the library), `tests/paths.py` (data paths). `SLABITZ_REQUIRE_DATA=1` enforces real/synth data; `SLABITZ_SKIP_EXTERNAL=1` skips unbuilt `pac-zstd` external validators. Gate: `bench/gate.py`, 164 decode and 54 encode cells (encode output size gated too, T19b), L40S baseline on the hpc7 nodes |
 | Slang targets (compile survey, `T22`) | Survey at 23 decode kernels: SPIR-V 23/23, HLSL 23/23, Metal 17/23, C++ 11/23 (`docs/archive/dev/reports/T22.md`) |
 
 Output lives on the device (`UnCompressedFramesData` / `BshufOutput`);
@@ -138,6 +139,9 @@ diffing one stage against `kernels/cpu_ref_*.py`).
   GPU makes every number and every ratio meaningless. For a clean GPU, run a
   short Slurm job: `--partition=low-gpu --gres=gpu:nvidia_l40s:1` (example:
   `$SLABITZ_WS/tmp/p3chk/slurm/overlap.sbatch`).
+- An upload with `cuMemcpyHtoD` from pageable memory can return before its last piece
+  is on the device, and work on another stream does not wait for it. Tests upload with
+  `sbzlib.upload` (T33: `run_api.py` failed 12 of 12 runs on one node, fewer on others).
 - Timing: performance claims come from the regression gate, `bench/gate.py`
   (`sbz gate`), over the whole matrix (164 decode cells: 5 codecs x 3 datasets x
   u16/u32 x 2 masks x sync/async/device, plus synthetic twins and worst cases;
@@ -189,15 +193,11 @@ to an output buffer.
 
 ## Plan and next steps
 
-The single actionable plan is `docs/dev/README.md`. Before the release, in
-order (from the 2026-12-16 audit, `docs/dev/release_audit.md`): `T30` tests that
-can fail (absorbs `T23`), `T31` cleanup for maintainers, `T32` correctness
-fixes, `T19b` encoder gate, `T33` public API (absorbs `T28`), `T34` centre +
-zigzag, `ext` validators, then `T27` (release hygiene, docs for people, and the
-release checks: `T16` wheel install, `T15` bslz4_to_sparse hook, `T05` old
-cards). `T21` and `T10` part 2
-are wontfix. Completed task files and reports live in `docs/archive/dev/` and
-`docs/history.md`.
+The single actionable plan is `docs/dev/README.md`. Left before the release: the
+checks of `T27` Part F (`T16` wheel install, `T15` bslz4_to_sparse hook, `T05` old
+cards), on hardware the maintainer has. `T34` (centre + zigzag) comes after it. `T21`
+and `T10` part 2 are wontfix. Completed task files and reports live in
+`docs/archive/dev/` and `docs/history.md`.
 
 Intended use, which every API and performance decision serves: frames arrive
 as a stream, the upload of batch n+1 overlaps the decode of batch n, decoded

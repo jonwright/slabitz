@@ -1,6 +1,6 @@
 # T30: Tests that can fail, run everywhere, and run fast
 
-Status: done (report `docs/dev/reports/T30.md`), first of the pre-release tasks (the others rely on these tests)
+Status: done (report `docs/archive/dev/reports/T30.md`), first of the pre-release tasks (the others rely on these tests)
 Executor: worker (DeepSeek) for Parts A-G, script by script; Claude writes the
 `run_each` rule (Part C1) and reviews
 Depends on: T29b (merged `cc86728`)
@@ -170,7 +170,7 @@ and every GPU command under `gpu-run` with a `timeout`:
 
 ## Report
 
-`docs/dev/reports/T30.md` holds:
+`docs/archive/dev/reports/T30.md` holds:
 - every acceptance command with its output;
 - the per-script compared counts and the before/after times;
 - the crunch run, or "not run";

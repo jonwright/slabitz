@@ -6,7 +6,7 @@
 #
 # tools/setup_workspace.sh keeps pixi, its package cache and build temp files in
 # a workspace directory (by default the checkout's parent) and installs the
-# environment into the checkout's .pixi/ (gitignored); see README.md. The NVIDIA
+# environment into the checkout's .pixi/ (gitignored); see CONTRIBUTING.md. The NVIDIA
 # driver (libcuda.so.1) comes from the host and must support CUDA 12.x. Set
 # CUDA_ARCH for your card before building, e.g. CUDA_ARCH=sm_50 for a GTX 960M
 # (default sm_89).

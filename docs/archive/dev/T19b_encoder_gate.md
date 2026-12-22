@@ -183,7 +183,7 @@ From the worktree, with `. $SLABITZ_DEV_ROOT/env.sh` and `export PYTHONPATH=$PWD
 
 ## Report
 
-`docs/dev/reports/T19b.md` holds:
+`docs/archive/dev/reports/T19b.md` holds:
 - the cell list;
 - the gate run time before and after;
 - the Part B A/B table;
