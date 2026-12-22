@@ -2043,20 +2043,18 @@ static int bshuf_unshuffle_launch(sbz_dctx *dc, const sbz_unsh_set *set, int in)
  * bshuf_walk_chunk on the host path or by BshufWalkChunks on the device path. */
 static int bshuf_decode_lz4(sbz_dctx *dc, const void *src, size_t srcSize,
                             const sbz_frame_span *chunks, uint32_t nchunks, uint32_t elemSize,
-                            const sbz_bshuf_chunk *ci, uint64_t nblocksTot, uint64_t decoded,
+                            const sbz_bshuf_chunk *ci, uint64_t decoded,
                             uint64_t totalOut, const sbz_lz4_collect *col)
 {
     const sbz_bshuf_block *ubuf = col ? col->ubuf : NULL;
     const sbz_bshuf_block *fbuf = col ? col->fbuf : NULL;
-    const uint32_t nblocks = (uint32_t)nblocksTot;
     uint32_t nu = col ? col->nu : 0u;
     uint32_t nf = col ? col->nf : 0u;
     uint32_t i;
     int rc = SBZ_OK;
 
-    if (nblocks == 0)
-        return SBZ_OK;
-
+    /* nblocks can be 0 (chunks of fewer than 8 elements): the status is still cleared and
+     * the walk kernel still copies the elements */
     if (dc->geom) {
         /* device input: sizes from the geometry; the BshufWalkChunks kernel walks the
          * block records on the device and writes both tables and the raw tails */
@@ -2110,8 +2108,8 @@ static int bshuf_decode_lz4(sbz_dctx *dc, const void *src, size_t srcSize,
 
     TRY(buf_size(dc, B_UnCompressedFramesData, decoded));
     TRY(buf_size(dc, B_BshufOutput, totalOut));
-    TRY(buf_size(dc, B_GzLz4BlockRef, nu));
-    TRY(buf_size(dc, B_GzLz4BlockRefFused, nf));
+    TRY(buf_size(dc, B_GzLz4BlockRef, nu ? nu : 1u));
+    TRY(buf_size(dc, B_GzLz4BlockRefFused, nf ? nf : 1u));
     TRY(buf_size(dc, B_GzLz4Status, nchunks));
     /* the input is already queued for upload (bshuf_common, before the walk) */
     (void)srcSize;
@@ -2497,8 +2495,8 @@ static int bshuf_common(sbz_dctx *dc, const void *src, size_t srcSize,
             goto out;
     }
     if (lz4)
-        rc = bshuf_decode_lz4(dc, src, srcSize, chunks, nchunks, elemSize, ci, nblocksTot,
-                              decoded, reqOut, &lz4_col);
+        rc = bshuf_decode_lz4(dc, src, srcSize, chunks, nchunks, elemSize, ci, decoded,
+                              reqOut, &lz4_col);
     else
         rc = bshuf_decode_zstd(dc, src, srcSize, chunks, nchunks, elemSize, ci, nblocksTot,
                               decoded, reqOut);

@@ -5,6 +5,7 @@
     (tests/bshuf_compat.py) for u8 to u64, block sizes 0 to 248 KiB, partial last blocks
     and leftover elements; chunks written by hdf5plugin (cname 'none') decoded, and
     encoded ones read back by it;
+  - chunks of fewer than 8 elements, all codecs;
   - any alignment of dev_src and dev_dst, all codecs, with guard bytes around the
     output, also for a zstd call that is decoded again in the wait;
   - the wide transpose (internal) gives the same chunks; wrong arguments;
@@ -153,6 +154,22 @@ def check_raw(gpu, rng):
                 compared += a.nbytes
                 cases += 1
     print("raw bitshuffle vs %s: %d cases, compared %d bytes" % (BACKEND, cases, compared))
+    return compared
+
+
+def check_tiny(gpu, rng):
+    """Chunks of fewer than 8 elements: a header and the elements, no block."""
+    compared = 0
+    for codec in (LZ4, ZSTD, RAW):
+        for dtype in (np.uint8, np.uint16, np.uint32, np.uint64):
+            for n in (1, 5, 7):
+                a = frames_of(rng, dtype, n)
+                chunks = gpu.encode(codec, a.itemsize, 8192, a)
+                for how in ("device", "host", "both"):
+                    d = gpu.decode(codec, a.itemsize, 8192, chunks, a[0].nbytes, how)
+                    assert d.tobytes() == a.tobytes(), (NAME[codec], dtype, n, how)
+                    compared += a.nbytes
+    print("chunks without a block: compared %d bytes" % compared)
     return compared
 
 
@@ -343,7 +360,8 @@ def main():
     run(["make", "-s", "-C", ROOT], check=True)
     rng = default_rng(33)
     gpu = Gpu()
-    compared = check_raw(gpu, rng)
+    compared = check_tiny(gpu, rng)
+    compared += check_raw(gpu, rng)
     compared += check_raw_hdf5(gpu, rng)
     compared += check_alignment(gpu, rng)
     compared += check_zstd_frames(gpu, rng)
