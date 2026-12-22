@@ -84,7 +84,7 @@ def bench_case(lib, cu, cu_ctx, label, path, codec, nframes, reps, pipeline_call
             assert cu.cuStreamSynchronize(up_stream) == 0
             rc = lib.sbz_bshuf_decode_device(
                 ctxs[slot], codec, ct.byref(geom), d_in[slot], spans, nframes,
-                d_out[slot], 0, total_out, d_err[slot], streams[slot], None)
+                d_out[slot], 0, total_out, d_err[slot], streams[slot])
             assert rc == 0, lib.sbz_ctx_error(ctxs[slot]).decode()
             assert lib.sbz_ctx_wait(ctxs[slot]) == 0
             got = ra.d_to_bytes(cu, d_out[slot], total_out)
@@ -109,7 +109,7 @@ def bench_case(lib, cu, cu_ctx, label, path, codec, nframes, reps, pipeline_call
             t0 = perf_counter()
             rc = lib.sbz_bshuf_decode_device(
                 ctxs[0], codec, ct.byref(geom), d_in[0], spans, nframes,
-                d_out[0], 0, total_out, d_err[0], streams[0], None)
+                d_out[0], 0, total_out, d_err[0], streams[0])
             assert rc == 0
             assert lib.sbz_ctx_wait(ctxs[0]) == 0
             dev_times.append((perf_counter() - t0) * 1e3)
@@ -132,7 +132,7 @@ def bench_case(lib, cu, cu_ctx, label, path, codec, nframes, reps, pipeline_call
                 assert cu.cuStreamWaitEvent(streams[slot], up_ev[slot], 0) == 0
                 rc = lib.sbz_bshuf_decode_device(
                     ctxs[slot], codec, ct.byref(geom), d_in[slot], spans, nframes,
-                    d_out[slot], 0, total_out, d_err[slot], streams[slot], None)
+                    d_out[slot], 0, total_out, d_err[slot], streams[slot])
                 assert rc == 0
                 assert cu.cuEventRecord(dec_ev[slot], streams[slot]) == 0
             for slot in range(2):

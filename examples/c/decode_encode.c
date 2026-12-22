@@ -85,7 +85,7 @@ int main(void)
 
     /* encode: queued on the stream, checked by the wait */
     sbz(sbz_bshuf_encode_device(ctx, SBZ_CODEC_ZSTD, sizeof(uint16_t), BLOCK_BYTES, d_raw, NFRAMES,
-                                frame_bytes, d_chunks, bound, d_offs, stream, NULL),
+                                frame_bytes, d_chunks, bound, d_offs, stream),
         ctx, "encode");
     sbz(sbz_ctx_wait(ctx), ctx, "wait for the encode");
     cu(cuMemcpyDtoH(offs, d_offs, sizeof(offs)), "download the offsets");
@@ -96,7 +96,7 @@ int main(void)
 
     /* decode: the chunks stay on the GPU */
     sbz(sbz_bshuf_decode_device(ctx, SBZ_CODEC_ZSTD, &geom, d_chunks, chunks, NFRAMES, d_out, 0,
-                                raw_bytes, d_status, stream, NULL),
+                                raw_bytes, d_status, stream),
         ctx, "decode");
     /* ... kernels that read d_out can be queued on the stream here ... */
     sbz(sbz_ctx_wait(ctx), ctx, "wait for the decode");

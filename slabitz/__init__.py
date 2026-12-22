@@ -572,7 +572,6 @@ class Codec(object):
             dst_cap,
             err_ptr,
             c_stream,
-            None,
         )
         if rc != _lib.SBZ_OK:
             _raise_rc(rc, self._ctx_err() or "sbz_bshuf_decode_device failed")
@@ -788,7 +787,6 @@ class Codec(object):
                 dst_cap,
                 err_ptr,
                 c_stream,
-                None,
             )
             if rc != _lib.SBZ_OK:
                 _raise_rc(rc, self._ctx_err() or "sbz_bshuf_decode_device failed")
@@ -807,7 +805,6 @@ class Codec(object):
                 dst_cap,
                 err_ptr,
                 c_stream,
-                None,
             )
             if rc != _lib.SBZ_OK:
                 _raise_rc(rc, self._ctx_err() or "sbz_bshuf_decode failed")
@@ -938,7 +935,6 @@ class Codec(object):
             int(dst_cap),
             offs_ptr,
             c_stream,
-            None,
         )
         if rc != _lib.SBZ_OK:
             _raise_rc(rc, self._ctx_err() or "sbz_bshuf_encode_device failed")

@@ -50,7 +50,11 @@ SBZ_INTERNAL sbz_ectx *sbz_ectx_create_cuda(int device, const char *kernel_dir,
 SBZ_INTERNAL void sbz_ectx_destroy(sbz_ectx *ec);
 SBZ_INTERNAL const char *sbz_ectx_error(const sbz_ectx *ec);
 
-/* sbz_bshuf_encode_device: queue one encode (codec: SBZ_CODEC_*, flags: SBZ_OPT_*). */
+/* sbz_ectx_encode_device_async flags. SBZ_ENC_WIDE (tests, timing): transpose element by
+ * element, without the shortcut for data whose upper bytes are zero. Same output. */
+#define SBZ_ENC_WIDE 1u
+
+/* sbz_bshuf_encode_device: queue one encode (codec: SBZ_CODEC_*, flags: SBZ_ENC_*). */
 SBZ_INTERNAL int sbz_ectx_encode_device_async(sbz_ectx *ec, int codec, uint32_t elem_size,
                                               uint32_t block_bytes, uint64_t dev_src,
                                               uint32_t nframes, uint64_t frame_bytes,

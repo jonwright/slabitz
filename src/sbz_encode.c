@@ -692,7 +692,7 @@ static int encode_device_impl(sbz_ectx *ec, int codec, uint32_t elem_size, uint3
                               void *stream, uint32_t flags)
 {
     const int raw = codec == SBZ_CODEC_BITSHUFFLE;
-    const uint32_t narrow = (flags & SBZ_OPT_ENC_WIDE) || raw ? 0u : 1u;
+    const uint32_t narrow = (flags & SBZ_ENC_WIDE) || raw ? 0u : 1u;
     /* the kernels read (and, for `raw`, write) words where the block offsets allow it:
      * bind the buffers from the word below an unaligned address */
     const uint32_t in_at = (uint32_t)(dev_src & 3u), out_at = raw ? (uint32_t)(dev_dst & 3u) : 0u;

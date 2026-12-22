@@ -85,12 +85,7 @@ class Geom(ct.Structure):
     ]
 
 
-class Options(ct.Structure):
-    """struct sbz_options: the optional last argument of the bitshuffle calls."""
-    _fields_ = [("size", _U32), ("flags", _U32), ("block_bytes", _U32)]
-
-
-OPT_ENC_WIDE = 1  # SBZ_OPT_ENC_WIDE
+ENC_WIDE = 1  # SBZ_ENC_WIDE (src/sbz_encode.h)
 
 
 class Counters(ct.Structure):
@@ -153,17 +148,17 @@ def load(path=None):
         ct.POINTER(_U64), ct.POINTER(_U32), ct.POINTER(_U64)]
     _fn(lib, "sbz_bshuf_decode_device").argtypes = [
         _P, _I32, ct.POINTER(Geom), _U64, ct.POINTER(Chunk), _U32,
-        _U64, _U64, _U64, _U64, _P, _P]
+        _U64, _U64, _U64, _U64, _P]
     _fn(lib, "sbz_bshuf_decode").argtypes = [
         _P, _I32, _U32, _P, _U64, ct.POINTER(Chunk),
-        _U32, _U64, _U64, _U64, _U64, _P, _P]
+        _U32, _U64, _U64, _U64, _U64, _P]
     _fn(lib, "sbz_zstd_decode").argtypes = [
         _P, _P, _SZ, _U64, ct.POINTER(Chunk), _U32,
         _U64, _U64, _U64, _P]
     _fn(lib, "sbz_bshuf_encode_bound").restype = _U64
     _fn(lib, "sbz_bshuf_encode_bound").argtypes = [_U32, _U32, _U32, _U64]
     _fn(lib, "sbz_bshuf_encode_device").argtypes = [
-        _P, _I32, _U32, _U32, _U64, _U32, _U64, _U64, _U64, _U64, _P, _P]
+        _P, _I32, _U32, _U32, _U64, _U32, _U64, _U64, _U64, _U64, _P]
     _fn(lib, "sbz_bshuf_encode_scratch_bytes").restype = _U64
     _fn(lib, "sbz_bshuf_encode_scratch_bytes").argtypes = [_U32, _U32, _U32, _U64, _I32]
 
@@ -209,6 +204,9 @@ def load(path=None):
                                                  _U32, _U32, _I32, _I32]
     _fn(lib, "sbz_ectx_transpose_and_parse_device").argtypes = [_P, _U64, _U32, _U64,
                                                         _U32, _U32, _I32, _I32]
+    _fn(lib, "sbz_ectx_encode_device_async").argtypes = [
+        _P, _I32, _U32, _U32, _U64, _U32, _U64, _U64, _U64, _U64, _P, _U32]
+    _fn(lib, "sbz_ectx_wait_encode").argtypes = [_P]
     _fn(lib, "sbz_ectx_read_buffer").argtypes = [_P, ct.c_char_p, _P, ct.POINTER(_SZ)]
     _fn(lib, "sbz_ectx_block_count").restype = _U32
     _fn(lib, "sbz_ectx_block_count").argtypes = [_P]

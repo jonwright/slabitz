@@ -4,8 +4,7 @@
 
 ### Breaking changes
 
-- C: `sbz_bshuf_decode`, `sbz_bshuf_decode_device` and `sbz_bshuf_encode_device` have a
-  last argument `const sbz_options *`; pass `NULL`. The library now has the soname
+- C: no function of 0.0.1 changed its arguments. The library now has the soname
   `libslabitz.so.0` and exports only the functions in `slabitz.h`.
 - Python: `encode` takes a 3-D array as a stack of frames and returns a list with one
   chunk per frame. It used to return one chunk with all of it. Pass
@@ -26,8 +25,8 @@
 - Error codes: out of memory in an encoder is `SBZ_ERR_NOMEM` (was `SBZ_ERR_BACKEND`), too
   large inputs are `SBZ_ERR_LIMIT`, and an empty frame list is `SBZ_ERR_ARGS`. A CUDA
   stream of another context is refused.
-- The variable `SLABITZ_ENC_NARROW` is gone (`SBZ_OPT_ENC_WIDE` for tests). The others are
-  read once, when a context is created.
+- The variable `SLABITZ_ENC_NARROW` is gone. The others are read once, when a context is
+  created.
 
 ### New
 

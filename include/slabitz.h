@@ -29,8 +29,8 @@
  *   - dev_src of an encode, dev_dst, dev_err and dev_chunk_offs must stay
  *     allocated;
  *   - the streams must not be destroyed.
- * The chunk and frame lists, the geometry and the options are copied: they may be
- * reused when the call returns.
+ * The chunk and frame lists and the geometry are copied: they may be reused when the
+ * call returns.
  *
  * Alignment. dev_src and dev_dst may be any address. A decode into a dev_dst that
  * is not 16-byte aligned, or a zstd decode from a dev_src that is not 4-byte
@@ -126,25 +126,6 @@ typedef struct sbz_bshuf_geom {
     uint32_t blockBytes; /* bytes of one bitshuffle block, before compression */
 } sbz_bshuf_geom;
 
-/* Optional settings, the last argument of the bitshuffle calls (NULL: defaults).
- * Zero the struct and set size, so that fields added later keep their defaults:
- *     sbz_options o = { sizeof(o) };
- * A library older than the caller's header refuses (SBZ_ERR_ARGS) a nonzero field
- * it does not know. */
-typedef struct sbz_options {
-    uint32_t size;        /* sizeof(sbz_options) */
-    uint32_t flags;       /* SBZ_OPT_* */
-    uint32_t block_bytes; /* sbz_bshuf_decode with SBZ_CODEC_BITSHUFFLE: such chunks do
-                           * not say their block size (cd_values[3] * element size);
-                           * 0 = bitshuffle's default. Must be 0 for other calls */
-} sbz_options;
-
-enum {
-    SBZ_OPT_ENC_WIDE = 1 /* encoder: transpose element by element, without the
-                          * shortcut for data whose upper bytes are zero. Same
-                          * output; for tests and timing */
-};
-
 /* The library's version, SBZ_VERSION_STRING of the header it was built with. */
 SBZ_API const char *sbz_version(void);
 
@@ -207,7 +188,7 @@ SBZ_API int sbz_bshuf_decode_device(sbz_ctx *ctx, int codec,
                                     const sbz_chunk *chunks, uint32_t n,
                                     uint64_t dev_dst, uint64_t dst_stride,
                                     uint64_t dst_capacity, uint64_t dev_err,
-                                    void *stream, const sbz_options *opts);
+                                    void *stream);
 
 /* Decode n bitshuffle chunks using host_src for the header/block walk.
  * If dev_src == 0, the library uploads host_src on `stream`. If dev_src != 0, it
@@ -215,13 +196,16 @@ SBZ_API int sbz_bshuf_decode_device(sbz_ctx *ctx, int codec,
  * `stream` has run), and host_src, still required, is only read by the host.
  * Both must stay valid and unchanged until sbz_ctx_wait returns.
  * Chunk i goes to i * dst_stride, or behind chunk i-1 for dst_stride == 0.
+ * SBZ_CODEC_BITSHUFFLE chunks do not say their block size: this call takes them to
+ * have bitshuffle's default. For another, use sbz_bshuf_decode_device, whose geom
+ * says it.
  * dev_err (if nonzero) receives int32_t[n] status codes. */
 SBZ_API int sbz_bshuf_decode(sbz_ctx *ctx, int codec, uint32_t elem_size,
                              const void *host_src, uint64_t dev_src,
                              const sbz_chunk *chunks, uint32_t n,
                              uint64_t dev_dst, uint64_t dst_stride,
                              uint64_t dst_capacity, uint64_t dev_err,
-                             void *stream, const sbz_options *opts);
+                             void *stream);
 
 /* Decode plain zstd frames (back-to-back if frames == NULL, or n listed
  * spans; frames != NULL with n == 0 is SBZ_ERR_ARGS). Output is packed into
@@ -285,8 +269,7 @@ SBZ_API int sbz_bshuf_encode_device(sbz_ctx *ctx, int codec,
                                     uint64_t dev_src, uint32_t nframes,
                                     uint64_t frame_bytes,
                                     uint64_t dev_dst, uint64_t dst_capacity,
-                                    uint64_t dev_chunk_offs, void *stream,
-                                    const sbz_options *opts);
+                                    uint64_t dev_chunk_offs, void *stream);
 
 #ifdef __cplusplus
 }

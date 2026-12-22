@@ -3638,26 +3638,6 @@ static int public_wait(sbz_dctx *dc)
     return first;
 }
 
-/* The caller's options, or the defaults for NULL, into *o. The caller may have been
- * compiled against an older header (a shorter struct: the missing fields are 0) or a
- * newer one (the fields this library does not know must be 0). */
-static int read_opts(sbz_dctx *dc, const sbz_options *opts, uint32_t known_flags, sbz_options *o)
-{
-    uint32_t k;
-    memset(o, 0, sizeof(*o));
-    if (!opts)
-        return SBZ_OK;
-    ARG_CHECK(dc, opts->size >= sizeof(opts->size) && opts->size <= 4096u,
-              "options size %u: set it to sizeof(sbz_options)", opts->size);
-    for (k = (uint32_t)sizeof(*o); k < opts->size; ++k)
-        ARG_CHECK(dc, ((const uint8_t *)opts)[k] == 0,
-                  "options hold a field this library (%s) does not know", SBZ_VERSION_STRING);
-    memcpy(o, opts, opts->size < sizeof(*o) ? opts->size : sizeof(*o));
-    ARG_CHECK(dc, (o->flags & ~known_flags) == 0, "options flags 0x%x: not known for this call",
-              o->flags & ~known_flags);
-    return SBZ_OK;
-}
-
 static int codec_known(int codec)
 {
     return codec == SBZ_CODEC_LZ4 || codec == SBZ_CODEC_ZSTD || codec == SBZ_CODEC_BITSHUFFLE;
@@ -3669,10 +3649,9 @@ static int bshuf_decode_impl(sbz_ctx *ctx, int codec, const sbz_bshuf_geom *geom
                              uint32_t elem_size, const void *host_src, uint64_t dev_src,
                              const sbz_chunk *chunks, uint32_t n, uint64_t dev_dst,
                              uint64_t dst_stride, uint64_t dst_capacity, uint64_t dev_err,
-                             void *stream, const sbz_options *opts)
+                             void *stream)
 {
     sbz_dctx *dc = ctx->dc;
-    sbz_options o;
     sbz_call_rec r;
     size_t src_bytes;
     ARG_CHECK(dc, codec_known(codec), "unknown codec %d", codec);
@@ -3682,9 +3661,6 @@ static int bshuf_decode_impl(sbz_ctx *ctx, int codec, const sbz_bshuf_geom *geom
     ARG_CHECK(dc, n > 0, "n is 0");
     ARG_CHECK(dc, dev_dst, "dev_dst is 0");
     ARG_CHECK(dc, (dev_err & 3u) == 0, "dev_err is not aligned to an int32");
-    TRY(read_opts(dc, opts, 0u, &o));
-    ARG_CHECK(dc, o.block_bytes == 0 || (!geom && codec == SBZ_CODEC_BITSHUFFLE),
-              "options block_bytes is only for sbz_bshuf_decode with SBZ_CODEC_BITSHUFFLE");
     src_bytes = spans_max_end(chunks, n);
     if (src_bytes == 0 || src_bytes + 3u > 0xFFFFFFFFull)
         return fail(dc, src_bytes ? SBZ_ERR_LIMIT : SBZ_ERR_ARGS, "input size %zu", src_bytes);
@@ -3695,8 +3671,6 @@ static int bshuf_decode_impl(sbz_ctx *ctx, int codec, const sbz_bshuf_geom *geom
     if (codec == SBZ_CODEC_BITSHUFFLE) {
         r.kind = CALL_BSHUF_RAW;
         ARG_CHECK(dc, r.elem >= 1 && r.elem <= 8, "elem_size %u not in 1..8", r.elem);
-        if (!geom)
-            r.geom.blockBytes = o.block_bytes;
         if (r.geom.blockBytes == 0)
             r.geom.blockBytes = sbz_default_block_bytes(r.elem);
         ARG_CHECK(dc, r.geom.blockBytes % (8u * r.elem) == 0,
@@ -3755,18 +3729,14 @@ static int zstd_decode_impl(sbz_ctx *ctx, const void *host_src, size_t src_size,
 static int bshuf_encode_device_impl(sbz_ctx *ctx, int codec, uint32_t elem_size,
                                     uint32_t block_bytes, uint64_t dev_src, uint32_t nframes,
                                     uint64_t frame_bytes, uint64_t dev_dst, uint64_t dst_capacity,
-                                    uint64_t dev_chunk_offs, void *stream, const sbz_options *opts)
+                                    uint64_t dev_chunk_offs, void *stream)
 {
-    sbz_options o;
     int rc;
     ARG_CHECK(ctx->dc, codec_known(codec), "unknown codec %d", codec);
-    TRY(read_opts(ctx->dc, opts, SBZ_OPT_ENC_WIDE, &o));
-    ARG_CHECK(ctx->dc, o.block_bytes == 0, "options block_bytes: use the block_bytes argument");
     /* the encoder names its own argument errors */
     ctx->last_was_encode = 1;
     rc = sbz_ectx_encode_device_async(ctx->ec, codec, elem_size, block_bytes, dev_src, nframes,
-                                      frame_bytes, dev_dst, dst_capacity, dev_chunk_offs, stream,
-                                      o.flags);
+                                      frame_bytes, dev_dst, dst_capacity, dev_chunk_offs, stream, 0u);
     if (rc == SBZ_OK)
         ctx->pending_encode = 1;
     return rc;
@@ -3987,7 +3957,7 @@ static int ctx_enter(sbz_ctx *ctx, void *stream)
 int sbz_bshuf_decode_device(sbz_ctx *ctx, int codec, const sbz_bshuf_geom *geom,
                             uint64_t dev_src, const sbz_chunk *chunks, uint32_t n,
                             uint64_t dev_dst, uint64_t dst_stride, uint64_t dst_capacity,
-                            uint64_t dev_err, void *stream, const sbz_options *opts)
+                            uint64_t dev_err, void *stream)
 {
     int rc;
     if (!ctx || !ctx->dc)
@@ -3998,15 +3968,14 @@ int sbz_bshuf_decode_device(sbz_ctx *ctx, int codec, const sbz_bshuf_geom *geom,
         rc = fail(ctx->dc, SBZ_ERR_ARGS, "geom is NULL");
     else
         rc = bshuf_decode_impl(ctx, codec, geom, 0u, NULL, dev_src, chunks, n, dev_dst, dst_stride,
-                               dst_capacity, dev_err, stream, opts);
+                               dst_capacity, dev_err, stream);
     sbz_be_leave(ctx->dc->be);
     return rc;
 }
 
 int sbz_bshuf_decode(sbz_ctx *ctx, int codec, uint32_t elem_size, const void *host_src,
                      uint64_t dev_src, const sbz_chunk *chunks, uint32_t n, uint64_t dev_dst,
-                     uint64_t dst_stride, uint64_t dst_capacity, uint64_t dev_err, void *stream,
-                     const sbz_options *opts)
+                     uint64_t dst_stride, uint64_t dst_capacity, uint64_t dev_err, void *stream)
 {
     int rc;
     if (!ctx || !ctx->dc)
@@ -4014,7 +3983,7 @@ int sbz_bshuf_decode(sbz_ctx *ctx, int codec, uint32_t elem_size, const void *ho
     if ((rc = ctx_enter(ctx, stream)) != SBZ_OK)
         return rc;
     rc = bshuf_decode_impl(ctx, codec, NULL, elem_size, host_src, dev_src, chunks, n, dev_dst,
-                           dst_stride, dst_capacity, dev_err, stream, opts);
+                           dst_stride, dst_capacity, dev_err, stream);
     sbz_be_leave(ctx->dc->be);
     return rc;
 }
@@ -4037,7 +4006,7 @@ int sbz_zstd_decode(sbz_ctx *ctx, const void *host_src, size_t src_size, uint64_
 int sbz_bshuf_encode_device(sbz_ctx *ctx, int codec, uint32_t elem_size,
                             uint32_t block_bytes, uint64_t dev_src, uint32_t nframes,
                             uint64_t frame_bytes, uint64_t dev_dst, uint64_t dst_capacity,
-                            uint64_t dev_chunk_offs, void *stream, const sbz_options *opts)
+                            uint64_t dev_chunk_offs, void *stream)
 {
     int rc;
     if (!ctx || !ctx->dc)
@@ -4045,7 +4014,7 @@ int sbz_bshuf_encode_device(sbz_ctx *ctx, int codec, uint32_t elem_size,
     if ((rc = ctx_enter(ctx, stream)) != SBZ_OK)
         return rc;
     rc = bshuf_encode_device_impl(ctx, codec, elem_size, block_bytes, dev_src, nframes, frame_bytes,
-                                  dev_dst, dst_capacity, dev_chunk_offs, stream, opts);
+                                  dev_dst, dst_capacity, dev_chunk_offs, stream);
     sbz_be_leave(ctx->dc->be);
     return rc;
 }

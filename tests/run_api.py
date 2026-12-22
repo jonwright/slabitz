@@ -169,13 +169,13 @@ def main():
     d_dst0 = d_alloc(cu, g0.chunkBytes * len(raw0))
     assert upload(cu, d_src0, src0, len(src0)) == 0
     rc = lib.sbz_bshuf_decode_device(c0, SBZ_CODEC_ZSTD, ct.byref(g0), d_src0, sp0, len(raw0),
-                                     d_dst0, g0.chunkBytes - 1, g0.chunkBytes * len(raw0), 0, s_a, None)
+                                     d_dst0, g0.chunkBytes - 1, g0.chunkBytes * len(raw0), 0, s_a)
     assert rc == SBZ_ERR_ARGS, "expected SBZ_ERR_ARGS for stride=frame-1, got {}".format(rc)
     rc = lib.sbz_bshuf_decode_device(c0, SBZ_CODEC_ZSTD, ct.byref(g0), d_src0, sp0, len(raw0),
-                                     d_dst0, g0.chunkBytes, g0.chunkBytes * len(raw0) - 1, 0, s_a, None)
+                                     d_dst0, g0.chunkBytes, g0.chunkBytes * len(raw0) - 1, 0, s_a)
     assert rc == SBZ_ERR_ARGS, "expected SBZ_ERR_ARGS for small dst_capacity, got {}".format(rc)
     rc = lib.sbz_bshuf_decode_device(c0, 99, ct.byref(g0), d_src0, sp0, len(raw0),
-                                     d_dst0, g0.chunkBytes, g0.chunkBytes * len(raw0), 0, s_a, None)
+                                     d_dst0, g0.chunkBytes, g0.chunkBytes * len(raw0), 0, s_a)
     assert rc == SBZ_ERR_ARGS
     cu.cuMemFree_v2(d_src0)
     cu.cuMemFree_v2(d_dst0)
@@ -198,7 +198,7 @@ def main():
         assert upload(cu, d_src, src, len(src)) == 0
         assert cu.cuMemsetD8_v2(d_dst, 0xA5, cap) == 0
         rc = lib.sbz_bshuf_decode_device(c0, codec, ct.byref(g), d_src, sp, len(raws),
-                                         d_dst, stride, cap, d_err, s_a, None)
+                                         d_dst, stride, cap, d_err, s_a)
         assert rc == SBZ_OK, lib.sbz_ctx_error(c0).decode()
         assert lib.sbz_ctx_wait(c0) == SBZ_OK, lib.sbz_ctx_error(c0).decode()
         assert cu.cuStreamSynchronize(s_a) == 0
@@ -252,7 +252,7 @@ def main():
             assert cu.cuEventRecord(ev, s_up) == 0
             assert cu.cuStreamWaitEvent(st, ev, 0) == 0
             rc = lib.sbz_bshuf_decode_device(ctx_h, codec, ct.byref(g), d_src, sp, len(b_raws),
-                                             d_dst, stride, cap, d_err, st, None)
+                                             d_dst, stride, cap, d_err, st)
             assert rc == SBZ_OK, lib.sbz_ctx_error(ctx_h).decode()
             evs.append((ctx_h, st, ev, hp, d_src, d_dst, d_err, cap, sp, b_wants))
             allocs.extend([d_src, d_dst, d_err])
@@ -289,7 +289,7 @@ def main():
     assert upload(cu, d_src_u, src_u, len(src_u)) == 0
     assert cu.cuMemsetD8_v2(d_dst_u, 0xA5, cap_u) == 0
     assert lib.sbz_bshuf_decode_device(c0, SBZ_CODEC_LZ4, ct.byref(g_u), d_src_u, sp_u, 2,
-                                       d_dst_u, stride_u, cap_u, 0, s_a, None) == SBZ_OK
+                                       d_dst_u, stride_u, cap_u, 0, s_a) == SBZ_OK
     assert lib.sbz_ctx_wait(c0) == SBZ_OK
     assert cu.cuStreamSynchronize(s_a) == 0
     got_u = d_to_bytes(cu, d_dst_u, cap_u)
@@ -310,7 +310,7 @@ def main():
     d_err_bl = d_alloc(cu, 12)
     assert upload(cu, d_src_bl, src_bl, len(src_bl)) == 0
     assert lib.sbz_bshuf_decode_device(c0, SBZ_CODEC_LZ4, ct.byref(g_u), d_src_bl, sp_bl, 3,
-                                       d_dst_bl, 0, 3 * g_u.chunkBytes, d_err_bl, s_a, None) == SBZ_OK
+                                       d_dst_bl, 0, 3 * g_u.chunkBytes, d_err_bl, s_a) == SBZ_OK
     rc = lib.sbz_ctx_wait(c0)
     assert rc == SBZ_ERR_CORRUPT, "expected SBZ_ERR_CORRUPT, got {}".format(rc)
     assert cu.cuStreamSynchronize(s_a) == 0
@@ -338,7 +338,7 @@ def main():
     d_err_bz = d_alloc(cu, 16)
     assert upload(cu, d_src_bz, src_bz, len(src_bz)) == 0
     assert lib.sbz_bshuf_decode_device(c0, SBZ_CODEC_ZSTD, ct.byref(g_z), d_src_bz, sp_bz, 4,
-                                       d_dst_bz, 0, 4 * g_z.chunkBytes, d_err_bz, s_a, None) == SBZ_OK
+                                       d_dst_bz, 0, 4 * g_z.chunkBytes, d_err_bz, s_a) == SBZ_OK
     rc = lib.sbz_ctx_wait(c0)
     assert rc in (SBZ_ERR_CORRUPT, SBZ_ERR_UNSUPPORTED), "unexpected rc {}".format(rc)
     assert cu.cuStreamSynchronize(s_a) == 0
@@ -355,7 +355,7 @@ def main():
     d_dst_hc = d_alloc(cu, 2 * g_u.chunkBytes)
     d_err_hc = d_alloc(cu, 8)
     assert lib.sbz_bshuf_decode(c0, SBZ_CODEC_LZ4, 2, src_u, 0, sp_u, 2,
-                                d_dst_hc, 0, 2 * g_u.chunkBytes, d_err_hc, s_a, None) == SBZ_OK
+                                d_dst_hc, 0, 2 * g_u.chunkBytes, d_err_hc, s_a) == SBZ_OK
     assert lib.sbz_ctx_wait(c0) == SBZ_OK
     assert cu.cuStreamSynchronize(s_a) == 0
     assert d_to_int32s(cu, d_err_hc, 2) == [0, 0]
@@ -419,7 +419,7 @@ def main():
         # warmup
         for _ in range(2):
             assert lib.sbz_bshuf_decode_device(c0, codec, ct.byref(t_g), d_tsrc, t_sp, len(t_raws),
-                                               d_tdst, 0, len(t_raws) * t_g.chunkBytes, d_terr, s_a, None) == SBZ_OK
+                                               d_tdst, 0, len(t_raws) * t_g.chunkBytes, d_terr, s_a) == SBZ_OK
             assert lib.sbz_ctx_wait(c0) == SBZ_OK
         assert cu.cuStreamSynchronize(s_a) == 0
         # the timed frames decode correctly (the fallback frames were never checked)
@@ -437,7 +437,7 @@ def main():
             assert cu.cuEventRecord(ev0, s_a) == 0
             t0 = perf_counter()
             rc = lib.sbz_bshuf_decode_device(c0, codec, ct.byref(t_g), d_tsrc, t_sp, len(t_raws),
-                                             d_tdst, 0, len(t_raws) * t_g.chunkBytes, d_terr, s_a, None)
+                                             d_tdst, 0, len(t_raws) * t_g.chunkBytes, d_terr, s_a)
             t1 = perf_counter()
             assert rc == SBZ_OK
             assert cu.cuEventRecord(ev1, s_a) == 0
@@ -481,19 +481,19 @@ def main():
     assert upload(cu, d_inb, src_ob, len(src_ob)) == 0
     # Warmup c0 so zstd capacities are learned and capture expected outputs
     assert lib.sbz_bshuf_decode_device(c0, SBZ_CODEC_ZSTD, ct.byref(g_oa), d_ina, sp_oa, len(r_a),
-                                       d_outa, 0, out_sz, 0, s_a, None) == SBZ_OK
+                                       d_outa, 0, out_sz, 0, s_a) == SBZ_OK
     assert lib.sbz_ctx_wait(c0) == SBZ_OK
     assert lib.sbz_bshuf_decode_device(c0, SBZ_CODEC_ZSTD, ct.byref(g_oa), d_inb, sp_ob, len(r_b),
-                                       d_outb, 0, out_sz, 0, s_b, None) == SBZ_OK
+                                       d_outb, 0, out_sz, 0, s_b) == SBZ_OK
     assert lib.sbz_ctx_wait(c0) == SBZ_OK
     want_oa = d_to_bytes(cu, d_outa, out_sz)
     want_ob = d_to_bytes(cu, d_outb, out_sz)
     assert want_oa != want_ob
     for _ in range(6):
         assert lib.sbz_bshuf_decode_device(c0, SBZ_CODEC_ZSTD, ct.byref(g_oa), d_ina, sp_oa, len(r_a),
-                                           d_outa, 0, out_sz, 0, s_a, None) == SBZ_OK
+                                           d_outa, 0, out_sz, 0, s_a) == SBZ_OK
         assert lib.sbz_bshuf_decode_device(c0, SBZ_CODEC_ZSTD, ct.byref(g_oa), d_inb, sp_ob, len(r_b),
-                                           d_outb, 0, out_sz, 0, s_b, None) == SBZ_OK
+                                           d_outb, 0, out_sz, 0, s_b) == SBZ_OK
     assert lib.sbz_ctx_wait(c0) == SBZ_OK
     assert cu.cuStreamSynchronize(s_a) == 0
     assert cu.cuStreamSynchronize(s_b) == 0
@@ -532,14 +532,14 @@ def test_encode_api(lib, cu):
         assert lib.sbz_bshuf_encode_bound(2, 8192, 0xFFFFFFFF, 1 << 40) == 0
 
         # Argument / overflow rejections
-        assert lib.sbz_bshuf_encode_device(ctx, SBZ_CODEC_ZSTD, 2, 8192, 1, 0, 16384, 1, 32768, 0, None, None) == SBZ_ERR_ARGS
-        assert lib.sbz_bshuf_encode_device(ctx, SBZ_CODEC_ZSTD, 2, 8192, 1, 1, 0, 1, 32768, 0, None, None) == SBZ_ERR_ARGS
-        assert lib.sbz_bshuf_encode_device(ctx, SBZ_CODEC_ZSTD, 2, 8192, 0, 1, 16384, 1, 32768, 0, None, None) == SBZ_ERR_ARGS
-        assert lib.sbz_bshuf_encode_device(ctx, SBZ_CODEC_ZSTD, 2, 8192, 1, 1, 16384, 0, 32768, 0, None, None) == SBZ_ERR_ARGS
+        assert lib.sbz_bshuf_encode_device(ctx, SBZ_CODEC_ZSTD, 2, 8192, 1, 0, 16384, 1, 32768, 0, None) == SBZ_ERR_ARGS
+        assert lib.sbz_bshuf_encode_device(ctx, SBZ_CODEC_ZSTD, 2, 8192, 1, 1, 0, 1, 32768, 0, None) == SBZ_ERR_ARGS
+        assert lib.sbz_bshuf_encode_device(ctx, SBZ_CODEC_ZSTD, 2, 8192, 0, 1, 16384, 1, 32768, 0, None) == SBZ_ERR_ARGS
+        assert lib.sbz_bshuf_encode_device(ctx, SBZ_CODEC_ZSTD, 2, 8192, 1, 1, 16384, 0, 32768, 0, None) == SBZ_ERR_ARGS
         # CF-04a: wrapped 64-bit product (2^31 * 2^33 == 0 mod 2^64)
-        assert lib.sbz_bshuf_encode_device(ctx, SBZ_CODEC_ZSTD, 1, 8192, 1, 1 << 31, 1 << 33, 1, 1 << 30, 0, None, None) == SBZ_ERR_LIMIT
+        assert lib.sbz_bshuf_encode_device(ctx, SBZ_CODEC_ZSTD, 1, 8192, 1, 1 << 31, 1 << 33, 1, 1 << 30, 0, None) == SBZ_ERR_LIMIT
         # CF-04b: input <= 4 GiB whose encoded output bound exceeds 4 GiB
-        assert lib.sbz_bshuf_encode_device(ctx, SBZ_CODEC_ZSTD, 2, 8192, 1, 16, 256 * 1024 * 1024, 1, 1 << 32, 0, None, None) == SBZ_ERR_LIMIT
+        assert lib.sbz_bshuf_encode_device(ctx, SBZ_CODEC_ZSTD, 2, 8192, 1, 16, 256 * 1024 * 1024, 1, 1 << 32, 0, None) == SBZ_ERR_LIMIT
 
         # CF-04c: 5 queued encodes without wait(), then one wait()
         rng = default_rng(1901)
@@ -555,7 +555,7 @@ def test_encode_api(lib, cu):
             for i in range(5):
                 assert upload(cu, d_srcs[i], frames[i].ctypes.data, fb) == 0
                 assert lib.sbz_bshuf_encode_device(
-                    ctx, SBZ_CODEC_ZSTD, 2, blk, d_srcs[i], 1, fb, d_dsts[i], cap, d_offs[i], None, None
+                    ctx, SBZ_CODEC_ZSTD, 2, blk, d_srcs[i], 1, fb, d_dsts[i], cap, d_offs[i], None
                 ) == SBZ_OK
             assert lib.sbz_ctx_wait(ctx) == SBZ_OK
             csizes = []
@@ -568,7 +568,7 @@ def test_encode_api(lib, cu):
                 sp = Chunk(0, csize)
                 g = Geom(2, fb, blk)
                 assert lib.sbz_bshuf_decode_device(
-                    ctx, SBZ_CODEC_ZSTD, ct.byref(g), d_dsts[i], ct.byref(sp), 1, d_dec, 0, fb, 0, None, None
+                    ctx, SBZ_CODEC_ZSTD, ct.byref(g), d_dsts[i], ct.byref(sp), 1, d_dec, 0, fb, 0, None
                 ) == SBZ_OK
                 assert lib.sbz_ctx_wait(ctx) == SBZ_OK
                 got = d_to_bytes(cu, d_dec, fb)
@@ -576,24 +576,24 @@ def test_encode_api(lib, cu):
 
             # CF-06.7: encode_device + decode_device + single sbz_ctx_wait()
             assert lib.sbz_bshuf_encode_device(
-                ctx, SBZ_CODEC_LZ4, 2, blk, d_srcs[0], 1, fb, d_dsts[0], cap, d_offs[0], None, None
+                ctx, SBZ_CODEC_LZ4, 2, blk, d_srcs[0], 1, fb, d_dsts[0], cap, d_offs[0], None
             ) == SBZ_OK
             g = Geom(2, fb, blk)
             sp0 = Chunk(0, csizes[1])
             assert lib.sbz_bshuf_decode_device(
-                ctx, SBZ_CODEC_ZSTD, ct.byref(g), d_dsts[1], ct.byref(sp0), 1, d_dec, 0, fb, 0, None, None
+                ctx, SBZ_CODEC_ZSTD, ct.byref(g), d_dsts[1], ct.byref(sp0), 1, d_dec, 0, fb, 0, None
             ) == SBZ_OK
             assert lib.sbz_ctx_wait(ctx) == SBZ_OK
             assert d_to_bytes(cu, d_dec, fb) == frames[1].tobytes()
 
             # CF-06.8: encode error then decode error -> sbz_ctx_error reflects decode error
             assert lib.sbz_bshuf_encode_device(
-                ctx, SBZ_CODEC_ZSTD, 2, blk, d_srcs[0], 1, fb, d_dsts[0], 8, d_offs[0], None, None
+                ctx, SBZ_CODEC_ZSTD, 2, blk, d_srcs[0], 1, fb, d_dsts[0], 8, d_offs[0], None
             ) == SBZ_OK
             assert lib.sbz_ctx_wait(ctx) == SBZ_ERR_LIMIT
             assert len(lib.sbz_ctx_error(ctx)) > 0
             assert lib.sbz_bshuf_decode_device(
-                ctx, 99, ct.byref(g), d_dsts[1], ct.byref(sp0), 1, d_dec, 0, fb, 0, None, None
+                ctx, 99, ct.byref(g), d_dsts[1], ct.byref(sp0), 1, d_dec, 0, fb, 0, None
             ) == SBZ_ERR_ARGS
             err_msg = lib.sbz_ctx_error(ctx).decode()
             assert "unknown codec" in err_msg, "unexpected error msg: {!r}".format(err_msg)
@@ -663,7 +663,7 @@ def test_error_reports(lib, cu):
     try:
         assert upload(cu, d_src, frame.tobytes(), fb) == 0
         assert lib.sbz_bshuf_encode_device(ctx, SBZ_CODEC_ZSTD, 2, blk, d_src, 1, fb, d_dst,
-                                           cap, d_offs, None, None) == SBZ_OK
+                                           cap, d_offs, None) == SBZ_OK
         assert lib.sbz_ctx_wait(ctx) == SBZ_OK
         offs = struct.unpack("<2Q", d_to_bytes(cu, d_offs, 16))
         chunk = d_to_bytes(cu, d_dst, offs[1])
@@ -672,19 +672,19 @@ def test_error_reports(lib, cu):
 
         # A1: an argument error after a failing call names the new argument
         rc = lib.sbz_bshuf_decode_device(ctx, 99, ct.byref(g), d_dst, ct.byref(sp), 1, d_out,
-                                         0, fb, 0, None, None)
+                                         0, fb, 0, None)
         expect("A1 unknown codec", rc, SBZ_ERR_ARGS, "unknown codec 99")
         rc = lib.sbz_bshuf_decode_device(ctx, SBZ_CODEC_ZSTD, None, d_dst, ct.byref(sp), 1,
-                                         d_out, 0, fb, 0, None, None)
+                                         d_out, 0, fb, 0, None)
         expect("A1 decode_device geom NULL", rc, SBZ_ERR_ARGS, "geom")
         rc = lib.sbz_bshuf_decode_device(ctx, SBZ_CODEC_ZSTD, ct.byref(g), d_dst, ct.byref(sp),
-                                         0, d_out, 0, fb, 0, None, None)
+                                         0, d_out, 0, fb, 0, None)
         expect("A1 decode_device n 0", rc, SBZ_ERR_ARGS, "n is 0")
         rc = lib.sbz_bshuf_decode(ctx, SBZ_CODEC_ZSTD, 2, None, 0, ct.byref(sp), 1, d_out, 0, fb,
-                                  0, None, None)
+                                  0, None)
         expect("A1 decode host_src NULL", rc, SBZ_ERR_ARGS, "host_src")
         rc = lib.sbz_bshuf_decode(ctx, SBZ_CODEC_ZSTD, 2, chunk, 0, ct.byref(sp), 1, 0, 0, fb,
-                                  0, None, None)
+                                  0, None)
         expect("A1 decode dev_dst 0", rc, SBZ_ERR_ARGS, "dev_dst")
         zf = zstd.compress(b"slabitz " * 1000)
         rc = lib.sbz_zstd_decode(ctx, zf, len(zf), 0, None, 0, 0, 8000, 0, None)
@@ -716,7 +716,7 @@ def test_error_reports(lib, cu):
         print("  ok  A11 bshuf_output_bytes 5 GiB chunk: rc {}".format(rc))
         n_checks[0] += 1
         rc = lib.sbz_bshuf_decode(ctx, SBZ_CODEC_ZSTD, 2, huge, 0, ct.byref(hsp), 1, d_out, 0, fb,
-                                  d_err, None, None)
+                                  d_err, None)
         expect("A11 decode 5 GiB chunk", rc, SBZ_ERR_LIMIT, "chunk 0", "4 GiB")
 
         # A9: encode overflow and corrupt decode in one wait: the encode's code, both messages
@@ -726,17 +726,17 @@ def test_error_reports(lib, cu):
         try:
             assert upload(cu, d_bad, as_bytes(bad), len(bad)) == 0
             assert lib.sbz_bshuf_encode_device(ctx, SBZ_CODEC_ZSTD, 2, blk, d_src, 1, fb, d_dst,
-                                               8, d_offs, None, None) == SBZ_OK
+                                               8, d_offs, None) == SBZ_OK
             bsp = Chunk(0, len(bad))
             assert lib.sbz_bshuf_decode_device(ctx, SBZ_CODEC_ZSTD, ct.byref(g), d_bad,
                                                ct.byref(bsp), 1, d_out, 0, fb, d_err,
-                                               None, None) == SBZ_OK
+                                               None) == SBZ_OK
             rc = lib.sbz_ctx_wait(ctx)
             expect("A9 wait, encode and decode failed", rc, SBZ_ERR_LIMIT, "encode: ",
                    "dst_capacity", "; decode: ")
             # the next call reports its own message again
             rc = lib.sbz_bshuf_decode_device(ctx, SBZ_CODEC_ZSTD, None, d_dst, ct.byref(sp), 1,
-                                             d_out, 0, fb, 0, None, None)
+                                             d_out, 0, fb, 0, None)
             expect("A1 after the double error", rc, SBZ_ERR_ARGS, "geom")
         finally:
             cu.cuMemFree_v2(d_bad)
@@ -754,10 +754,10 @@ def test_error_reports(lib, cu):
     try:
         assert upload(cu, d_src, frame.tobytes(), fb) == 0
         rc = lib.sbz_bshuf_encode_device(ctx, SBZ_CODEC_ZSTD, 2, blk, d_src, 1, fb, d_dst, cap,
-                                         0, None, None)
+                                         0, None)
         expect("A2 encoder allocation failure", rc, SBZ_ERR_NOMEM, "SLABITZ_FAIL_ALLOC")
         rc = lib.sbz_bshuf_encode_device(ctx, SBZ_CODEC_ZSTD, 2, blk, d_src, 1, fb, d_dst, cap,
-                                         0, None, None)
+                                         0, None)
         assert rc == SBZ_OK and lib.sbz_ctx_wait(ctx) == SBZ_OK, lib.sbz_ctx_error(ctx)
         print("  ok  A2 the next encode on the context: rc 0")
         n_checks[0] += 1

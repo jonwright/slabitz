@@ -127,8 +127,8 @@ contract. Every function returns `SBZ_OK` or a negative `SBZ_ERR_*` code unless 
 | `sbz_version` | The version, as `SBZ_VERSION_STRING`. |
 
 The library is `libslabitz.so.0`. The number changes when a program built against an
-older header would no longer work. Settings added later go into `sbz_options`, which
-carries its own size.
+older header would no longer work. New features come as new functions: the ones of
+version 0.0.1 keep their arguments.
 
 ## Environment variables
 
