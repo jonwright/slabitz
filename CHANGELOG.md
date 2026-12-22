@@ -45,6 +45,12 @@
   needs. `sbz_ctx_device`.
 - `make install`, and a C example.
 - Python 2.7 works, and is tested.
+- Experimental: `center` in the encodes and decodes (C: `sbz_bshuf_encode_zigzag`,
+  `sbz_bshuf_decode_zigzag`), for smaller chunks of data around an offset. **Other readers
+  return wrong values for these chunks without an error.**
+- Experimental: `encode_sparse` and `decode_sparse` (C: `sbz_sparse_encode_device`,
+  `sbz_sparse_decode_device`), for frames where most elements have one value. The blocks
+  come with a table; there is no file format yet.
 
 ### Faster
 
@@ -58,6 +64,7 @@
 - An output buffer that is not 16-byte aligned, or a zstd input that is not 4-byte
   aligned, made the GPU fault. Any address works now.
 - Two GPUs in one process, from one or several threads.
+- LZ4 chunks of fewer than 8 elements were reported as corrupt.
 - Encoder buffers were freed or grown while the GPU could still be using them.
 - `encode` copied the worst case back from the GPU; it now copies the compressed bytes.
 - Argument errors in C always set a message that names the argument.

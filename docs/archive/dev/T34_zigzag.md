@@ -1,6 +1,9 @@
 # T34: Centre + zigzag before bitshuffle (from neoshuf)
 
-Status: todo, before the release (maintainer, 2026-12-16)
+Status: done 2026-12-22 ([report](reports/T34.md)), with a changed C API and more scope:
+the maintainer asked for the v0.0.1 calls as they were, so zigzag has its own calls
+instead of a field in `sbz_options`; one centre per block is possible, and negative ones
+for signed data; and a sparse encoding without a file format was added.
 Executor: Claude for the kernels and the C/Python API; the worker drafts the tests
 and the ratio table
 Depends on: T33 (codecs, `sbz_options`, `Codec`), T19b (the gate covers the

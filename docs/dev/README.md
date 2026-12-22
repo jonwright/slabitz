@@ -13,7 +13,7 @@ in `docs/archive/dev/`, with a summary (and for wontfix, the reason) in
 ### Before the release
 
 The 2026-12-16 audit ([release_audit.md](../archive/dev/release_audit.md)) gave T30 to T34
-and T19b. All but T34 are done and archived.
+and T19b. All are done and archived.
 
 | # | Task | Executor | Status |
 |---|---|---|---|
@@ -22,9 +22,10 @@ and T19b. All but T34 are done and archived.
 
 ### After the release
 
-| # | Task | Executor | Status |
-|---|---|---|---|
-| T34 | [Centre + zigzag before bitshuffle](T34_zigzag.md) (from neoshuf), experimental API option for every codec | Claude + worker | todo. A new feature, not needed for the release: `sbz_options` takes it later without a break. The maintainer may move it before |
+- **A file format for zigzag and sparse blocks**, together with bsszstd, neoshuf and
+  pac-zstd. The calls exist (T34) and are marked experimental until then. bsszstd's wire
+  format v2 can be assembled from what they give (`tests/run_sparse.py`, `to_bsszstd`).
+  No 2D tiles (maintainer, 2026-12-22: not worth it).
 
 ### Release checks (T27 Part F)
 
@@ -70,7 +71,7 @@ All completed task files and reports live in `docs/archive/dev/` and
 - **Environment, data & harness:** `T-1`, `T00`, `T01`, `T02`, `T03`, `T04`, `T04a`
 - **Decoder correctness & hardening:** `T06`, `T07`, `T08` (`pac-zstd` PR #8 `cfb73b8`), `T09`, `T10` (part 1), `T11`, `T11a`, `T11b` (no GPU faults on corrupt blocks)
 - **APIs & Python package:** `T12` (zstd device walk), `T13` (`include/slabitz.h`), `T14` (`slabitz/`), `T25` (several calls in flight), `T26` (caller's context restored, `device` honoured)
-- **Release preparation:** `T29` and `T29b` (Python 2.7), `T30` (tests that can fail), `T31` (cleanup), `T32` (correctness fixes), `T19b` (encoder gate), `T33` (public API, with most of T27)
+- **Release preparation:** `T29` and `T29b` (Python 2.7), `T30` (tests that can fail), `T31` (cleanup), `T32` (correctness fixes), `T19b` (encoder gate), `T33` (public API, with most of T27), `T34` (zigzag and sparse calls)
 - **GPU encoders:** `T17` (bitshuffle + plane-aware parse), `T18` (LZ4), `T19` (zstd + CF-01..CF-06 hardening + `sm_35` runtime)
 - **Performance & portability:** `T20` (closed, no kernel change), `T21d`/`T21e`/`T21f`, `T21` (wontfix, items 4-6 merged), `T22` (Slang target surveys), `T24` (batched ExecuteSequences, fused unshuffle for small blocks)
 

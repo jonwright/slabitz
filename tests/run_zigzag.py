@@ -12,7 +12,9 @@ must give the frames back:
   - the separate LZ4 decode and unshuffle kernels, a zstd call that is decoded again in
     the wait, unaligned addresses, a stride, and calls with different centres queued
     before one wait;
-  - the plain decode of such a chunk gives other values; wrong arguments are refused.
+  - the plain decode of such a chunk gives other values; wrong arguments are refused;
+  - with NEOSHUF_LIB (a shared library of neoshuf), its zigzag encoder gives the bytes of the
+    uncompressed chunks.
 """
 from __future__ import print_function, division
 
@@ -320,6 +322,34 @@ def check_arguments(gpu, rng):
     return len(bad)
 
 
+def check_neoshuf(gpu, rng):
+    path = os.environ.get("NEOSHUF_LIB")
+    if not path:
+        print("neoshuf: not run (NEOSHUF_LIB is not set)")
+        return 0
+    nz = ct.CDLL(path).neoshuf_encode_block_zz
+    nz.argtypes = [ct.c_void_p, ct.c_void_p, ct.c_void_p, ct.c_size_t, ct.c_size_t, ct.c_uint64]
+    compared = 0
+    for dtype in (np.uint8, np.uint16, np.uint32, np.uint64):
+        e = np.dtype(dtype).itemsize
+        for block in (8192, 57344, 253952):
+            be = block // e
+            for c in centers_of(dtype):
+                a = frames_near(rng, dtype, 2 * be + be // 2 + 8, c, 1)
+                a = a[:, :a.shape[1] // 8 * 8]
+                got = gpu.encode_zz(RAW, e, block, a, c)[0]
+                out, tmp = np.empty(block, np.uint8), np.empty(block, np.uint8)
+                want = b""
+                for o in range(0, a.shape[1], be):
+                    x = a[0, o:o + be].copy()
+                    assert nz(out.ctypes.data, x.ctypes.data, tmp.ctypes.data, x.size, e, c) == 0
+                    want += out[:x.nbytes].tobytes()
+                assert got == want, (np.dtype(dtype).name, block, c)
+                compared += len(want)
+    print("neoshuf gives the same bytes: compared %d bytes" % compared)
+    return compared
+
+
 def main():
     rng = default_rng(34)
     compared = check_reference()
@@ -334,6 +364,7 @@ def main():
     compared += check_placement(gpu, rng)
     compared += check_queued(gpu, rng)
     compared += check_arguments(gpu, rng)
+    compared += check_neoshuf(gpu, rng)
     gpu.close()
     gpu = Zz({"SLABITZ_LZ4_FUSED": "0"})
     compared += check_all(gpu, rng, (LZ4,), (8192,), "separate LZ4 kernels")
