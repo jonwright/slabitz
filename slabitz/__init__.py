@@ -45,7 +45,7 @@ from ._errors import (
     Unsupported,
 )
 
-__version__ = "0.0.2rc1"
+__version__ = "0.0.2"
 
 LZ4 = _lib.SBZ_CODEC_LZ4
 ZSTD = _lib.SBZ_CODEC_ZSTD

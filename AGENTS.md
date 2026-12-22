@@ -194,9 +194,9 @@ to an output buffer.
 
 ## Plan and next steps
 
-The single actionable plan is `docs/dev/README.md`. Left before the release: the
-checks of `T27` Part F (`T16` wheel install, `T15` bslz4_to_sparse hook, `T05` old
-cards), on hardware the maintainer has. `T21` and `T10` part 2 are wontfix. Completed task files and reports live in
+The single actionable plan is `docs/dev/README.md`. Everything the
+release needs is done (`T27`). Open, not blocking: the suite on crunch at the current
+kernel ID (`T05`; the machine is off) and the `bslz4_to_sparse` merge (`T15`). `T21` and `T10` part 2 are wontfix. Completed task files and reports live in
 `docs/archive/dev/` and `docs/history.md`.
 
 Intended use, which every API and performance decision serves: frames arrive
